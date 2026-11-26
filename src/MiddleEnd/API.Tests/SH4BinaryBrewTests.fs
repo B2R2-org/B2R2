@@ -205,3 +205,27 @@ type SH4BinaryBrewTests() =
           "0900" (* nop *) ]
     let entries = fns[0x49cUL].JumpTables |> Array.map _.NumEntries
     CollectionAssert.AreEqual([| 2 |], entries)
+
+  (* SH4 has no branch with a displacement that reaches far, so GCC jumps
+     farther than BRA reaches with BRAF by an offset that it loads from the
+     literal pool of its function, which is no jump through a table. *)
+  [<TestMethod>]
+  member _.``A jump by an offset from a literal pool reaches its target``() =
+    let code =
+      [ "4824" (* 0x00: tst r4, r4 *)
+        "0389" (* bt 0xc *)
+        "0191" (* mov.w 0xa, r1 *)
+        "2301" (* braf r1 *)
+        "0900" (* nop *)
+        "0600" (* 0x0a: .word 0x10 - 0x0a *)
+        "0b00" (* 0x0c: rts *)
+        "00e0" (* mov #0, r0 *)
+        "0b00" (* 0x10: rts *)
+        "01e0" (* mov #1, r0 *) ]
+    let fn = (recoverCode code)[0UL]
+    let blocks =
+      fn.CFG.Vertices
+      |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+      |> Array.map (fun v -> v.VData.Internals.BlockAddress)
+    CollectionAssert.Contains(blocks, 0x10UL)
+    Assert.AreEqual<int>(0, fn.JumpTables.Length)

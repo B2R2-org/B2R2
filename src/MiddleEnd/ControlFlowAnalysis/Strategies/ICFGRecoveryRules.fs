@@ -116,6 +116,15 @@ type internal ICFGRecoveryRules<'FnCtx, 'GlCtx> =
     * IVertex<LowUIRBasicBlock>
     -> Addr option
 
+  /// Finds where the indirect jump that ends the given vertex goes, from what
+  /// the code and the binary fix, as a jump that goes farther than a branch
+  /// can by an offset that the code loads from a literal pool. Returns None
+  /// when the rules do not tell, and the jump is then one through a table.
+  abstract TryResolveIndirectJump:
+       CFGBuildingContext<'FnCtx, 'GlCtx>
+    * IVertex<LowUIRBasicBlock>
+    -> Addr option
+
   /// Judges whether the indirect call that ends the given vertex returns, along
   /// with how many bytes its callee pops when it does. Returns None when the
   /// rules do not tell.

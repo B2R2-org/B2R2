@@ -632,6 +632,21 @@ module internal CFGRecoveryCommon =
       (rules: ICFGRecoveryRules<_, _>).TryResolveIndirectCallee(ctx, srcVertex)
       |> Option.map (handleDirectCall ctx cfgRec rules srcVertex))
 
+  /// Jumps from the given vertex to the target that the rules resolve its
+  /// indirect jump to, as a direct jump to it would, but scanning the code
+  /// there, which no scan has reached, as the jump names no target itself.
+  let jumpToResolvedTarget ctx cfgRec rules useTCHeuristic srcVertex target =
+    let bbl = (srcVertex: IVertex<LowUIRBasicBlock>).VData.Internals
+    let jmpAddr = bbl.LastInstruction.Address
+    let callee = (rules: ICFGRecoveryRules<_, _>).ToCalleeAddr(ctx, target)
+    if useTCHeuristic && isTailCall ctx rules jmpAddr callee then
+      let callsite = LeafCallSite jmpAddr
+      let act = MakeTlCall(callsite, callee, CalleeInfo.Unknown)
+      handleCall ctx cfgRec rules srcVertex callsite callee act
+    else
+      scanBBLsAndConnect ctx cfgRec srcVertex target InterJmpEdge
+      |> toCFGResult
+
   /// Builds a CFG starting from the given program points.
   let buildCFG ctx
                cfgRec
@@ -643,6 +658,8 @@ module internal CFGRecoveryCommon =
     let queue = Queue<ProgramPoint>(collection = initPPs)
     let connectTrue =
       connectTrueTarget ctx cfgRec rules queue useTailcallHeuristic
+    let jumpToResolved =
+      jumpToResolvedTarget ctx cfgRec rules useTailcallHeuristic
     let mutable result = MoveOn
     while queue.Count > 0 && result = MoveOn do
       let ppoint = queue.Dequeue()
@@ -767,8 +784,12 @@ module internal CFGRecoveryCommon =
           | Some r ->
             result <- r
           | None ->
-            cfgRec.AnalyzeIndirectJump(ctx, srcVertex)
-            |> Option.iter (fun r -> result <- r)
+            match rules.TryResolveIndirectJump(ctx, srcVertex) with
+            | Some target ->
+              result <- jumpToResolved srcVertex target
+            | None ->
+              cfgRec.AnalyzeIndirectJump(ctx, srcVertex)
+              |> Option.iter (fun r -> result <- r)
         | InterJmp(Target = e; Kind = InterJmpKind.IsCall)
         | InterJmp(Target = e; Kind = ModeSwitchingCall _) -> (* Ind call *)
           let callsiteAddr = srcData.LastInstruction.Address
