@@ -87,11 +87,14 @@ type LiftBuilder =
 let inline lift bld (ins: Instruction) =
   LiftBuilder(bld, ins.Address, ins.Length)
 
-/// Reports an instruction this lifter does not model, so the caller ends its
-/// block at it rather than running arithmetic that is merely plausible. The
-/// floating-point unit and the privileged instructions are what reach here.
-let private notLifted (ins: Instruction) =
-  raise (NotImplementedIRException(ins.Opcode.ToString()))
+/// Lifts an instruction that this lifter does not model as an unsupported
+/// one, rather than running arithmetic that is merely plausible. The vector
+/// instructions of the floating-point unit and the privileged instructions
+/// are what reach here.
+let private unsupported (ins: Instruction) bld =
+  lift bld ins {
+    AST.sideEffect UnsupportedInstruction
+  }
 
 let private getOneOpr (ins: Instruction) =
   match ins.Operands with
@@ -739,7 +742,7 @@ let fcnvsd (ins: Instruction) bld =
 
 let fdiv ins bld = fpBinary ins bld AST.fdiv
 
-let fipr ins _bld = notLifted ins
+let fipr ins bld = unsupported ins bld
 
 /// The single-precision encoding of 0.0, which fldi0 loads.
 let [<Literal>] private SingleZero = 0x00000000
@@ -884,7 +887,7 @@ let fneg (ins: Instruction) bld =
     dst := dst <+> num SignBit
   }
 
-let frchg ins _bld = notLifted ins
+let frchg ins bld = unsupported ins bld
 
 /// Flips FPSCR.SZ, so that the transfers which read it move the other width
 /// from here on.
@@ -933,7 +936,7 @@ let ftrc (ins: Instruction) bld =
           append bld { dst := v })
   }
 
-let ftrv ins _bld = notLifted ins
+let ftrv ins bld = unsupported ins bld
 
 /// The register a register-indirect operand names.
 let private indirOf bld = function
@@ -989,7 +992,7 @@ let lds ins bld = moveReg ins bld
 
 let ldsl ins bld = loadPostInc ins bld
 
-let ldtlb ins _bld = notLifted ins
+let ldtlb ins bld = unsupported ins bld
 
 /// The register a post-increment operand names, which the multiply-accumulate
 /// instructions read both of their operands through.
@@ -1210,7 +1213,7 @@ let rotr (ins: Instruction) bld =
     regVar bld R.T := carry
   }
 
-let rte ins _bld = notLifted ins
+let rte ins bld = unsupported ins bld
 
 let rts (ins: Instruction) bld =
   liftDelayed ins bld (fun () ->
@@ -1303,7 +1306,7 @@ let shlr8 ins bld = shiftFixed ins bld 8 false
 
 let shlr16 ins bld = shiftFixed ins bld 16 false
 
-let sleep ins _bld = notLifted ins
+let sleep ins bld = unsupported ins bld
 
 let stc ins bld = moveReg ins bld
 

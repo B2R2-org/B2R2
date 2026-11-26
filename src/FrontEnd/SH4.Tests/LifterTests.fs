@@ -248,6 +248,25 @@ type LifterTests() =
     let expected = alone.Translate(newBuilder ())
     CollectionAssert.AreEqual(expected, slot.Translate builder)
 
+  /// The vector instructions of the floating-point unit and the privileged
+  /// instructions, which this lifter does not model, lift as unsupported
+  /// rather than fail, as the bytes of data often read as one of them.
+  [<TestMethod>]
+  member _.``[SH4] unmodeled instructions lift as unsupported``() =
+    let unsupported =
+      [| AST.ismark 2u
+         AST.sideEffect UnsupportedInstruction
+         AST.iemark 2u |]
+    let encodings =
+      [| "edf4" (* fipr fv0, fv4 *)
+         "fdfb" (* frchg *)
+         "fdf1" (* ftrv xmtrx, fv0 *)
+         "3800" (* ldtlb *)
+         "2b000900" (* rte; nop *)
+         "1b00" (* sleep *) |]
+    for hex in encodings do
+      CollectionAssert.AreEqual(unsupported, lifted hex, hex)
+
   /// Every control transfer ends a block, and nothing else does.
   [<TestMethod>]
   member _.``[SH4] control transfers are terminators``() =
