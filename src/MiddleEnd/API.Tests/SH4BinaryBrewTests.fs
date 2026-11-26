@@ -174,3 +174,34 @@ type SH4BinaryBrewTests() =
     let entries = brew.Builders.Values |> Seq.map _.EntryPoint |> Seq.toArray
     let isOdd e = e % 2UL = 1UL
     Assert.AreEqual<bool>(false, Array.exists isOdd entries)
+
+  (* GCC loads a bound that MOV takes no immediate for from the literal pool
+     of the function, with MOV.W where it fits in a halfword, and the range
+     check with it ends the table all the same, as the pool holds the same
+     bound on every path. *)
+  [<TestMethod>]
+  member _.``A range check on a bound from a literal pool ends its table``() =
+    let fns =
+      recoverPatchedGet
+        [ "0691" (* 0x49c: mov.w 0x4ac, r1 *)
+          "1634" (* cmp/hi r1, r4 *)
+          "0989" (* bt 0x4b6 *)
+          "06c7" (* mova 0x4bc, r0 *)
+          "4c34" (* add r4, r4 *)
+          "4d04" (* mov.w @(r0,r4), r4 *)
+          "2304" (* braf r4 *)
+          "0900" (* nop *)
+          "0100" (* 0x4ac: .word 1 *)
+          "0b00" (* 0x4ae: rts *)
+          "0ae0" (* mov #10, r0 *)
+          "0b00" (* 0x4b2: rts *)
+          "0be0" (* mov #11, r0 *)
+          "0b00" (* 0x4b6: rts *)
+          "00e0" (* mov #0, r0 *)
+          "0900" (* nop *)
+          "0200" (* 0x4bc: .word 0x4ae - 0x4ac *)
+          "0600" (* .word 0x4b2 - 0x4ac *)
+          "0a00" (* past the table, 0x4b6 here *)
+          "0900" (* nop *) ]
+    let entries = fns[0x49cUL].JumpTables |> Array.map _.NumEntries
+    CollectionAssert.AreEqual([| 2 |], entries)

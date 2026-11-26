@@ -1131,6 +1131,32 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
     | def ->
       def
 
+  /// Checks if the given expression reads what a literal pool holds: memory at
+  /// a constant address as it is on entry, where only the loader writes and
+  /// no relocation does, as SH4 loads the bound of a range check with MOV.W
+  /// from the literal pool of its function.
+  let readsLiteral (hdl: BinHandle) = function
+    | Var { Kind = GlobalVar(_, addr); Identifier = 0 }
+    | Cast(_, _, Var { Kind = GlobalVar(_, addr); Identifier = 0 }) ->
+      LoaderOnlyMemory.contains hdl.File addr
+      && not (BinFileOps.isRelocationAddr hdl.File addr)
+    | _ ->
+      false
+
+  /// Finds the definition of the given variable as the given function finds
+  /// it, except that a value that the code reads from a literal pool defines
+  /// it as the constant that the data flow gives it, which the definition
+  /// leaves unknown, as memory in the data flow has no width to read the
+  /// binary by. What a literal pool holds is the same on every path.
+  let findDefOrLiteral hdl findConst findDef (v: Variable) =
+    match findDef v with
+    | Some(Def(_, e)) as def when readsLiteral hdl e ->
+      match findConst v with
+      | ConstantDomain.Const bv -> Some(Def(v, Num bv))
+      | _ -> def
+    | def ->
+      def
+
   /// Finds the vertex that starts with the phi defining the given variable,
   /// if a phi defines it.
   let tryFindPhiVertex (state: LowUIRSparseDataFlow.State<_>) var =
@@ -1511,6 +1537,7 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
       let findDef =
         findDefOrEntryValue defs fromCP
         |> findDefOrGOTEntry ctx.BinHandle fromCP
+        |> findDefOrLiteral ctx.BinHandle fromCP
       let expandPhi = expandPhiFromIRCFG fromCP
       let findConst =
         findConstOrLoaded ctx.BinHandle fromCP
