@@ -556,6 +556,35 @@ type BinaryBrewTests() =
 
   [<TestMethod>]
   [<Timeout(10000)>]
+  member _.``BinaryBrew recovers a jump table once per build``() =
+    (* Nothing bounds the index of pick, so its table is read past its three
+       entries, into a word that points into mov ecx, 5. From there, the bytes
+       decode as add eax, 0x48000000, which takes in the REX.W of the movsxd,
+       so the code reads the entry zero-extended and runs on to the same jump.
+       Analyzed again, the jump reads the same table that way, whose first
+       entry then leads nowhere. Giving up that reading must not drop the
+       table that the build is still recovering. *)
+    let bytes = readZippedBinary "elf_x64_jmptbl"
+    let code =
+      [ "488d1523000000" (* 0x00: lea rdx,[rip+0x23] *)
+        "89ff" (* mov edi,edi *)
+        "b905000000" (* mov ecx,5 *)
+        "486304ba" (* movsxd rax,[rdx+rdi*4] *)
+        "488d0442" (* lea rax,[rdx+rax*2] *)
+        "ffe0" (* jmp rax *)
+        "b80a000000c3" (* 0x18: mov eax,10; ret *)
+        "b80b000000c3" (* 0x1e: mov eax,11; ret *)
+        "b80c000000c3" (* 0x24: mov eax,12; ret *)
+        "f7fffffffafffffffdffffff" (* 0x2a: halved offsets of the cases *)
+        "f0ffffff" ] (* the halved offset of mov ecx,5 + 1 *)
+    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x300)
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    let expected = [ 0x20132aUL, 3, casesFrom 0x201318UL 6 3 ]
+    let actual = jumpTablesOf fns[0x201300UL]
+    Assert.AreEqual<(Addr * int * Addr list) list>(expected, actual)
+
+  [<TestMethod>]
+  [<Timeout(10000)>]
   member _.``BinaryBrew starts a folded jump table after one of its own``() =
     (* samefn checks the range of its second switch by a conditional jump
        before a call, so the address of the table has case 4 folded in. That

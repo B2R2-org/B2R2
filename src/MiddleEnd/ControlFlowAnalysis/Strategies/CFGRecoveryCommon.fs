@@ -1206,14 +1206,30 @@ module internal CFGRecoveryCommon =
     | Overlapping _ ->
       MoveOn
 
+  /// Checks if the function of the given context has taken up the given table
+  /// of its indirect branch in this build already. The branch is analyzed
+  /// again whenever a vertex that ends with it is reached, as one is past a
+  /// division, which moves the edges of the table along, or for a block that
+  /// the recovery reads from within an instruction and that ends with the
+  /// same branch, which may read the table another way. The manager keeps one
+  /// note of a table, which the recovery of another reading would cancel
+  /// under the first, so a build recovers a table once.
+  let isTakenUp (ctx: CFGBuildingContext<_, _>) (jmptbl: JmpTableInfo) =
+    match ctx.JumpTables.TryGetValue jmptbl.TableAddress with
+    | true, known -> known.InsAddr = jmptbl.InsAddr
+    | false, _ -> false
+
   /// Recovers the jump table that the indirect branch at the given address
-  /// jumps through. A branch whose analysis fails is read again once nothing
-  /// else is left to do, as the data flow of the CFG built so far may lack the
-  /// paths that give its index its values, such as those past a call that the
-  /// function waits to learn returns.
+  /// jumps through, unless the function has taken it up already. A branch
+  /// whose analysis fails is read again once nothing else is left to do, as
+  /// the data flow of the CFG built so far may lack the paths that give its
+  /// index its values, such as those past a call that the function waits to
+  /// learn returns.
   let recoverJumpTable ctx rules jmptblAnalysis queue insAddr =
     let analysis: IJmpTableAnalyzable<_, _> = jmptblAnalysis
     match analysis.Identify(ctx, insAddr) with
+    | Ok(jmptbl) when isTakenUp ctx jmptbl ->
+      MoveOn
     | Ok(jmptbl) ->
 #if CFGDEBUG
       dbglog ctx.ThreadID "JumpTable"
