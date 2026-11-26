@@ -8,6 +8,7 @@
     <Compile Include="UndecodableTests.fs" />
     <Compile Include="OperandHelperTests.fs" />
     <Compile Include="LifterTests.fs" />
+    <Compile Include="InstructionTests.fs" />
   </ItemGroup>
 
   <ItemGroup>
