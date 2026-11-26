@@ -132,3 +132,45 @@ type SH4BinaryBrewTests() =
           "0900" (* nop *) ]
     let entries = fns[0x49cUL].JumpTables |> Array.map _.NumEntries
     CollectionAssert.AreEqual([| 2 |], entries)
+
+  (* SH4 has no call with a displacement that reaches far, so GCC calls with
+     BSRF by an offset from four past it, or with JSR to an address, which it
+     loads from a literal pool, where only the loader writes. *)
+  [<TestMethod>]
+  member _.``A call through a literal pool reaches its callee``() =
+    let call hex lit =
+      [ "02d1" (* 0x00: mov.l 0xc, r1 *)
+        hex (* bsrf r1, or jsr @r1 *)
+        "0900" (* nop *)
+        "0b00" (* 0x06: rts *)
+        "00e0" (* mov #0, r0 *)
+        "0900" (* nop *)
+        lit (* 0x0c: .long *)
+        "0b00" (* 0x10: rts *)
+        "05e0" (* mov #5, r0 *) ]
+    for code in [ call "0301" "0a000000"; call "0b41" "10000000" ] do
+      let fns = recoverCode code
+      let entries = fns.Sequence |> Seq.map _.EntryPoint |> Seq.sort
+      CollectionAssert.AreEqual([| 0x0UL; 0x10UL |], Seq.toArray entries)
+
+  (* No instruction of SH4 starts at an odd address, so no function does, and
+     a call that reads as one there, as the words of a literal pool read as
+     code often do, refutes itself rather than starting a function there. *)
+  [<TestMethod>]
+  member _.``A call to an odd address starts no function``() =
+    let code =
+      [ "02d1" (* 0x00: mov.l 0xc, r1 *)
+        "0301" (* bsrf r1 *)
+        "0900" (* nop *)
+        "0b00" (* 0x06: rts *)
+        "00e0" (* mov #0, r0 *)
+        "0900" (* nop *)
+        "0b000000" (* 0x0c: .long 0x11 - 0x06 *)
+        "0b00" (* 0x10: rts *)
+        "05e0" (* mov #5, r0 *) ]
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let isa = ISA(Architecture.SH4, Endian.Little)
+    let brew = BinaryBrew(BinHandle.LoadRawImage(bytes, isa))
+    let entries = brew.Builders.Values |> Seq.map _.EntryPoint |> Seq.toArray
+    let isOdd e = e % 2UL = 1UL
+    Assert.AreEqual<bool>(false, Array.exists isOdd entries)

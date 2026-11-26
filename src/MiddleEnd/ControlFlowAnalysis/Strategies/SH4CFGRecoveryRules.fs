@@ -24,15 +24,54 @@
 
 namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
+open B2R2.BinIR
+open B2R2.MiddleEnd.BinGraph
+open B2R2.MiddleEnd.ControlFlowGraph
+open B2R2.MiddleEnd.ControlFlowAnalysis
+open B2R2.MiddleEnd.DataFlow
+
+[<AutoOpen>]
+module private SH4CFGRecoveryRules =
+  /// Finds the function that the indirect call ending the given vertex
+  /// reaches, if the data flow knows the address that the call goes to: SH4
+  /// loads the offset or the address of a callee from a literal pool, which
+  /// only the loader writes, and BSRF adds the offset to where it is.
+  let tryFindConstCallee (ctx: CFGBuildingContext<_, _>) caller =
+    let cp = ctx.CP
+    (cp :> IDataFlowComputable<_, _, _>).Compute ctx.CFG |> ignore
+    let state = cp.State
+    match state.GetTerminatorInSSA(caller: IVertex<LowUIRBasicBlock>) with
+    | SSA.Jmp(SSA.InterJmp(SSA.Var v)) ->
+      match state.TryGetAbsValueOfSSAVar v with
+      | Some(ConstantDomain.Const bv) ->
+        let target = bv.ToUInt64()
+        if ctx.BinHandle.File.IsExecutableAddr target then Some target
+        else None
+      | _ ->
+        None
+    | _ ->
+      None
+
 /// Represents the rules of the CFG recovery for SH4: the rules of every
-/// architecture, except that a jump table ends where the range check right
-/// before its indirect branch says, or where a mask on its index does. GCC
-/// places a table in the code right past the literal pool that follows its
-/// BRAF, with the code of another case or another literal pool right after
-/// it, so neither the entries nor the data the code addresses end a table:
-/// the bytes past it read as offsets from the same base.
+/// architecture, except that an indirect call reaches the function whose
+/// address the data flow knows, that no call reaches an odd address, and that
+/// a jump table ends where the range check right before its indirect branch
+/// says, or where a mask on its index does. SH4 has no call with a
+/// displacement that reaches far, so GCC calls with BSRF by an offset, or
+/// with JSR to an address, that it loads from a literal pool. No instruction
+/// starts at an odd address, where the words of a literal pool, read as code,
+/// often call. GCC places a table in the code right past the literal pool
+/// that follows its BRAF, with the code of another case or another literal
+/// pool right after it, so neither the entries nor the data the code
+/// addresses end a table: the bytes past it read as offsets from the same
+/// base.
 type internal SH4CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
+
+  override _.RefutesCallee(_, callee) = callee % 2UL <> 0UL
+
+  override _.TryResolveIndirectCallee(ctx, caller) =
+    tryFindConstCallee ctx caller
 
   override _.EndsJumpTableBefore(_, jmptbl, idx) =
     let isPast = Option.exists (fun n -> idx >= n)
