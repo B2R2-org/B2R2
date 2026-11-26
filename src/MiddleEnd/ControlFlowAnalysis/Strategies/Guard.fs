@@ -51,11 +51,17 @@ module internal Guard =
     | _ ->
       None
 
+  /// This is a practical limit for the number of jumps that a guard is
+  /// followed back through.
+  let [<Literal>] private MaxJumps = 4
+
   /// Gets the guard on the edge from pred to v. Either a conditional jump ends
   /// pred, whether it jumps out of its instruction or within it, or pred is a
   /// way that a conditional jump within an instruction takes, out of which the
-  /// instruction jumps to v, as ARM branches on a condition.
-  let tryGet tryGetCondition (g: IDiGraph<_, _>) pred v =
+  /// instruction jumps to v, as ARM branches on a condition, or pred does
+  /// nothing but jump to v, which only an edge with a guard enters, as SH4
+  /// jumps on to code that a branch cannot reach.
+  let rec private tryGetWithin tryGetCondition (g: IDiGraph<_, _>) n pred v =
     match g.FindEdge(pred, v).Label with
     | InterCJmpTrueEdge | IntraCJmpTrueEdge ->
       tryGetCondition pred |> Option.map (fun c -> c, true)
@@ -63,8 +69,22 @@ module internal Guard =
       tryGetCondition pred |> Option.map (fun c -> c, false)
     | InterJmpEdge ->
       tryGetOfWay tryGetCondition g pred
+      |> Option.orElseWith (fun () ->
+        tryGetThroughJump tryGetCondition g n pred)
     | _ ->
       None
+
+  /// Gets the guard on the only edge into the given vertex, which goes on
+  /// only to the vertex that it jumps to.
+  and private tryGetThroughJump tryGetCondition g n jmpV =
+    match g.GetPreds jmpV, g.GetSuccs jmpV with
+    | [| pred |], [| _ |] when n < MaxJumps ->
+      tryGetWithin tryGetCondition g (n + 1) pred jmpV
+    | _ ->
+      None
+
+  /// Gets the guard on the edge from pred to v.
+  let tryGet tryGetCondition g pred v = tryGetWithin tryGetCondition g 0 pred v
 
   /// Collects the edges into the given vertex, each as its source paired with
   /// its guard, if it has one.

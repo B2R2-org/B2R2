@@ -257,3 +257,35 @@ type SH4BinaryBrewTests() =
           "7fbf0900" (* 0x4bc: .long 0x0009bf7f, bsr 0x3be; nop *) ]
     let entries = fns.Sequence |> Seq.map _.EntryPoint |> Seq.toArray
     CollectionAssert.DoesNotContain(entries, 0x3beUL)
+
+  (* GCC jumps far with BRAF past the range check of a table to the code that
+     reads the table, where the check still ends the table, as nothing but
+     the check leads to the jump. *)
+  [<TestMethod>]
+  member _.``A range check before a jump ends the table past it``() =
+    let fns =
+      recoverPatchedGet
+        [ "01e1" (* 0x49c: mov #1, r1 *)
+          "1634" (* cmp/hi r1, r4 *)
+          "0389" (* bt 0x4aa *)
+          "0190" (* mov.w 0x4a8, r0 *)
+          "2300" (* braf r0 *)
+          "0900" (* nop *)
+          "0600" (* 0x4a8: .word 0x4ae - 0x4a8 *)
+          "0b00" (* 0x4aa: rts *)
+          "00e0" (* mov #0, r0 *)
+          "04c7" (* 0x4ae: mova 0x4c0, r0 *)
+          "4c34" (* add r4, r4 *)
+          "4d04" (* mov.w @(r0,r4), r4 *)
+          "2304" (* braf r4 *)
+          "0900" (* nop *)
+          "0b00" (* 0x4b8: rts *)
+          "0ae0" (* mov #10, r0 *)
+          "0b00" (* 0x4bc: rts *)
+          "0be0" (* mov #11, r0 *)
+          "0000" (* 0x4c0: .word 0x4b8 - 0x4b8 *)
+          "0400" (* .word 0x4bc - 0x4b8 *)
+          "f2ff" (* past the table, 0x4aa here *)
+          "0900" (* nop *) ]
+    let entries = fns[0x49cUL].JumpTables |> Array.map _.NumEntries
+    CollectionAssert.AreEqual([| 2 |], entries)
