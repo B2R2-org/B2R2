@@ -1,0 +1,97 @@
+(*
+  B2R2 - the Next-Generation Reversing Platform
+
+  Copyright (c) SoftSec Lab. @ KAIST, since 2016
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+*)
+
+namespace B2R2.MiddleEnd.Tests
+
+open Microsoft.VisualStudio.TestTools.UnitTesting
+open B2R2
+open B2R2.FrontEnd
+open B2R2.MiddleEnd
+
+/// Tests the recovery of SH4 binaries.
+[<TestClass>]
+type SH4BinaryBrewTests() =
+  /// Recovers the functions of the given SH4 code, which starts at address
+  /// zero with the entry of the binary.
+  static let recoverCode (code: string list) =
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let isa = ISA(Architecture.SH4, Endian.Little)
+    BinaryBrew(BinHandle.LoadRawImage(bytes, isa)).Functions
+
+  (* GCC jumps through a table of byte offsets from four past BRAF, which it
+     reads unsigned with EXTU.B where an offset needs all eight bits, and
+     signed where none does, and the table is read as the code reads it. A
+     raw image has no section to hold a table, so the table is one of labels,
+     which point into its function, before the next one: the code starts by
+     calling a function that lies past its table. *)
+  [<TestMethod>]
+  member _.``A table of byte offsets is read``() =
+    let unsigned =
+      [ "10b0" (* 0x00: bsr 0x24 *)
+        "0900" (* nop *)
+        "01e1" (* mov #1, r1 *)
+        "1634" (* cmp/hi r1, r4 *)
+        "0889" (* bt 0x1c *)
+        "05c7" (* mova 0x20, r0 *)
+        "4c04" (* mov.b @(r0,r4), r4 *)
+        "4c64" (* extu.b r4, r4 *)
+        "2304" (* braf r4 *)
+        "0900" (* nop *)
+        "0b00" (* 0x14: rts *)
+        "0ae0" (* mov #10, r0 *)
+        "0b00" (* 0x18: rts *)
+        "0be0" (* mov #11, r0 *)
+        "0b00" (* 0x1c: rts *)
+        "00e0" (* mov #0, r0 *)
+        "0004" (* 0x20: .byte 0, 4 *)
+        "0900" (* nop *)
+        "0b00" (* 0x24: rts *)
+        "0900" (* nop *) ]
+    let signed =
+      [ "10b0" (* 0x00: bsr 0x24 *)
+        "0900" (* nop *)
+        "01e1" (* mov #1, r1 *)
+        "1634" (* cmp/hi r1, r4 *)
+        "0789" (* bt 0x1a *)
+        "05c7" (* mova 0x20, r0 *)
+        "4c04" (* mov.b @(r0,r4), r4 *)
+        "2304" (* braf r4 *)
+        "0900" (* nop *)
+        "0b00" (* 0x12: rts *)
+        "0ae0" (* mov #10, r0 *)
+        "0b00" (* 0x16: rts *)
+        "0be0" (* mov #11, r0 *)
+        "0b00" (* 0x1a: rts *)
+        "00e0" (* mov #0, r0 *)
+        "0900" (* nop *)
+        "0004" (* 0x20: .byte 0, 4 *)
+        "0900" (* nop *)
+        "0b00" (* 0x24: rts *)
+        "0900" (* nop *) ]
+    for code, isSigned in [ unsigned, false; signed, true ] do
+      let fns = recoverCode code
+      let tables = fns[0UL].JumpTables
+      let entries = tables |> Array.map _.NumEntries
+      CollectionAssert.AreEqual([| 2 |], entries)
+      Assert.AreEqual<bool>(isSigned, tables[0].IsSignedEntry)

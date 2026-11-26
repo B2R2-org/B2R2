@@ -25,6 +25,7 @@
     <Compile Include="SPARCBinaryBrewTests.fs" />
     <Compile Include="AlphaBinaryBrewTests.fs" />
     <Compile Include="PARISCBinaryBrewTests.fs" />
+    <Compile Include="SH4BinaryBrewTests.fs" />
     <Compile Include="EVMBinaryBrewTests.fs" />
   </ItemGroup>
 

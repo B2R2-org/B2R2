@@ -661,6 +661,17 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
     | _ ->
       None
 
+  /// Matches the load of an entry that the code adds to the base as it is or
+  /// once extended, giving whether the entry is signed, which only a zero
+  /// extension tells it is not, as SH4 reads a byte unsigned with EXTU.B.
+  let (|ExtendedEntry|_|) = function
+    | Load(_, t, memExpr) ->
+      Some(true, t, memExpr)
+    | Cast(kind, _, Load(_, t, memExpr)) ->
+      Some(kind <> CastKind.ZeroExt, t, memExpr)
+    | _ ->
+      None
+
   /// Matches the target of a jump that clears its lowest bit, as every branch
   /// of Thumb does, where the bit is clear anyway: an entry shifted to the left
   /// and added to an even base, as TBB and TBH jump. Gives the target without
@@ -693,12 +704,12 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
     | _ ->
       e
 
-  /// Rewrites the address of a byte or halfword entry, whose index ARM cannot
-  /// scale within the load, so that the index is scaled as isJmpTable expects.
-  /// For a byte, tbl + i becomes tbl + (i << 0), the table being the side that
-  /// folds to a constant and the index the side that does not. For a halfword,
-  /// whose index the code adds twice, tbl + (i + i) and (tbl + i) + i become
-  /// tbl + (i << 1).
+  /// Rewrites the address of a byte or halfword entry, whose index ARM and SH4
+  /// cannot scale within the load, so that the index is scaled as isJmpTable
+  /// expects. For a byte, tbl + i becomes tbl + (i << 0), the table being the
+  /// side that folds to a constant and the index the side that does not. For a
+  /// halfword, whose index the code adds twice, as GCC for m68k and SH4 does,
+  /// tbl + (i + i) and (tbl + i) + i become tbl + (i << 1).
   let scaleNarrowIndex findConst findDef t memExpr =
     let isConst e =
       match constantFold findConst findDef e with
@@ -733,13 +744,6 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
     | _ ->
       memExpr
 
-  /// Rewrites the address of a halfword entry whose index the code doubles by
-  /// adding it to itself, as GCC for m68k does before a load that scales the
-  /// index by one, so that the index is scaled as isJmpTable expects.
-  let scaleDoubledHalfIndex findConst findDef t memExpr =
-    if t = 16<rt> then scaleNarrowIndex findConst findDef t memExpr
-    else memExpr
-
   /// Rewrites the address of an entry whose index the code scales within the
   /// mask that takes it as a field of a value, as ESA/390 code adds (x >> 20)
   /// & 12 to a table of words, so that the index is scaled as isJmpTable
@@ -766,17 +770,19 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
   let rec detect expandPhi findConst findDef iAddr = function
     | EvenTarget e ->
       detect expandPhi findConst findDef iAddr e
-    | BinOp(BinOpType.ADD, _, Num b, Load(_, t, memExpr))
-    | BinOp(BinOpType.ADD, _, Load(_, t, memExpr), Num b)
-    | BinOp(BinOpType.ADD, _, Num b, Cast(_, _, Load(_, t, memExpr)))
-    | BinOp(BinOpType.ADD, _, Cast(_, _, Load(_, t, memExpr)), Num b) ->
+    | BinOp(BinOpType.ADD, _, Num b, ExtendedEntry(signed, t, memExpr))
+    | BinOp(BinOpType.ADD, _, ExtendedEntry(signed, t, memExpr), Num b) ->
       let memExpr =
-        scaleDoubledHalfIndex findConst findDef t memExpr
+        scaleNarrowIndex findConst findDef t memExpr
         |> scaleMaskedIndex t
+      let withSign = Result.map (fun (jmptbl: JmpTableInfo, origin) ->
+        { jmptbl with IsSignedEntry = signed }, origin)
       if isJmpTable expandPhi findConst findDef t memExpr then
         extractTblInfo findConst findDef iAddr (Num b) memExpr t false
+        |> withSign
       elif isSingleEntryJmpTable memExpr then
         extractTblInfo findConst findDef iAddr (Num b) memExpr t true
+        |> withSign
       else
         Error ErrorCase.ItemNotFound
     | BinOp(BinOpType.ADD, _, Num b, ShiftedEntry(signed, shift, t, memExpr))
