@@ -38,8 +38,9 @@ type Parser(isa: ISA, reader) =
         member _.Disasm(ins, builder) = Disasm.disasm ins builder; builder }
 
   /// Reads the instruction in a transfer's delay slot into the transfer, which
-  /// lifts the two as one. Bytes that end before the slot, or that hold no
-  /// instruction there, leave it unread, and the transfer is then not lifted.
+  /// lifts the two as one. Bytes that end before the slot leave it unread,
+  /// and the transfer is then not lifted; bytes that hold no instruction there
+  /// leave it unread too, and the transfer is told so.
   let withDelaySlot (ins: Instruction) (span: ByteSpan) =
     let rest = span.Slice(int ins.Length)
     if ins.HasDelaySlot && not rest.IsEmpty then
@@ -48,7 +49,7 @@ type Parser(isa: ISA, reader) =
         ins.DelaySlot <-
           Some(ParsingMain.parse lifter rest reader wordSize slotAddr)
       with e when not (Terminator.isCritical e) ->
-        ()
+        ins.HasUndecodableSlot <- true
     else
       ()
     ins

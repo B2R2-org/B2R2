@@ -80,7 +80,7 @@ type LifterTests() =
   /// DT R1, which writes T.
   let dtR1 = "1041"
 
-  let undefined = [| AST.sideEffect UndefinedInstruction |]
+  let undefined = [| AST.sideEffect UndefinedInstruction; AST.iemark 2u |]
 
   [<TestMethod>]
   member _.``[SH4] BRA runs its delay slot then branches``() =
@@ -208,6 +208,13 @@ type LifterTests() =
          "01d1" (* mov.l *) |]
     for slot in slots do
       testDelaySlot bra slot undefined
+
+  /// Bytes in a delay slot that hold no instruction raise a slot illegal
+  /// instruction exception as well, and the branch spans them.
+  [<TestMethod>]
+  member _.``[SH4] a slot that holds no instruction is illegal``() =
+    Assert.AreEqual<uint32>(4u, (parse (bra + "ffff")).Extent)
+    testDelaySlot bra "ffff" undefined
 
   /// A branch whose bytes end before its delay slot still parses, but is not
   /// lifted: alone it would branch without running the slot.

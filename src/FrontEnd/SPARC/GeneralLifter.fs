@@ -1073,7 +1073,7 @@ let private isTransferStmt = function
 /// which runs it after reading what decides it and before making it. The
 /// slot writes no marks of its own, those of the transfer spanning both. A
 /// transfer in a slot (a DCTI couple) is lifted as an undefined instruction,
-/// nothing of it taken.
+/// nothing of it taken, and so are bytes there that hold no instruction.
 /// </summary>
 let runDelaySlot (ins: Instruction) (bld: ILowUIRBuilder) =
   match ins.DelaySlot with
@@ -1088,6 +1088,8 @@ let runDelaySlot (ins: Instruction) (bld: ILowUIRBuilder) =
       bld.Stream.Append(AST.sideEffect UndefinedInstruction)
     else
       ()
+  | None when ins.HasUndecodableSlot ->
+    bld.Stream.Append(AST.sideEffect UndefinedInstruction)
   | None ->
     ()
 

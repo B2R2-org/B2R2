@@ -332,16 +332,17 @@ let private runDelaySlot (ins: Instruction) (bld: ILowUIRBuilder) =
 /// <summary>
 /// Lifts a delayed branch, which reads what decides it, runs its delay slot,
 /// and then goes, closing with the branch rather than an IEMark. A slot that
-/// holds an instruction that may not sit there makes the whole an undefined
-/// instruction: the processor raises a slot illegal instruction exception,
-/// and neither the branch nor its slot runs.
+/// holds an instruction that may not sit there, or bytes that hold none, makes
+/// the whole an undefined instruction, which closes with an IEMark as any
+/// other does: the processor raises a slot illegal instruction exception, and
+/// neither the branch nor its slot runs.
 /// </summary>
 let private liftDelayed (ins: Instruction) (bld: ILowUIRBuilder) branch =
   bld.Stream.MarkStart(ins.Address, ins.Length)
-  match ins.DelaySlot with
-  | Some slot when slot.IsSlotIllegal ->
+  if ins.FaultsInSlot then
     bld.Stream.Append(AST.sideEffect UndefinedInstruction)
-  | _ ->
+    bld.Stream.MarkEnd ins.Length
+  else
     branch ()
   bld
 

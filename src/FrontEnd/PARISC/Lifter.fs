@@ -28,11 +28,12 @@ open B2R2.FrontEnd.BinLifter
 open B2R2.FrontEnd.PARISC
 open B2R2.FrontEnd.PARISC.GeneralLifter
 
-/// Refuses a transfer whose delay slot was not read, before anything of it is
-/// emitted: alone it would go without running the instruction it must run
-/// first.
+/// Refuses a transfer whose bytes end before its delay slot, before anything
+/// of it is emitted: alone it would go without running the instruction it
+/// must run first.
 let private requireDelaySlot (ins: Instruction) =
-  if ins.HasDelaySlot && ins.DelaySlot.IsNone then
+  let missing = ins.DelaySlot.IsNone && not ins.HasUndecodableSlot
+  if ins.HasDelaySlot && missing then
     raise MissingDelaySlotException
   else
     ()

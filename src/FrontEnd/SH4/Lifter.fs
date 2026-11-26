@@ -27,12 +27,13 @@ module internal B2R2.FrontEnd.SH4.Lifter
 open B2R2.FrontEnd.BinLifter
 open B2R2.FrontEnd.SH4.GeneralLifter
 
-/// Refuses a delayed branch whose delay slot was not read, before anything of
-/// it is emitted. A branch inside a slot is let through: the branch the slot
-/// belongs to never lifts it (see runDelaySlot).
+/// Refuses a delayed branch whose bytes end before its delay slot, before
+/// anything of it is emitted. A branch inside a slot is let through: the
+/// branch the slot belongs to never lifts it (see runDelaySlot).
 let private requireDelaySlot (ins: Instruction) (bld: ILowUIRBuilder) =
   let inSlot = (bld :?> LowUIRBuilder).InDelaySlot
-  if ins.HasDelaySlot && ins.DelaySlot.IsNone && Operators.not inSlot then
+  let missing = ins.DelaySlot.IsNone && Operators.not ins.HasUndecodableSlot
+  if ins.HasDelaySlot && missing && Operators.not inSlot then
     raise MissingDelaySlotException
   else
     ()

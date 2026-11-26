@@ -324,6 +324,17 @@ type LifterTests() =
           AST.sideEffect UndefinedInstruction
           AST.intercjmp taken (branchTarget ()) (num 8L) |]
 
+  /// Bytes in a delay slot that hold no instruction are undefined as well,
+  /// lifted in place of the slot, which the transfer still spans.
+  [<TestMethod>]
+  member _.``[SPARC] a slot that holds no instruction is undefined``() =
+    let taken = AST.tmpvar 1<rt> 1
+    Assert.AreEqual<uint32>(8u, (parse (bne + "ffffffff")).Extent)
+    testDelaySlot bne "ffffffff"
+    <| [| taken := iccNotZero ()
+          AST.sideEffect UndefinedInstruction
+          AST.intercjmp taken (branchTarget ()) (num 8L) |]
+
   /// A branch whose bytes end before its delay slot still parses, but is not
   /// lifted: alone it would transfer without running the slot.
   [<TestMethod>]

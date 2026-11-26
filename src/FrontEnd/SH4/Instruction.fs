@@ -32,6 +32,8 @@ type Instruction internal(addr, numBytes, op, opr, lifter: ILiftable) =
 
   let mutable delaySlot: Instruction option = None
 
+  let mutable undecodableSlot = false
+
   (* The delayed branches, which run the instruction after them before they
      transfer control. *)
   let isDelayedBranch () =
@@ -62,13 +64,16 @@ type Instruction internal(addr, numBytes, op, opr, lifter: ILiftable) =
     | Opcode.MOVW | Opcode.MOVL -> readsPCRelative ()
     | _ -> isDelayedBranch ()
 
-  (* A delayed branch whose slot holds what may not sit there raises a slot
-     illegal instruction exception, and goes nowhere, as RTE goes back to
-     what an exception interrupted. *)
-  let isExit () =
+  (* A delay slot that holds what may not sit there, or bytes that hold no
+     instruction, raises a slot illegal instruction exception. *)
+  let faultsInSlot () =
     match delaySlot with
-    | Some slot when slot.IsSlotIllegal -> true
-    | _ -> op = Opcode.RTE
+    | Some slot -> slot.IsSlotIllegal
+    | None -> undecodableSlot
+
+  (* A delayed branch whose slot faults goes nowhere, as RTE goes back to
+     what an exception interrupted. *)
+  let isExit () = faultsInSlot () || op = Opcode.RTE
 
   let isBranch () =
     match op with
@@ -144,14 +149,25 @@ type Instruction internal(addr, numBytes, op, opr, lifter: ILiftable) =
   /// The instruction in the delay slot of this branch, which the branch runs
   /// after reading what decides it and before making it, and so lifts as
   /// part of itself. None where the branch has no delay slot, or where the
-  /// bytes after it were not given or hold no instruction; a branch left
-  /// without its slot that way still disassembles, but is not lifted (see
-  /// MissingDelaySlotException). Only the parser sets it, on the instruction
-  /// it has just read.
+  /// bytes after it were not given or hold no instruction (see
+  /// HasUndecodableSlot); a branch whose bytes end before its slot still
+  /// disassembles, but is not lifted (see MissingDelaySlotException). Only the
+  /// parser sets it, on the instruction it has just read.
   /// </summary>
   member _.DelaySlot
     with get(): Instruction option = delaySlot
      and internal set v = delaySlot <- v
+
+  /// Whether the bytes right after this delayed branch, where its delay slot
+  /// is, hold no instruction, which the processor meets there with a slot
+  /// illegal instruction exception. Only the parser sets it.
+  member _.HasUndecodableSlot
+    with get(): bool = undecodableSlot
+     and internal set v = undecodableSlot <- v
+
+  /// Whether the delay slot of this branch raises a slot illegal instruction
+  /// exception, so that neither the branch nor its slot runs.
+  member internal _.FaultsInSlot with get(): bool = faultsInSlot ()
 
   /// Lifts this instruction into the statements the builder holds.
   member internal this.LiftInto(builder: LowUIRBuilder) =
@@ -166,9 +182,12 @@ type Instruction internal(addr, numBytes, op, opr, lifter: ILiftable) =
     member _.Address with get() = addr
     member _.Length with get() = numBytes
 
+    (* Bytes that hold no instruction take up the slot all the same, a
+       halfword as every SH4 instruction does. *)
     member _.Extent with get() =
       match delaySlot with
       | Some slot -> numBytes + slot.Length
+      | None when undecodableSlot -> numBytes + 2u
       | None -> numBytes
 
     member _.IsBranch = isBranch ()

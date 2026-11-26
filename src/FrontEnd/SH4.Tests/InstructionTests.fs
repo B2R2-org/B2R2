@@ -106,13 +106,15 @@ type InstructionTests() =
     Assert.AreEqual<bool>(false, ins.IsCall)
     Assert.AreEqual<int>(0, (nexts ins).Length)
 
-  (* The processor meets a branch in a delay slot with a slot illegal
-     instruction exception, and runs neither. *)
+  (* The processor meets a branch in a delay slot, or bytes there that hold no
+     instruction, with a slot illegal instruction exception, and runs
+     neither. *)
   [<TestMethod>]
   member _.``[SH4] A Branch With An Illegal Slot Goes Nowhere Test``() =
     for hex in [| "01a0028b" (* bra; bf *)
                   "02b013c7" (* bsr; mova *)
-                  "028f0b00" (* bf/s; rts *) |] do
+                  "028f0b00" (* bf/s; rts *)
+                  "01a0ffff" (* bra; no instruction *) |] do
       let ins = parse 0x1000UL hex
       Assert.AreEqual<bool>(true, ins.IsExit, hex)
       Assert.AreEqual<bool>(false, ins.IsBranch, hex)

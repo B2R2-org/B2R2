@@ -32,6 +32,8 @@ type Instruction internal(addr, numBytes, op, opr, lifter: ILiftable) =
 
   let mutable delaySlot: Instruction option = None
 
+  let mutable undecodableSlot = false
+
   (* The delayed control transfers: every branch, CALL, JMPL and RETURN. *)
   let isTransfer () =
     match op with
@@ -208,14 +210,21 @@ type Instruction internal(addr, numBytes, op, opr, lifter: ILiftable) =
   /// The instruction in the delay slot of this transfer, which the transfer
   /// runs after reading what decides it and before making it, and so lifts
   /// as part of itself. None where the transfer has no delay slot, or where
-  /// the bytes after it were not given or hold no instruction; a transfer
-  /// left without its slot that way still disassembles, but is not lifted
-  /// (see MissingDelaySlotException). Only the parser sets it, on the
-  /// instruction it has just read.
+  /// the bytes after it were not given or hold no instruction (see
+  /// HasUndecodableSlot); a transfer whose bytes end before its slot still
+  /// disassembles, but is not lifted (see MissingDelaySlotException). Only the
+  /// parser sets it, on the instruction it has just read.
   /// </summary>
   member _.DelaySlot
     with get(): Instruction option = delaySlot
      and internal set v = delaySlot <- v
+
+  /// Whether the bytes right after this transfer, where its delay slot is,
+  /// hold no instruction, which the processor meets there with an illegal
+  /// instruction trap. Only the parser sets it.
+  member _.HasUndecodableSlot
+    with get(): bool = undecodableSlot
+     and internal set v = undecodableSlot <- v
 
   /// Whether this transfer hands the code it goes to the return address of
   /// the caller, which it does by restoring the window in its delay slot, or
@@ -244,9 +253,12 @@ type Instruction internal(addr, numBytes, op, opr, lifter: ILiftable) =
 
     member _.Length with get() = numBytes
 
+    (* Bytes that hold no instruction take up the slot all the same, a word
+       as every SPARC instruction does. *)
     member _.Extent with get() =
       match delaySlot with
       | Some slot -> numBytes + slot.Length
+      | None when undecodableSlot -> numBytes + 4u
       | None -> numBytes
 
     (* A branch that never branches goes on past its delay slot, as any other
