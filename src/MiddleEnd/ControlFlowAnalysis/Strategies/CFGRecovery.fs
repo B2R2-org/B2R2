@@ -144,6 +144,13 @@ module private CFGRecovery =
       updateCallEdges ctx cfgRec calleeAddr calleeInfo
     | ResumeAnalysis(_) ->
       Terminator.impossible ()
+    | StartGapAnalysis(addr) when rules.RefutesGap(ctx, addr) ->
+      (* Nothing is built for a gap of data, so none of it needs rolling back,
+         as a failed gap analysis does. *)
+      assert (ctx.GapToAnalyze.IsNone)
+      ctx.GapToAnalyze <- Some(addr)
+      ctx.GapBlacklist.Add addr |> ignore
+      MoveOn
     | StartGapAnalysis(addr) ->
       assert (ctx.GapToAnalyze.IsNone)
       ctx.GapToAnalyze <- Some(addr)

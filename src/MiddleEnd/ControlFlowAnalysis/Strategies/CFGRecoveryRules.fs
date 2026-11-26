@@ -235,6 +235,12 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     * target: Addr
     -> bool
 
+  /// Checks if the gap at the given address holds data rather than code.
+  abstract RefutesGap:
+       CFGBuildingContext<'FnCtx, 'GlCtx>
+    * gapAddr: Addr
+    -> bool
+
   /// Checks if the given jump table ends before its entry at the given index.
   abstract EndsJumpTableBefore:
        CFGBuildingContext<'FnCtx, 'GlCtx>
@@ -314,6 +320,9 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   /// to the recovery itself.
   default _.IsJumpTableHole(_, _) = false
 
+  /// Takes every gap for code.
+  default _.RefutesGap(_, _) = false
+
   /// Ends no table, leaving its end to its entries and to the data past them,
   /// as a range check may admit fewer entries than a compiler emits.
   default _.EndsJumpTableBefore(_, _, _) = false
@@ -372,6 +381,8 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
     member this.IsJumpTableHole(ctx, target) =
       this.IsJumpTableHole(ctx, target)
+
+    member this.RefutesGap(ctx, gapAddr) = this.RefutesGap(ctx, gapAddr)
 
     member this.EndsJumpTableBefore(ctx, jmptbl, idx) =
       this.EndsJumpTableBefore(ctx, jmptbl, idx)

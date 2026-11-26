@@ -167,6 +167,14 @@ type internal ICFGRecoveryRules<'FnCtx, 'GlCtx> =
     * target: Addr
     -> bool
 
+  /// Checks if the gap at the given address, past the code that the function
+  /// of the given context reaches, holds data rather than code, which gap
+  /// analysis then leaves alone, as a literal pool that the function reads.
+  abstract RefutesGap:
+       CFGBuildingContext<'FnCtx, 'GlCtx>
+    * gapAddr: Addr
+    -> bool
+
   /// Checks if the given jump table ends before its entry at the given index,
   /// which the code of an architecture may tell where neither the entries
   /// nor the data past them do.

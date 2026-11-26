@@ -24,7 +24,11 @@
 
 namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
+open System.Collections.Generic
+open B2R2
 open B2R2.BinIR
+open B2R2.BinIR.LowUIR
+open B2R2.FrontEnd
 open B2R2.FrontEnd.BinFile
 open B2R2.MiddleEnd.BinGraph
 open B2R2.MiddleEnd.ControlFlowGraph
@@ -59,7 +63,7 @@ module private SH4CFGRecoveryRules =
   let rec computesFromLiterals hdl state (v: SSA.Variable) =
     match v.Kind with
     | SSA.GlobalVar(_, addr) when v.Identifier = 0 ->
-      let file = (hdl: B2R2.FrontEnd.BinHandle).File
+      let file = (hdl: BinHandle).File
       LoaderOnlyMemory.contains file addr
       && not (BinFileOps.isRelocationAddr file addr)
     | _ ->
@@ -98,6 +102,74 @@ module private SH4CFGRecoveryRules =
     | _ ->
       None
 
+  /// Adds to the given set the constant addresses that the given expression
+  /// loads from.
+  let rec addLoadedAddrs (addrs: HashSet<Addr>) = function
+    | Load(Addr = Num(Value = n)) ->
+      addrs.Add(n.ToUInt64()) |> ignore
+    | Load(Addr = e) | Cast(Operand = e) | Extract(Operand = e)
+    | UnOp(Operand = e) ->
+      addLoadedAddrs addrs e
+    | BinOp(Left = e1; Right = e2) | RelOp(Left = e1; Right = e2) ->
+      addLoadedAddrs addrs e1
+      addLoadedAddrs addrs e2
+    | Ite(Cond = c; TrueExpr = e1; FalseExpr = e2) ->
+      addLoadedAddrs addrs c
+      addLoadedAddrs addrs e1
+      addLoadedAddrs addrs e2
+    | _ ->
+      ()
+
+  /// Adds to the given set where the given lifted instruction reads data: the
+  /// constant addresses that it loads from, as MOV.W and MOV.L load from a
+  /// literal pool, and the address that MOVA takes, where GCC places a pool
+  /// or a table.
+  let addDataAddrs addrs (lifted: LiftedInstruction) =
+    let ins = lifted.Original :?> SH4.Instruction
+    for stmt in lifted.Stmts do
+      match stmt with
+      | Put(Src = Num(Value = n)) when ins.Opcode = SH4.Opcode.MOVA ->
+        (addrs: HashSet<Addr>).Add(n.ToUInt64()) |> ignore
+      | Put(Src = e) ->
+        addLoadedAddrs addrs e
+      | Store(Addr = a; Value = e) ->
+        addLoadedAddrs addrs a
+        addLoadedAddrs addrs e
+      | _ ->
+        ()
+
+  /// Collects where the code that the function of the given context has built
+  /// reads data.
+  let collectDataAddrs (ctx: CFGBuildingContext<_, _>) =
+    let addrs = HashSet<Addr>()
+    for v in ctx.CFG.Vertices do
+      let bbl = v.VData.Internals
+      if bbl.IsAbstract then ()
+      else for lifted in bbl.LiftedInstructions do addDataAddrs addrs lifted
+    addrs
+
+  /// Skips the NOPs at the given address, which GCC pads a literal pool or a
+  /// table with up to its alignment.
+  let rec skipNops (ctx: CFGBuildingContext<_, _>) addr =
+    match ctx.BBLFactory.PeekInstruction addr with
+    | Ok ins when ins.IsNop -> skipNops ctx (addr + uint64 ins.Length)
+    | _ -> addr
+
+  /// Checks if the given address lies in a jump table of the function of the
+  /// given context.
+  let isInTable (ctx: CFGBuildingContext<_, _>) addr =
+    ctx.JumpTables.Values
+    |> Seq.exists (fun t ->
+      let size = uint64 (t.NumEntries * t.EntrySize)
+      t.TableAddress <= addr && addr < t.TableAddress + size)
+
+  /// Checks if what lies at the given address, past any padding, is data that
+  /// the code of the function of the given context reads: a literal pool, or
+  /// a table.
+  let startsWithData ctx addr =
+    let addr = skipNops ctx addr
+    (collectDataAddrs ctx).Contains addr || isInTable ctx addr
+
 /// Represents the rules of the CFG recovery for SH4: the rules of every
 /// architecture, except that an indirect call reaches the function whose
 /// address the data flow knows, that no call reaches an odd address, that an
@@ -112,7 +184,9 @@ module private SH4CFGRecoveryRules =
 /// literal pool that follows its BRAF, with the code of another case or
 /// another literal pool right after it, so neither the entries nor the data
 /// the code addresses end a table: the bytes past it read as offsets from the
-/// same base.
+/// same base. And a gap that starts with a literal pool or a table that the
+/// function reads, which GCC places right past code that goes elsewhere, is
+/// data rather than code.
 type internal SH4CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
@@ -123,6 +197,8 @@ type internal SH4CFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
   override _.TryResolveIndirectJump(ctx, jmpV) =
     tryFindLiteralJumpTarget ctx jmpV
+
+  override _.RefutesGap(ctx, gapAddr) = startsWithData ctx gapAddr
 
   override _.EndsJumpTableBefore(_, jmptbl, idx) =
     let isPast = Option.exists (fun n -> idx >= n)

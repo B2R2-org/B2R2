@@ -229,3 +229,31 @@ type SH4BinaryBrewTests() =
       |> Array.map (fun v -> v.VData.Internals.BlockAddress)
     CollectionAssert.Contains(blocks, 0x10UL)
     Assert.AreEqual<int>(0, fn.JumpTables.Length)
+
+  (* GCC places a literal pool or a table right past code that goes elsewhere,
+     which no code reaches, and which reads as code: here the table reads as
+     the start of a block that ends with what the pool holds, a BSR into the
+     middle of deregister_tm_clones, at 0x3bc. *)
+  [<TestMethod>]
+  member _.``A gap of data starts no function``() =
+    let fns =
+      recoverPatchedGet
+        [ "07d2" (* 0x49c: mov.l 0x4bc, r2 *)
+          "01e1" (* mov #1, r1 *)
+          "1634" (* cmp/hi r1, r4 *)
+          "0789" (* bt 0x4b4 *)
+          "04c7" (* mova 0x4b8, r0 *)
+          "4c04" (* mov.b @(r0,r4), r4 *)
+          "2304" (* braf r4 *)
+          "0900" (* nop *)
+          "0b00" (* 0x4ac: rts *)
+          "0ae0" (* mov #10, r0 *)
+          "0b00" (* 0x4b0: rts *)
+          "0be0" (* mov #11, r0 *)
+          "0b00" (* 0x4b4: rts *)
+          "00e0" (* mov #0, r0 *)
+          "0400" (* 0x4b8: .byte 4, 0 *)
+          "0900" (* nop *)
+          "7fbf0900" (* 0x4bc: .long 0x0009bf7f, bsr 0x3be; nop *) ]
+    let entries = fns.Sequence |> Seq.map _.EntryPoint |> Seq.toArray
+    CollectionAssert.DoesNotContain(entries, 0x3beUL)
