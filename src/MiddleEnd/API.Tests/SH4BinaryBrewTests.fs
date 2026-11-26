@@ -39,6 +39,14 @@ type SH4BinaryBrewTests() =
     let isa = ISA(Architecture.SH4, Endian.Little)
     BinaryBrew(BinHandle.LoadRawImage(bytes, isa)).Functions
 
+  /// Recovers the functions of elf_sh4_so with get, at 0x49c, made the given
+  /// code, which has room for 38 halfwords before .text ends.
+  static let recoverPatchedGet (code: string list) =
+    let bytes = readZippedBinary "elf_sh4_so"
+    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x49c)
+    let isa = ISA(Architecture.SH4, Endian.Little)
+    BinaryBrew(BinHandle.LoadFileBytes(bytes, isa)).Functions
+
   (* GCC jumps through a table of byte offsets from four past BRAF, which it
      reads unsigned with EXTU.B where an offset needs all eight bits, and
      signed where none does, and the table is read as the code reads it. A
@@ -95,3 +103,32 @@ type SH4BinaryBrewTests() =
       let entries = tables |> Array.map _.NumEntries
       CollectionAssert.AreEqual([| 2 |], entries)
       Assert.AreEqual<bool>(isSigned, tables[0].IsSignedEntry)
+
+  (* GCC places a table in the code, where the halfwords past it read as more
+     of its entries, which send its jump into the code of the function all
+     the same. The range check right before the jump says where the table
+     ends. *)
+  [<TestMethod>]
+  member _.``A table ends where its range check says``() =
+    let fns =
+      recoverPatchedGet
+        [ "01e1" (* 0x49c: mov #1, r1 *)
+          "1634" (* cmp/hi r1, r4 *)
+          "0889" (* bt 0x4b4 *)
+          "05c7" (* mova 0x4b8, r0 *)
+          "4c34" (* add r4, r4 *)
+          "4d04" (* mov.w @(r0,r4), r4 *)
+          "2304" (* braf r4 *)
+          "0900" (* nop *)
+          "0b00" (* 0x4ac: rts *)
+          "0ae0" (* mov #10, r0 *)
+          "0b00" (* 0x4b0: rts *)
+          "0be0" (* mov #11, r0 *)
+          "0b00" (* 0x4b4: rts *)
+          "00e0" (* mov #0, r0 *)
+          "0000" (* 0x4b8: .word 0x4ac - 0x4ac *)
+          "0400" (* .word 0x4b0 - 0x4ac *)
+          "0800" (* past the table, 0x4b4 here *)
+          "0900" (* nop *) ]
+    let entries = fns[0x49cUL].JumpTables |> Array.map _.NumEntries
+    CollectionAssert.AreEqual([| 2 |], entries)
