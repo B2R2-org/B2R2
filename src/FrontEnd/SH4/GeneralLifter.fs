@@ -375,13 +375,17 @@ let private targetOf bld e =
 let private linkOf (ins: Instruction) bld =
   append bld { regVar bld R.PR := numAddr (ins.Address + 4UL) }
 
-let bf (ins: Instruction) bld =
-  lift bld ins {
-    let target = pcRelTarget ins 8
-    let fallThrough = numAddr (ins.Address + uint64 ins.Length)
-    (* Plain bf and bt have no delay slot, so they transfer control at once. *)
-    AST.intercjmp (AST.not (regVar bld R.T)) target fallThrough
-  }
+/// Lifts a branch that has no delay slot, BF or BT, which transfers control
+/// at once on the given value of T, closing with the branch rather than an
+/// IEMark.
+let private branchNowIf (ins: Instruction) (bld: ILowUIRBuilder) cond =
+  let target = pcRelTarget ins 8
+  let fallThrough = numAddr (ins.Address + uint64 ins.Length)
+  bld.Stream.MarkStart(ins.Address, ins.Length)
+  bld.Stream.Append(AST.intercjmp cond target fallThrough)
+  bld
+
+let bf (ins: Instruction) bld = branchNowIf ins bld (AST.not (regVar bld R.T))
 
 let bfs (ins: Instruction) bld =
   liftDelayed ins bld (fun () ->
@@ -407,12 +411,7 @@ let bsrf (ins: Instruction) bld =
     linkOf ins bld
     jumpAfterSlot ins bld target InterJmpKind.IsCall)
 
-let bt (ins: Instruction) bld =
-  lift bld ins {
-    let target = pcRelTarget ins 8
-    let fallThrough = numAddr (ins.Address + uint64 ins.Length)
-    AST.intercjmp (regVar bld R.T) target fallThrough
-  }
+let bt (ins: Instruction) bld = branchNowIf ins bld (regVar bld R.T)
 
 let bts (ins: Instruction) bld =
   liftDelayed ins bld (fun () ->

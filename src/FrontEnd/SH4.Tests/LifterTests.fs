@@ -112,6 +112,15 @@ type LifterTests() =
            slotOf dtR1
            [| AST.intercjmp taken (num 6u) (num 4u) |] ]
 
+  /// BT and BF have no delay slot, and close with their branches, as every
+  /// transfer does, rather than with an IEMark.
+  [<TestMethod>]
+  member _.``[SH4] BT and BF close with their branches``() =
+    let bt = AST.intercjmp !.T (num 6u) (num 2u)
+    let bf = AST.intercjmp (AST.not !.T) (num 6u) (num 2u)
+    CollectionAssert.AreEqual([| bt |], Array.tail (lifted "0189"))
+    CollectionAssert.AreEqual([| bf |], Array.tail (lifted "018b"))
+
   /// JMP reads the register it goes through before its slot runs, so a slot
   /// that writes that register leaves the target as it was.
   [<TestMethod>]
