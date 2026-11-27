@@ -427,6 +427,29 @@ type MIPSBinaryBrewTests() =
     let blocks = [| 0x400520UL; 0x400530UL; 0x400534UL |]
     CollectionAssert.AreEqual(blocks, blocksOf fns[0x400520UL])
 
+  (* A callee may change gp, so code sets gp again past a call that returns
+     before it reads the GOT through gp. The code past the call through the
+     pointer that a0 points to reads gp first on the way that beqz takes, so
+     it runs only on other ways, as code past a call through a pointer to a
+     function that never returns does, and the call never returns. *)
+  [<TestMethod>]
+  member _.``A call past which the code reads gp first never returns``() =
+    let code =
+      [ "3c1c0043" (* lui gp, 0x43 *)
+        "279c8010" (* addiu gp, gp, -0x7ff0 *)
+        "8c990000" (* lw t9, 0(a0) *)
+        "0320f809" (* jalr t9 *)
+        "00000000" (* nop *)
+        "10a00003" (* beqz a1, 0x400544 *)
+        "00000000" (* nop *)
+        "03e00008" (* jr ra *)
+        "00000000" (* nop *)
+        "8f82802c" (* 0x400544: lw v0, -0x7fd4(gp) *)
+        "03e00008" (* jr ra *)
+        "00000000" (* nop *) ]
+    let fns = recoverPatched mips32 code ""
+    CollectionAssert.AreEqual([| 0x400520UL |], blocksOf fns[0x400520UL])
+
   (* GCC traps with teq zero, zero where it proves a path wrong, as after a
      store through a null pointer, and nothing runs after the trap. *)
   [<TestMethod>]

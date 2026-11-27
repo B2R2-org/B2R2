@@ -747,3 +747,62 @@ module internal MIPSCode =
     |> function
       | [| target |] -> target
       | _ -> None
+
+  /// Represents how an instruction meets gp.
+  type private GPAccess =
+    /// It reads gp, before it writes anything.
+    | ReadsGP
+    /// It writes gp without reading it.
+    | WritesGP
+    /// It neither reads nor writes gp.
+    | LeavesGP
+
+  /// Tells how the given instruction meets gp, along with the delay slot of a
+  /// branch, which runs after the branch reads its operands.
+  let rec private gpAccessOf (ins: Instruction) =
+    match accessesOf ins, ins.DelaySlot with
+    | (_, reads), _ when List.contains GPNumber reads -> ReadsGP
+    | (Some GPNumber, _), _ -> WritesGP
+    | _, Some slot -> gpAccessOf slot
+    | _, None -> LeavesGP
+
+  /// Returns where the code goes after the given instruction, short of a call,
+  /// whose callee may leave anything in gp, and of an indirect jump.
+  let private nextsOf (ins: Instruction) =
+    let i = ins :> IInstruction
+    if i.IsCall || i.IsIndirectBranch || i.IsExit then
+      []
+    elif i.IsBranch then
+      match i.DirectBranchTarget() with
+      | true, target when i.IsCondBranch -> [ target; ins.FallThroughAddress ]
+      | true, target -> [ target ]
+      | false, _ -> []
+    else
+      [ ins.FallThroughAddress ]
+
+  /// The most instructions that a search for a read of gp goes through.
+  let [<Literal>] private GPSearchLimit = 512
+
+  /// Checks if the code at the given address of a binary with a GOT, which its
+  /// code reads through gp, reads gp before it writes it on some way that falls
+  /// through or branches directly, short of calls and of indirect jumps.
+  let readsGPFirst (hdl: BinHandle) addr =
+    let lu = hdl.NewLiftingUnit()
+    let visited = HashSet<Addr>()
+    let rec search pending =
+      match pending with
+      | addr :: rest when visited.Count < GPSearchLimit ->
+        if visited.Add addr then visit addr rest else search rest
+      | _ ->
+        false
+    and visit addr rest =
+      match lu.TryParseInstruction addr with
+      | Ok ins when hdl.File.IsExecutableAddr addr ->
+        let ins = ins :?> Instruction
+        match gpAccessOf ins with
+        | ReadsGP -> true
+        | WritesGP -> search rest
+        | LeavesGP -> search (nextsOf ins @ rest)
+      | _ ->
+        search rest
+    (tryFindGOT hdl).IsSome && search [ addr ]

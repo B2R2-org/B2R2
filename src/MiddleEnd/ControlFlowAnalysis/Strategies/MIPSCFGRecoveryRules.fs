@@ -24,6 +24,7 @@
 
 namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
+open B2R2.FrontEnd
 open B2R2.MiddleEnd.BinGraph
 open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.MiddleEnd.ControlFlowAnalysis
@@ -55,6 +56,21 @@ module private MIPSCFGRecoveryRules =
     else
       None
 
+  /// Judges an indirect call never to return if the code past it reads gp
+  /// before it writes it, where a callee may change gp: the code sets gp again
+  /// past each call that returns before it reads the GOT through it, so code
+  /// that reads gp first runs only on other ways, as the code past a call
+  /// through a pointer to a function that never returns does. Returns None
+  /// when the code past the call sets gp first.
+  let tryJudgeReturnByGP (ctx: CFGBuildingContext<_, _>) caller =
+    let hdl = ctx.BinHandle
+    let gp = MIPS.Register.toRegID MIPS.Register.R28
+    let blk = (caller: IVertex<LowUIRBasicBlock>).VData.Internals
+    let retAddr = ReturnAddress.ofCall blk.LastInstruction
+    let mayChangeGP = hdl.Conventions.Calling.IsCallerSaved gp
+    if mayChangeGP && MIPSCode.readsGPFirst hdl retAddr then Some(NoRet, 0)
+    else None
+
 /// Represents the rules of the CFG recovery for MIPS: the rules of every
 /// architecture, except that a jump table ends where the range check right
 /// before its indirect branch says, or where a mask on its index does. PIC
@@ -65,7 +81,9 @@ module private MIPSCFGRecoveryRules =
 /// reaches what the GOT entry that the code loads into t9 holds, or the
 /// address that the code builds in t9 from two halves, also where each way to
 /// a call that the ways share loads t9 itself, and any other indirect call
-/// right before another function never returns. As a range check ends a
+/// right before another function never returns, nor does one past which the
+/// code reads gp before it sets it, where a callee may change gp, as GCC sets
+/// gp again past each call that returns. As a range check ends a
 /// table, a call forgets the stack slots that its callee writes through the
 /// pointers that it gets, lest the check read what a slot held before.
 type internal MIPSCFGRecoveryRules<'FnCtx, 'GlCtx>() =
@@ -78,6 +96,7 @@ type internal MIPSCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   override _.TryJudgeIndirectReturn(ctx, caller) =
     base.TryJudgeIndirectReturn(ctx, caller)
     |> Option.orElseWith (fun () -> tryJudgeReturnByNextEntry ctx caller)
+    |> Option.orElseWith (fun () -> tryJudgeReturnByGP ctx caller)
 
   override _.EndsJumpTableBefore(_, jmptbl, idx) =
     let isPast = Option.exists (fun n -> idx >= n)
