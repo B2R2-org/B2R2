@@ -40,7 +40,11 @@ module private SH4CFGRecoveryRules =
   /// Finds the function that the indirect call ending the given vertex
   /// reaches, if the data flow knows the address that the call goes to: SH4
   /// loads the offset or the address of a callee from a literal pool, which
-  /// only the loader writes, and BSRF adds the offset to where it is.
+  /// only the loader writes, and BSRF adds the offset to where it is. A call
+  /// through zero reaches no function, as the register holds a null pointer,
+  /// which the code tests before it calls through the register, as it does
+  /// with a callback that may be absent: the call is only seen with zero
+  /// while the paths that put a function there are yet to be built.
   let tryFindConstCallee (ctx: CFGBuildingContext<_, _>) caller =
     let cp = ctx.CP
     (cp :> IDataFlowComputable<_, _, _>).Compute ctx.CFG |> ignore
@@ -50,8 +54,10 @@ module private SH4CFGRecoveryRules =
       match state.TryGetAbsValueOfSSAVar v with
       | Some(ConstantDomain.Const bv) ->
         let target = bv.ToUInt64()
-        if ctx.BinHandle.File.IsExecutableAddr target then Some target
-        else None
+        if target <> 0UL && ctx.BinHandle.File.IsExecutableAddr target then
+          Some target
+        else
+          None
       | _ ->
         None
     | _ ->

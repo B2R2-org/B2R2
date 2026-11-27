@@ -39,13 +39,18 @@ type SH4BinaryBrewTests() =
     let isa = ISA(Architecture.SH4, Endian.Little)
     BinaryBrew(BinHandle.LoadRawImage(bytes, isa)).Functions
 
-  /// Recovers the functions of elf_sh4_so with get, at 0x49c, made the given
-  /// code, which has room for 38 halfwords before .text ends.
-  static let recoverPatchedGet (code: string list) =
-    let bytes = readZippedBinary "elf_sh4_so"
+  /// Recovers the functions of the given bytes of elf_sh4_so with get, at
+  /// 0x49c, made the given code, which has room for 38 halfwords before .text
+  /// ends.
+  static let recoverGetIn (bytes: byte[]) (code: string list) =
     (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x49c)
     let isa = ISA(Architecture.SH4, Endian.Little)
     BinaryBrew(BinHandle.LoadFileBytes(bytes, isa)).Functions
+
+  /// Recovers the functions of elf_sh4_so with get, at 0x49c, made the given
+  /// code.
+  static let recoverPatchedGet code =
+    recoverGetIn (readZippedBinary "elf_sh4_so") code
 
   (* GCC jumps through a table of byte offsets from four past BRAF, which it
      reads unsigned with EXTU.B where an offset needs all eight bits, and
@@ -196,6 +201,32 @@ type SH4BinaryBrewTests() =
         "0900" (* nop *) ]
     let entries = (recoverCode code).Sequence |> Seq.map _.EntryPoint
     CollectionAssert.AreEqual([| 0x0UL |], Seq.toArray entries)
+
+  (* A function tests a callback that may be absent before it calls through
+     it, so the register holds zero on the path where the callback is absent,
+     which is all the data flow sees until the paths that put a function there
+     are built. A call through zero reaches no function, although the first
+     segment of elf_sh4_so, which an interpreter loads here, as its GNU_STACK
+     header is made PT_INTERP, maps the ELF header at zero as code. *)
+  [<TestMethod>]
+  member _.``A call through a null pointer reaches no function``() =
+    let bytes = readZippedBinary "elf_sh4_so"
+    (ByteArray.ofHexString "03000000").CopyTo(bytes, 0xb4)
+    let fns =
+      recoverGetIn
+        bytes
+        [ "224f" (* 0x49c: sts.l pr, @-r15 *)
+          "00e1" (* mov #0, r1 *)
+          "1821" (* tst r1, r1 *)
+          "0189" (* bt 0x4a8 *)
+          "0b41" (* jsr @r1 *)
+          "0900" (* nop *)
+          "264f" (* 0x4a8: lds.l @r15+, pr *)
+          "0b00" (* rts *)
+          "0900" (* nop *) ]
+    let entries = fns.Sequence |> Seq.map _.EntryPoint |> Seq.toArray
+    CollectionAssert.Contains(entries, 0x49cUL)
+    CollectionAssert.DoesNotContain(entries, 0x0UL)
 
   (* No instruction of SH4 starts at an odd address, so no function does, and
      a call that reads as one there, as the words of a literal pool read as
