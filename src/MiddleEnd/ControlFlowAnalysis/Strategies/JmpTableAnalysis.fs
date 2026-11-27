@@ -551,6 +551,19 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
     | _ ->
       None
 
+  /// Finds the constant that the given operand is, or that the variable it is
+  /// holds by its definition, as SH4 moves a mask into a register to apply it
+  /// to any register but R0.
+  let tryGetConstOperand findDef = function
+    | Num m ->
+      Some(m.ToUInt64())
+    | Var v ->
+      match findDef v with
+      | Some(Def(_, Num m)) -> Some(m.ToUInt64())
+      | _ -> None
+    | _ ->
+      None
+
   /// Finds the constant mask that the value of the given expression lies
   /// under, looking through copies and zero extensions, as UBFX takes the bits
   /// of a value under one.
@@ -562,9 +575,9 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
       | _ -> None
     | Cast(CastKind.ZeroExt, _, e) ->
       tryFindMask findDef e
-    | BinOp(BinOpType.AND, _, _, Num m)
-    | BinOp(BinOpType.AND, _, Num m, _) ->
-      Some(m.ToUInt64())
+    | BinOp(BinOpType.AND, _, e1, e2) ->
+      tryGetConstOperand findDef e2
+      |> Option.orElse (tryGetConstOperand findDef e1)
     | _ ->
       None
 

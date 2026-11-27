@@ -323,3 +323,35 @@ type SH4BinaryBrewTests() =
           "0900" (* nop *) ]
     let entries = fns[0x49cUL].JumpTables |> Array.map _.NumEntries
     CollectionAssert.AreEqual([| 2 |], entries)
+
+  (* SH4 masks only R0 by an immediate, so GCC masks the index of a table in
+     another register by a constant that it moves into a register first, and
+     the mask ends the table all the same. *)
+  [<TestMethod>]
+  member _.``A mask by a constant in a register ends its table``() =
+    let fns =
+      recoverPatchedGet
+        [ "03e1" (* 0x49c: mov #3, r1 *)
+          "1924" (* and r1, r4 *)
+          "06c7" (* mova 0x4bc, r0 *)
+          "4c34" (* add r4, r4 *)
+          "4d04" (* mov.w @(r0,r4), r4 *)
+          "2304" (* braf r4 *)
+          "0900" (* nop *)
+          "0b00" (* 0x4aa: rts *)
+          "0ae0" (* mov #10, r0 *)
+          "0b00" (* 0x4ae: rts *)
+          "0be0" (* mov #11, r0 *)
+          "0b00" (* 0x4b2: rts *)
+          "0ce0" (* mov #12, r0 *)
+          "0b00" (* 0x4b6: rts *)
+          "0de0" (* mov #13, r0 *)
+          "0900" (* nop *)
+          "0000" (* 0x4bc: .word 0x4aa - 0x4aa *)
+          "0400" (* .word 0x4ae - 0x4aa *)
+          "0800" (* .word 0x4b2 - 0x4aa *)
+          "0c00" (* .word 0x4b6 - 0x4aa *)
+          "0000" (* past the table, 0x4aa here *)
+          "0900" (* nop *) ]
+    let entries = fns[0x49cUL].JumpTables |> Array.map _.NumEntries
+    CollectionAssert.AreEqual([| 4 |], entries)
