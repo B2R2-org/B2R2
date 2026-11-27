@@ -153,6 +153,28 @@ type SH4BinaryBrewTests() =
       let entries = fns.Sequence |> Seq.map _.EntryPoint |> Seq.sort
       CollectionAssert.AreEqual([| 0x0UL; 0x10UL |], Seq.toArray entries)
 
+  (* Nothing tells what the function that r4 points to is, so R0, where it
+     returns its value, holds what it returns as the call returns rather than
+     the address that MOVA left there, and the call through R0 then reaches
+     no callee that the code tells, rather than the words at that address. *)
+  [<TestMethod>]
+  member _.``A call through what a call returns has no callee``() =
+    let code =
+      [ "224f" (* 0x00: sts.l pr, @-r15 *)
+        "04c7" (* mova 0x14, r0 *)
+        "0b44" (* jsr @r4 *)
+        "0900" (* nop *)
+        "0b40" (* jsr @r0 *)
+        "0900" (* nop *)
+        "264f" (* lds.l @r15+, pr *)
+        "0b00" (* rts *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "0b00" (* 0x14: words that read as rts *)
+        "0900" (* and nop *) ]
+    let entries = (recoverCode code).Sequence |> Seq.map _.EntryPoint
+    CollectionAssert.AreEqual([| 0x0UL |], Seq.toArray entries)
+
   (* No instruction of SH4 starts at an odd address, so no function does, and
      a call that reads as one there, as the words of a literal pool read as
      code often do, refutes itself rather than starting a function there. *)

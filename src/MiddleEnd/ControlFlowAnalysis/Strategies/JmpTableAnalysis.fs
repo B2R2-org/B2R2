@@ -921,9 +921,14 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
   /// Finds the definition of the given variable, except that a variable whose
   /// definition computes what that of the root does is a copy of the root, as
   /// the two hold the same value. GCC for SPARC computes the index in the delay
-  /// slot of the branch of a range check, apart from the value it compares.
+  /// slot of the branch of a range check, apart from the value it compares. A
+  /// root that a constant or an unknown value defines has no copies, as the
+  /// root holds values of its own while the others hold that constant, and
+  /// the unknown values that a call leaves in its registers all read alike.
   let findDefOrRootCopy findDef (root: Variable) =
     match findDef root with
+    | Some(Def(_, (Num _ | Undefined _))) ->
+      findDef
     | Some(Def(_, rootDef)) ->
       fun v ->
         match findDef v with

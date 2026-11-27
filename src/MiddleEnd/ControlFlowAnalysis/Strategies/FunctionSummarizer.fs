@@ -208,6 +208,40 @@ type FunctionSummarizer<'FnCtx, 'GlCtx>() =
            yield! liveVarDefs
          yield! stackPointerDef hdl unwindingAmount |]
 
+  /// Checks if the given call links where the calling convention keeps the
+  /// return address, as a call of a function that keeps the convention does.
+  /// GCC for Alpha calls the routines that divide, such as __remq, through t9
+  /// rather than ra, and they leave every register as it was but t12, where
+  /// they return.
+  let linksByConvention (hdl: BinHandle) (ins: IInstruction) =
+    match hdl.ISA, hdl.Conventions.Calling.ReturnAddressLocation with
+    | Alpha, InRegister link ->
+      match (ins :?> Alpha.Instruction).Operands with
+      | Alpha.ThreeOperands(Alpha.OprReg r, _, _) ->
+        Alpha.Register.toRegID r = link
+      | _ ->
+        true
+    | _ ->
+      true
+
+  /// Makes the statements of a callee that nothing tells about, called with
+  /// the given instruction, which leave unknown every register that the
+  /// calling convention lets a callee modify, as an external callee does,
+  /// apart from what every callee leaves, and pop the given number of bytes.
+  /// A callee that the call links to elsewhere than the convention says keeps
+  /// a convention of its own, so its statements only pop the bytes.
+  let unknownCalleeStmts hdl callIns unwindingBytes =
+    let put (dst, src) = AST.put dst src
+    if linksByConvention hdl callIns then
+      let clobbered = ClobberedRegisters.ofCallingConvention hdl
+      [| yield! intReturnValueDef hdl |> Array.map put
+         yield! floatReturnValueDef hdl |> Array.map put
+         yield! callerSavedValueDefs hdl clobbered |> Array.map put
+         yield! stackPointerDef hdl unwindingBytes |> Array.map put
+         yield! returnLinkDefs hdl (ReturnAddress.ofCall callIns) |]
+    else
+      stackPointerDef hdl unwindingBytes |> Array.map put
+
   /// Computes how many bytes are unwound by this function.
   abstract ComputeUnwindingAmount:
     ctx: CFGBuildingContext<'FnCtx, 'GlCtx> -> int
@@ -274,10 +308,9 @@ type FunctionSummarizer<'FnCtx, 'GlCtx>() =
       let regType = wordSize |> WordSize.toRegType
       let fallThrough = AST.num <| BitVector(returnAddress, regType)
       let jmpToFallThrough = AST.interjmp fallThrough InterJmpKind.Base
-      let stmts =
-        stackPointerDef hdl unwindingBytes
-        |> Array.map (fun (dst, src) -> AST.put dst src)
-      let ssaRundown = [| yield! stmts; yield jmpToFallThrough |]
+      let ssaRundown =
+        [| yield! unknownCalleeStmts hdl callIns unwindingBytes
+           jmpToFallThrough |]
       (* Nothing tells which registers the callee takes, so it writes through
          none, rather than through every one that happens to hold a pointer
          as the call starts. *)

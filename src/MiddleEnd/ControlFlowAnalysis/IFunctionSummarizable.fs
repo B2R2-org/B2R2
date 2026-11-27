@@ -45,9 +45,13 @@ type IFunctionSummarizable<'FnCtx, 'GlCtx> =
     -> FunctionSummary<LowUIR.Stmt>
 
   /// Makes a dummy function summary for an unknown function, the callee of an
-  /// indirect call whose target is unknown. It writes through none of the
-  /// pointers that the call may hand it, as nothing tells which registers it
-  /// takes.
+  /// indirect call whose target is unknown. It leaves unknown every register
+  /// that the calling convention lets a callee modify, apart from what every
+  /// callee leaves, such as the return address in ra past a call of Alpha
+  /// code, unless the call links elsewhere than the convention says, as one of
+  /// a routine that keeps a convention of its own does, and writes through
+  /// none of the pointers that the call may hand it, as nothing tells which
+  /// registers it takes.
   abstract MakeUnknownFunctionSummary:
        hdl: BinHandle
      * ins: IInstruction
