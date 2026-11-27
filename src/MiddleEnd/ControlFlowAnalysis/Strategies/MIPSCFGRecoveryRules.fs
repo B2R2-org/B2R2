@@ -31,6 +31,19 @@ open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies.CFGRecoveryCommon
 
 [<AutoOpen>]
 module private MIPSCFGRecoveryRules =
+  /// Finds the function that the call through t9 ending the given vertex
+  /// reaches when the vertex loads nothing into t9: what every block that
+  /// leads to the vertex loads there. A call that returns into the vertex
+  /// tells nothing of t9.
+  let tryFindSharedCallee (ctx: CFGBuildingContext<_, _>) caller =
+    let preds = ctx.CFG.GetPreds(caller: IVertex<LowUIRBasicBlock>)
+    if preds |> Array.exists _.VData.Internals.IsAbstract then
+      None
+    else
+      let predInstrs = preds |> Array.map _.VData.Internals.Instructions
+      let instrs = caller.VData.Internals.Instructions
+      MIPSCode.tryFindSharedT9Callee ctx.BinHandle predInstrs instrs
+
   /// Judges an indirect call that returns to the entry of another function
   /// never to return, as no code runs into a function from the code before
   /// it. Returns None when the call returns elsewhere.
@@ -50,8 +63,9 @@ module private MIPSCFGRecoveryRules =
 /// neither the entries nor the data the code addresses end a table before
 /// the next one, whose offsets from gp read as entries too. A call through t9
 /// reaches what the GOT entry that the code loads into t9 holds, or the
-/// address that the code builds in t9 from two halves, and any other indirect
-/// call right before another function never returns. As a range check ends a
+/// address that the code builds in t9 from two halves, also where each way to
+/// a call that the ways share loads t9 itself, and any other indirect call
+/// right before another function never returns. As a range check ends a
 /// table, a call forgets the stack slots that its callee writes through the
 /// pointers that it gets, lest the check read what a slot held before.
 type internal MIPSCFGRecoveryRules<'FnCtx, 'GlCtx>() =
@@ -59,6 +73,7 @@ type internal MIPSCFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
   override _.TryResolveIndirectCallee(ctx, caller) =
     MIPSCode.tryFindT9Callee ctx.BinHandle caller.VData.Internals.Instructions
+    |> Option.orElseWith (fun () -> tryFindSharedCallee ctx caller)
 
   override _.TryJudgeIndirectReturn(ctx, caller) =
     base.TryJudgeIndirectReturn(ctx, caller)

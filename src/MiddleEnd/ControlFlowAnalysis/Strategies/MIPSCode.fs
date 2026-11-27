@@ -724,3 +724,26 @@ module internal MIPSCode =
         target <> 0UL && hdl.File.IsExecutableAddr target)
     else
       None
+
+  /// Lists the given instructions with the delay slot of each branch right
+  /// after it, as the branch runs its slot before it transfers.
+  let private spreadDelaySlots (instrs: IInstruction[]) =
+    instrs
+    |> Array.collect (fun ins ->
+      match (ins :?> Instruction).DelaySlot with
+      | Some slot -> [| ins; slot :> IInstruction |]
+      | None -> [| ins |])
+
+  /// Finds the function that the call through t9 ending the given
+  /// instructions reaches when they load nothing into t9, as GCC lets the ways
+  /// to a call of a function that never returns share one call, each loading
+  /// t9 in the delay slot of its branch: what the instructions of every given
+  /// block that leads to the call load into t9, if they all load the same.
+  let tryFindSharedT9Callee hdl (preds: IInstruction[][]) instrs =
+    preds
+    |> Array.map (fun pred ->
+      tryFindT9Callee hdl (Array.append (spreadDelaySlots pred) instrs))
+    |> Array.distinct
+    |> function
+      | [| target |] -> target
+      | _ -> None

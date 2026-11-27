@@ -406,6 +406,27 @@ type MIPSBinaryBrewTests() =
           "00000000" (* nop *) ]
     CollectionAssert.AreEqual([| 0x0UL |], blocksOf fns[0x0UL])
 
+  (* GCC lets the ways to a call of a function that never returns share one
+     call, each loading t9 from the GOT in the delay slot of its branch or
+     right before the call, so the block of the call loads nothing into t9.
+     Both ways load the stub of __libc_start_main here, which never returns,
+     so nothing runs past the call. *)
+  [<TestMethod>]
+  member _.``A call that branches share reaches what they all load``() =
+    let code =
+      [ "3c1c0043" (* lui gp, 0x43 *)
+        "279c8010" (* addiu gp, gp, -0x7ff0 *)
+        "10800002" (* beqz a0, 0x400534 *)
+        "8f99802c" (* lw t9, -0x7fd4(gp) *)
+        "8f99802c" (* lw t9, -0x7fd4(gp) *)
+        "0320f809" (* 0x400534: jalr t9 *)
+        "00000000" (* nop *)
+        "03e00008" (* jr ra *)
+        "00000000" (* nop *) ]
+    let fns = recoverPatched mips32 code ""
+    let blocks = [| 0x400520UL; 0x400530UL; 0x400534UL |]
+    CollectionAssert.AreEqual(blocks, blocksOf fns[0x400520UL])
+
   (* GCC traps with teq zero, zero where it proves a path wrong, as after a
      store through a null pointer, and nothing runs after the trap. *)
   [<TestMethod>]
