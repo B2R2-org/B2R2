@@ -175,6 +175,28 @@ type SH4BinaryBrewTests() =
     let entries = (recoverCode code).Sequence |> Seq.map _.EntryPoint
     CollectionAssert.AreEqual([| 0x0UL |], Seq.toArray entries)
 
+  (* GCC places a literal pool right past a call through a pointer to a
+     function that never returns, such as the fatal callback of binutils, so
+     the call returns onto data that the function reads, which reads as a
+     call here, rather than onto code: the call never returns. *)
+  [<TestMethod>]
+  member _.``An indirect call right before a literal pool never returns``() =
+    let code =
+      [ "224f" (* 0x00: sts.l pr, @-r15 *)
+        "01d1" (* mov.l 0x08, r1 *)
+        "0b44" (* jsr @r4 *)
+        "1364" (* mov r1, r4 *)
+        "04b0" (* 0x08: .long 0x0009b004, bsr 0x14 *)
+        "0900" (* and nop *)
+        "0b00" (* 0x0c: rts *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "0b00" (* 0x14: rts *)
+        "0900" (* nop *) ]
+    let entries = (recoverCode code).Sequence |> Seq.map _.EntryPoint
+    CollectionAssert.AreEqual([| 0x0UL |], Seq.toArray entries)
+
   (* No instruction of SH4 starts at an odd address, so no function does, and
      a call that reads as one there, as the words of a literal pool read as
      code often do, refutes itself rather than starting a function there. *)

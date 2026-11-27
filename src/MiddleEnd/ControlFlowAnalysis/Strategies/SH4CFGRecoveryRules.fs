@@ -170,6 +170,14 @@ module private SH4CFGRecoveryRules =
     let addr = skipNops ctx addr
     (collectDataAddrs ctx).Contains addr || isInTable ctx addr
 
+  /// Checks if the call that ends the given vertex returns onto data that the
+  /// function reads, which GCC places right past code that goes elsewhere, as
+  /// it does past a call through a pointer to a function that never returns,
+  /// such as the fatal callback of binutils.
+  let callsBeforeData ctx (v: IVertex<LowUIRBasicBlock>) =
+    let ins = v.VData.Internals.LastInstruction
+    startsWithData ctx (ins.Address + uint64 ins.Extent)
+
 /// Represents the rules of the CFG recovery for SH4: the rules of every
 /// architecture, except that an indirect call reaches the function whose
 /// address the data flow knows, that no call reaches an odd address, that an
@@ -186,7 +194,8 @@ module private SH4CFGRecoveryRules =
 /// the code addresses end a table: the bytes past it read as offsets from the
 /// same base. And a gap that starts with a literal pool or a table that the
 /// function reads, which GCC places right past code that goes elsewhere, is
-/// data rather than code.
+/// data rather than code, and an indirect call right before such data never
+/// returns.
 type internal SH4CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
@@ -197,6 +206,10 @@ type internal SH4CFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
   override _.TryResolveIndirectJump(ctx, jmpV) =
     tryFindLiteralJumpTarget ctx jmpV
+
+  override _.TryJudgeIndirectReturn(ctx, caller) =
+    if callsBeforeData ctx caller then Some(NoRet, 0)
+    else base.TryJudgeIndirectReturn(ctx, caller)
 
   override _.RefutesGap(ctx, gapAddr) = startsWithData ctx gapAddr
 
