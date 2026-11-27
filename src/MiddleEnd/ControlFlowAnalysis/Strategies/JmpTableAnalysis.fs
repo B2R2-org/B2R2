@@ -898,7 +898,8 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
 
   /// Checks if the index that the origin describes selects the given entry
   /// while its root holds the given value.
-  let selects findDef origin value (entry: uint64) =
+  let selects findDefFor origin value (entry: uint64) =
+    let findDef = findDefFor origin.Root
     let evaluate = SSAExprEvaluator.evaluate findDef origin.Root value MaxDepth
     match evaluate origin.Index with
     | ConstantDomain.Const n -> n.Length <= 64<rt> && n.ToUInt64() = entry
@@ -924,8 +925,8 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
   /// branches toward the indirect jump, branches there while the root holds
   /// the given value. Returns None if the condition does not read the root,
   /// since then it bounds nothing.
-  let tryTakeBranch findDef root value (cond, outcome) =
-    let findDef = findDefOrRootCopy findDef root
+  let tryTakeBranch findDefFor root value (cond, outcome) =
+    let findDef = findDefOrRootCopy (findDefFor root) root
     let eval value = SSAExprEvaluator.evaluate findDef root value MaxDepth cond
     match eval None, eval value with
     | ConstantDomain.NotAConst, ConstantDomain.Const c ->
@@ -936,12 +937,12 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
   /// Computes the value that the root has to hold for the index of the given
   /// table to select the entry at addr, if the index can select it at all:
   /// the smallest of them, where the index shifts the root to the right.
-  let tryComputeRootValue findDef (jmptbl: JmpTableInfo) origin addr =
+  let tryComputeRootValue findDefFor (jmptbl: JmpTableInfo) origin addr =
     let size = int64 jmptbl.EntrySize
     let offset = addr - int64 jmptbl.TableAddress
     if offset >= 0L && offset % size = 0L then
       let value = Some(((addr - origin.ZeroAddr) / size) <<< origin.RootShift)
-      if selects findDef origin value (uint64 (offset / size)) then value
+      if selects findDefFor origin value (uint64 (offset / size)) then value
       else None
     else
       None
@@ -953,13 +954,13 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
   /// with that value one of the guards has to branch to the indirect jump. An
   /// edge whose guard cannot tell lets the index in unchecked, and then there
   /// is no range check to admit the entry.
-  let admits findDef guards jmptbl origin addr =
-    match tryComputeRootValue findDef jmptbl origin addr with
+  let admits findDefFor guards jmptbl origin addr =
+    match tryComputeRootValue findDefFor jmptbl origin addr with
     | Some _ as value ->
       let branches =
         guards
         |> List.map (fun (root, guard) ->
-          guard |> Option.bind (tryTakeBranch findDef root value))
+          guard |> Option.bind (tryTakeBranch findDefFor root value))
       List.forall Option.isSome branches && List.contains (Some true) branches
     | None ->
       false
@@ -968,12 +969,12 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
   /// every path to the indirect jump passes, let the index of the given table
   /// select: none of them keeps the index from selecting that entry, while one
   /// of them keeps it from selecting the entry before.
-  let startsAt findDef (guards: Lazy<_>) (jmptbl: JmpTableInfo) origin addr =
-    let prevAddr = addr - int64 jmptbl.EntrySize
-    let tryCompute = tryComputeRootValue findDef jmptbl origin
+  let startsAt findDefFor (guards: Lazy<_>) jmptbl origin addr =
+    let prevAddr = addr - int64 (jmptbl: JmpTableInfo).EntrySize
+    let tryCompute = tryComputeRootValue findDefFor jmptbl origin
     match tryCompute addr, tryCompute prevAddr with
     | Some _ as value, (Some _ as prevValue) ->
-      let branch value guard = tryTakeBranch findDef origin.Root value guard
+      let branch value guard = tryTakeBranch findDefFor origin.Root value guard
       guards.Value |> List.forall (fun g -> branch value g <> Some false)
       && guards.Value |> List.exists (fun g -> branch prevValue g = Some false)
     | _ ->
@@ -983,13 +984,15 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
   /// which the given guards of the indirect branch decide, and which entry it
   /// selects first, which the given guards on every path to it decide. A guard
   /// of the branch reads the root as it flows in along its own edge, which is
-  /// the operand from that edge if the root is a phi of the branch.
-  let guardOrigin findDef guards domGuards (jmptbl: JmpTableInfo, origin) =
+  /// the operand from that edge if the root is a phi of the branch. The given
+  /// function makes the one that finds definitions while a given root holds a
+  /// value.
+  let guardOrigin findDefFor guards domGuards (jmptbl: JmpTableInfo, origin) =
     let guard o =
       let guards = guards |> List.map (fun (along, g) -> along o.Root, g)
       { o with
-          Admits = admits findDef guards jmptbl o
-          StartsAt = startsAt findDef domGuards jmptbl o }
+          Admits = admits findDefFor guards jmptbl o
+          StartsAt = startsAt findDefFor domGuards jmptbl o }
     jmptbl, Option.map guard origin
 
   /// Finds the constant that the given variable holds, as the given function
@@ -1151,6 +1154,23 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
   let findDefOrLiteral hdl findConst findDef (v: Variable) =
     match findDef v with
     | Some(Def(_, e)) as def when readsLiteral hdl e ->
+      match findConst v with
+      | ConstantDomain.Const bv -> Some(Def(v, Num bv))
+      | _ -> def
+    | def ->
+      def
+
+  /// Finds the definition of the given variable as the given function finds
+  /// it, except that a phi whose operands all hold one constant, which the
+  /// data flow gives the variable, defines it as that constant. GCC loads the
+  /// bound of a range check that paths meet at on each of them, as in the
+  /// delay slot of a branch there. The given root keeps its phi, as it holds
+  /// the value that the evaluation gives it, and a constant there would make
+  /// every variable that holds the constant, such as a zero register, a copy
+  /// of the root.
+  let findDefOrConstPhi findConst findDef (root: Variable) (v: Variable) =
+    match findDef v with
+    | Some(Phi _) as def when v <> root ->
       match findConst v with
       | ConstantDomain.Const bv -> Some(Def(v, Num bv))
       | _ -> def
@@ -1548,8 +1568,9 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
       let analyze =
         findSymbPattern expandPhi findConst findDef fold ctx insAddr
       let rewrite = rewriteAlong state findConst findDef
+      let findGuardDef = findDefOrConstPhi fromCP findDef
       analyzeOrAlongEachEdge cfg v rewrite analyze exp
-      |> Result.map (guardOrigin findDef guards domGuards)
+      |> Result.map (guardOrigin findGuardDef guards domGuards)
     | Error e ->
       Error e
 
@@ -1585,7 +1606,7 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
       let fold = foldOf ctx findConst findDef
       let expandPhi = expandPhiFromSSACFG
       findSymbPattern expandPhi findConst findDef fold ctx insAddr exp
-      |> Result.map (guardOrigin findDef guards domGuards)
+      |> Result.map (guardOrigin (fun _ -> findDef) guards domGuards)
     | Error e ->
       Error e
 

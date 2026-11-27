@@ -289,3 +289,37 @@ type SH4BinaryBrewTests() =
           "0900" (* nop *) ]
     let entries = fns[0x49cUL].JumpTables |> Array.map _.NumEntries
     CollectionAssert.AreEqual([| 2 |], entries)
+
+  (* GCC loads the bound of a range check that paths meet at on each of them,
+     as in the delay slot of a branch there, and the check ends the table all
+     the same, as every path loads the same bound. *)
+  [<TestMethod>]
+  member _.``A range check on a bound from each path ends its table``() =
+    let fns =
+      recoverPatchedGet
+        [ "5825" (* 0x49c: tst r5, r5 *)
+          "0289" (* bt 0x4a6 *)
+          "0175" (* add #1, r5 *)
+          "01a0" (* bra 0x4a8 *)
+          "01e1" (* mov #1, r1 *)
+          "01e1" (* 0x4a6: mov #1, r1 *)
+          "1634" (* 0x4a8: cmp/hi r1, r4 *)
+          "0889" (* bt 0x4be *)
+          "05c7" (* mova 0x4c4, r0 *)
+          "4c34" (* add r4, r4 *)
+          "4d04" (* mov.w @(r0,r4), r4 *)
+          "2304" (* braf r4 *)
+          "0900" (* nop *)
+          "0b00" (* 0x4b6: rts *)
+          "0ae0" (* mov #10, r0 *)
+          "0b00" (* 0x4ba: rts *)
+          "0be0" (* mov #11, r0 *)
+          "0b00" (* 0x4be: rts *)
+          "00e0" (* mov #0, r0 *)
+          "0900" (* nop *)
+          "0000" (* 0x4c4: .word 0x4b6 - 0x4b6 *)
+          "0400" (* .word 0x4ba - 0x4b6 *)
+          "0800" (* past the table, 0x4be here *)
+          "0900" (* nop *) ]
+    let entries = fns[0x49cUL].JumpTables |> Array.map _.NumEntries
+    CollectionAssert.AreEqual([| 2 |], entries)
