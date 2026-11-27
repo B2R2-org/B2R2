@@ -454,3 +454,47 @@ module internal SPARCCode =
         | Error _ ->
           None
     scan MaxLeadLength addr
+
+  /// The return address register.
+  let private o7 = Register.toRegID Register.O7
+
+  /// Tells whether the instruction returns through %o7, as a leaf does.
+  let private returnsThroughO7 (ins: Instruction) =
+    match ins.Opcode, ins.Operands with
+    | Opcode.JMPL, ThreeOperands(OprReg r, OprImm 8, OprReg Register.G0) ->
+      r = Register.O7
+    | _ ->
+      false
+
+  /// Tells whether the instruction, with its delay slot, leaves %o7 holding
+  /// something other than what it held before: it calls, writes %o7, or turns
+  /// the window to one of its own, whose %o7 holds nothing yet.
+  let private changesO7 lu (ins: IInstruction) =
+    let eff = effectOf lu ins
+    ins.IsCall || eff.Writes.Contains o7 || eff.TurnsWindow
+
+  /// The most instructions that the reading of whether code returns through
+  /// %o7 first goes through.
+  let [<Literal>] private MaxO7SearchLength = 64
+
+  /// Tells whether the code from the address, along some way that it goes,
+  /// returns through %o7 before anything changes %o7, as the code past a call
+  /// does only if the call never returns: a callee returns with %o7 holding
+  /// the address of the call, so the return would go right back past the call.
+  let returnsThroughO7First (lu: LiftingUnit) (addr: Addr) =
+    let visited = HashSet<Addr>()
+    let rec search pending =
+      match pending with
+      | addr :: rest when visited.Count < MaxO7SearchLength ->
+        if visited.Add addr then visit addr rest else search rest
+      | _ ->
+        false
+    and visit addr rest =
+      match lu.TryParseInstruction addr with
+      | Ok ins when lifts ins ->
+        if returnsThroughO7 (ins :?> Instruction) then true
+        elif changesO7 lu ins then search rest
+        else search (List.ofArray (ins.GetNextInstrAddrs()) @ rest)
+      | _ ->
+        search rest
+    search [ addr ]

@@ -77,6 +77,22 @@ module private SPARCCFGRecoveryRules =
     else
       false
 
+  /// Checks if the call that ends the given vertex returns onto code that
+  /// returns through %o7 before it changes %o7, which would go right back
+  /// past the call, as the callee returns with the address of the call there.
+  let callsBeforeLeafReturn (ctx: CFGBuildingContext<_, _>) v =
+    let ins = (v: IVertex<LowUIRBasicBlock>).VData.Internals.LastInstruction
+    if ins.IsCall then
+      let past = ins.Address + uint64 ins.Extent
+      SPARCCode.returnsThroughO7First ctx.ScanningUnit past
+    else
+      false
+
+  /// Checks if the code past the call that ends the given vertex refutes that
+  /// the call returns there.
+  let refutesReturn ctx v =
+    callsBeforeSave ctx v || callsBeforeLeafReturn ctx v
+
 /// Represents the rules of the CFG recovery for SPARC: the rules of every
 /// architecture, except that a jump table ends where the range check right
 /// before its indirect branch says, or where a mask on its index does. GCC
@@ -97,7 +113,10 @@ module private SPARCCFGRecoveryRules =
 /// returns there, whatever its callee does, as clang lays a function right
 /// past a call to error with a status that it knows is not zero, where the
 /// recovery may not tell, and GCC one past a call through a pointer to a
-/// function that never returns.
+/// function that never returns. Nor does a call return onto code that returns
+/// through %o7 before it changes %o7, as the callee leaves the address of the
+/// call there, so that code would return right past the call: clang lays a
+/// leaf past a call through a pointer to a function that never returns.
 type internal SPARCCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
@@ -114,7 +133,7 @@ type internal SPARCCFGRecoveryRules<'FnCtx, 'GlCtx>() =
       base.JudgeTailCall(ctx, jmpAddr, target)
 
   override _.TryJudgeIndirectReturn(ctx, caller) =
-    if callsBeforeSave ctx caller then Some(NoRet, 0)
+    if refutesReturn ctx caller then Some(NoRet, 0)
     else base.TryJudgeIndirectReturn(ctx, caller)
 
-  override _.RefutesReturn(ctx, v) = callsBeforeSave ctx v
+  override _.RefutesReturn(ctx, v) = refutesReturn ctx v
