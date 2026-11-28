@@ -73,6 +73,16 @@ type SH4BinaryBrewTests() =
   /// relocation and the word itself.
   static let relocatedPointerTo (word: string) = [ 0x290, word; 0xff30, word ]
 
+  /// Returns the patches that make elf_sh4_so an executable that stays where
+  /// it is linked, with .data, whose first word holds its own address, named
+  /// .rodata and holding the given little-endian words after it.
+  static let readOnlyWords (second: string) (third: string) =
+    [ 0x10, "0200" (* e_type: ET_EXEC *)
+      0x1054e, "2e726f6461746100" (* ".data.rel.ro" made ".rodata" *)
+      0x10828, "90000000" (* the name of .data: ".rodata" *)
+      0x10004, second
+      0x10008, third ]
+
   (* GCC jumps through a table of byte offsets from four past BRAF, which it
      reads unsigned with EXTU.B where an offset needs all eight bits, and
      signed where none does, and the table is read as the code reads it. A
@@ -693,3 +703,22 @@ type SH4BinaryBrewTests() =
         "0900" (* nop *)
         "12000000" (* 0x18: .long 0x12 *) ]
     CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x12UL)
+
+  (* Read-only data holds the address of register_tm_clones between the
+     address of a variable and a null pointer, as a structure that holds a
+     callback does. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A code address among pointers in .rodata is a function``() =
+    let entries = findEntriesInSo (readOnlyWords "f4030000" "00000000")
+    CollectionAssert.Contains(entries, 0x3f4UL)
+
+  (* The address of register_tm_clones sits among small numbers this time, as
+     a number that happens to look like a code address sits among constants,
+     such as the opcodes of a table, or text. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A code address among numbers in .rodata is no function``() =
+    let patches = (0x10000, "05000000") :: readOnlyWords "f4030000" "07000000"
+    let entries = findEntriesInSo patches
+    CollectionAssert.DoesNotContain(entries, 0x3f4UL)

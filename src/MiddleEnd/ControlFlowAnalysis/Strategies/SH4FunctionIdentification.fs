@@ -43,10 +43,11 @@ open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies.FunctionIdentificationCommon
 /// code alone tells, so that the recovery knows every such function before it
 /// starts. A binary that the loader relocates has its pointers wherever a
 /// relocation writes one, and one that stays where it is linked has them in
-/// its sections of pointers and variables, while its read-only data holds
-/// numbers and text that may look like code addresses. The same goes for an
-/// address that recovered code of a binary that stays where it is linked loads
-/// from a literal pool, as main loads one that it passes to
+/// its sections of pointers and variables, and in its read-only data among
+/// other pointers, as a table of callbacks holds them, while a number or text
+/// that looks like a code address there sits among numbers. The same goes for
+/// an address that recovered code of a binary that stays where it is linked
+/// loads from a literal pool, as main loads one that it passes to
 /// __libc_start_main, along with the callbacks that code passes, where the
 /// code has to show a function starting, as SH4Code tells, since GCC loads the
 /// address of a block of its own function to jump there from afar. Code of a
@@ -89,6 +90,44 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
         match hdl.TryReadUInt(addr, 4) with
         | Ok v when isCodePointer v -> Some v
         | _ -> None)
+
+  /// The address ranges of the sections that the loader maps.
+  let mappedRanges =
+    BinFileOps.getSections file
+    |> Seq.filter (fun s -> s.Address <> 0UL && s.Size > 0UL)
+    |> Seq.map (fun s -> AddrRange.create s.Address (s.Address + s.Size - 1UL))
+    |> Seq.toArray
+
+  /// Tells whether the value is zero, as a null pointer is, or an address of
+  /// the binary, as a pointer is.
+  let isPointerOrNull (v: uint64) =
+    v = 0UL || mappedRanges |> Array.exists (fun r -> r.IsIncluding v)
+
+  /// Returns the code addresses that the words of the given section of
+  /// read-only data hold among pointers, each with whether only null pointers
+  /// surround it: the words right before and after it, within the section,
+  /// hold zero or an address of the binary, as in a table of callbacks or a
+  /// structure that holds one, while a number that happens to look like a code
+  /// address sits among numbers, such as the opcodes of a table, or text.
+  let readCallbacks (section: BinSection) =
+    let lo, hi = section.Address, section.Address + section.Size
+    let tryRead addr =
+      if lo <= addr && addr + 4UL <= hi then
+        hdl.TryReadUInt(addr, 4) |> Result.toOption
+      else
+        None
+    let isNeighbor addr = tryRead addr |> Option.exists isPointerOrNull
+    [| lo .. 4UL .. hi - 4UL |]
+    |> Array.choose (fun addr ->
+      match tryRead addr with
+      | Some v when isCodePointer v
+                    && isNeighbor (addr - 4UL)
+                    && isNeighbor (addr + 4UL) ->
+        let amidNulls = tryRead (addr - 4UL) = Some 0UL
+                        && tryRead (addr + 4UL) = Some 0UL
+        Some(v, amidNulls)
+      | _ ->
+        None)
 
   /// Lists the code addresses that the data of the binary holds. A binary that
   /// the loader relocates has one wherever a relocation writes one, and
@@ -142,6 +181,24 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   let findLikelyEntries () =
     dataPointers () |> Array.distinct |> Array.filter startsCleanly
 
+  /// Returns the code addresses that the read-only data of a binary that
+  /// stays where it is linked holds among pointers, where the code starts
+  /// cleanly, and, where only null pointers surround one, shows a function
+  /// starting as well. A binary that the loader relocates has its pointers
+  /// where relocations write them, which dataPointers finds.
+  let findCallbacks () =
+    if file.IsBaseRelative then
+      [||]
+    else
+      BinFileOps.getSections file
+      |> Seq.filter (fun s -> s.Name = ".rodata" && s.Size >= 4UL)
+      |> Seq.collect readCallbacks
+      |> Seq.distinct
+      |> Seq.filter (fun (v, amidNulls) ->
+        if amidNulls then showsEntry v else startsCleanly v)
+      |> Seq.map fst
+      |> Seq.toArray
+
   /// Returns the code addresses that the code that the recovery has built for
   /// the function loads from literal pools.
   let readLoadedAddresses (fn: Function) =
@@ -172,7 +229,9 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
 
   interface IIncrementalFunctionIdentifiable with
     member _.Identify() =
-      Array.append (metadata.Identify()) (findLikelyEntries ())
+      [| yield! metadata.Identify()
+         yield! findLikelyEntries ()
+         yield! findCallbacks () |]
       |> Array.distinct
 
     member _.IdentifyMore recovered =
