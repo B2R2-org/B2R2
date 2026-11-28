@@ -913,3 +913,47 @@ type SH4BinaryBrewTests() =
           "0170" (* add #1, r0 *) ]
     let kinds = edgeKindsFrom fns[0x14UL] 0x18UL
     CollectionAssert.AreEqual([| TailCallEdge |], kinds)
+
+  (* f jumps to x by the address that it loads from its literal pool, before
+     anything tells that x is a function, so its building leaves out the code
+     there as lying past h, as it would for a direct jump, rather than fails.
+     g, which main calls next, calls x, after which f is built again to call x
+     as its tail. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A jump to a pool address that a later call proves calls it``() =
+    let fns =
+      recoverCode
+        [ "224f" (* 0x00: main: sts.l pr, @-r15 *)
+          "11b0" (* bsr h *)
+          "0900" (* nop *)
+          "05b0" (* bsr f *)
+          "0900" (* nop *)
+          "0fb0" (* bsr g *)
+          "0900" (* nop *)
+          "264f" (* lds.l @r15+, pr *)
+          "0b00" (* rts *)
+          "0900" (* nop *)
+          "4824" (* 0x14: f: tst r4, r4 *)
+          "0389" (* bt 0x20 *)
+          "02d1" (* mov.l 0x24, r1 *)
+          "2b41" (* 0x1a: jmp @r1 *)
+          "0900" (* nop *)
+          "0900" (* nop *)
+          "0b00" (* 0x20: rts *)
+          "0900" (* nop *)
+          "3a000000" (* 0x24: .long 0x3a *)
+          "0b00" (* 0x28: h: rts *)
+          "0900" (* nop *)
+          "224f" (* 0x2c: g: sts.l pr, @-r15 *)
+          "04b0" (* bsr x *)
+          "0900" (* nop *)
+          "264f" (* lds.l @r15+, pr *)
+          "0b00" (* rts *)
+          "0900" (* nop *)
+          "0361" (* 0x38: mov r0, r1 *)
+          "4360" (* 0x3a: x: mov r4, r0 *)
+          "0b00" (* rts *)
+          "0170" (* add #1, r0 *) ]
+    let kinds = edgeKindsFrom fns[0x14UL] 0x1aUL
+    CollectionAssert.AreEqual([| TailCallEdge |], kinds)

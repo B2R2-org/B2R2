@@ -635,6 +635,8 @@ module internal CFGRecoveryCommon =
   /// Jumps from the given vertex to the target that the rules resolve its
   /// indirect jump to, as a direct jump to it would, but scanning the code
   /// there, which no scan has reached, as the jump names no target itself.
+  /// Like a direct jump, the jump leaves out the code there if it lies past
+  /// where the next function starts, rather than fails the function.
   let jumpToResolvedTarget ctx cfgRec rules useTCHeuristic srcVertex target =
     let bbl = (srcVertex: IVertex<LowUIRBasicBlock>).VData.Internals
     let jmpAddr = bbl.LastInstruction.Address
@@ -644,8 +646,9 @@ module internal CFGRecoveryCommon =
       let act = MakeTlCall(callsite, callee, CalleeInfo.Unknown)
       handleCall ctx cfgRec rules srcVertex callsite callee act
     else
-      scanBBLsAndConnect ctx cfgRec srcVertex target InterJmpEdge
-      |> toCFGResult
+      match scanBBLsAndConnect ctx cfgRec srcVertex target InterJmpEdge with
+      | Error _ when leavesOutAddr ctx target -> MoveOn
+      | result -> toCFGResult result
 
   /// Builds a CFG starting from the given program points.
   let buildCFG ctx
@@ -1683,21 +1686,32 @@ module internal CFGRecoveryCommon =
     ctx.CFG.GetSuccEdges v |> Array.forall (fun e -> e.Label <> TailCallEdge)
     && ctx.BlocksPastBoundary |> Seq.exists (fun range -> range.Min = addr)
 
+  /// Returns where the jump that ends the given vertex goes: the address that
+  /// it names, or the one that the rules resolve it to if it names none.
+  let tryFindJumpTarget rules ctx (v: IVertex<LowUIRBasicBlock>) =
+    let bbl = v.VData.Internals
+    match bbl.Terminator with
+    | InterJmp(Target = Num(Value = n); Kind = InterJmpKind.Base) ->
+      Some(n.ToUInt64())
+    | InterJmp(Kind = InterJmpKind.Base) when not bbl.LastInstruction.IsRET ->
+      (rules: ICFGRecoveryRules<_, _>).TryResolveIndirectJump(ctx, v)
+    | _ ->
+      None
+
   /// Returns where a function would start that the jump ending the given
   /// vertex goes to, if the building did not take the jump for a tail call:
   /// it followed the jump within its function, or left out the code there as
   /// lying past where the next function starts.
   let tryFindUncalledJumpTarget rules ctx (v: IVertex<LowUIRBasicBlock>) =
-    match v.VData.Internals.Terminator with
-    | InterJmp(Target = Num(Value = n); Kind = InterJmpKind.Base) ->
-      let target = n.ToUInt64()
+    match tryFindJumpTarget rules ctx v with
+    | Some target ->
       let callee = (rules: ICFGRecoveryRules<_, _>).ToCalleeAddr(ctx, target)
       if callee <> ctx.FunctionAddress
          && (isFollowedWithin ctx v || isLeftOut ctx v target) then
         Some callee
       else
         None
-    | _ ->
+    | None ->
       None
 
   /// Where each built function jumps without calling a function there as its
