@@ -722,3 +722,29 @@ type SH4BinaryBrewTests() =
     let patches = (0x10000, "05000000") :: readOnlyWords "f4030000" "07000000"
     let entries = findEntriesInSo patches
     CollectionAssert.DoesNotContain(entries, 0x3f4UL)
+
+  (* g lies right past the literal pool of main, which nothing calls or
+     points to, as a function that a linker keeps does, and it saves r8
+     first, as a function does: a function starts where code resumes past the
+     code of another and the pool that it reads. *)
+  [<TestMethod>]
+  member _.``A function starts past the literal pool of another``() =
+    let code =
+      [ "224f" (* 0x00: sts.l pr, @-r15 *)
+        "03d1" (* mov.l 0x10, r1 *)
+        "0b41" (* jsr @r1 *)
+        "0900" (* nop *)
+        "264f" (* lds.l @r15+, pr *)
+        "0b00" (* rts *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "20000000" (* 0x10: .long 0x20 *)
+        "862f" (* 0x14: g: mov.l r8, @-r15 *)
+        "0b00" (* rts *)
+        "f668" (* mov.l @r15+, r8 *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "0b00" (* 0x20: h: rts *)
+        "0900" (* nop *) ]
+    CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x14UL)

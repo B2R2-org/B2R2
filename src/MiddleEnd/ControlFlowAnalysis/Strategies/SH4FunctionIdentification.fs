@@ -29,6 +29,7 @@ open System.Runtime.CompilerServices
 open B2R2
 open B2R2.FrontEnd
 open B2R2.FrontEnd.BinFile
+open B2R2.FrontEnd.BinLifter
 open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.MiddleEnd.ControlFlowAnalysis
 open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies.FunctionIdentificationCommon
@@ -227,6 +228,76 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       |> Array.distinct
       |> Array.filter showsEntry
 
+  /// Returns the blocks that the recovery has built for the given function
+  /// from its entry up to the given next entry.
+  let findOwnBlocks (fn: Function) next =
+    fn.CFG.Vertices
+    |> Array.map (fun v -> v.VData.Internals)
+    |> Array.filter (fun blk ->
+      not blk.IsAbstract
+      && fn.EntryPoint <= blk.Range.Min
+      && blk.Range.Min < next)
+
+  /// Returns the data that the code of the given blocks reads where the PC
+  /// gives, as SH4Code tells, by its address, with its size.
+  let collectReadData (blocks: ILowUIRBasicBlock[]) =
+    let reads = Dictionary<Addr, uint64>()
+    for blk in blocks do
+      for ins in blk.Instructions do
+        match SH4Code.tryReadData (ins :?> SH4.Instruction) with
+        | Some(addr, size) -> reads[addr] <- size
+        | None -> ()
+    reads
+
+  /// Skips the nops and the data of the given reads from the given address
+  /// on, up to the given next entry, returning where code resumes and whether
+  /// it skipped any data, as the literal pool of a function lies right past
+  /// its code, padded up to a long word.
+  let rec skipPool (reads: Dictionary<Addr, uint64>) next skipped (addr: Addr) =
+    if addr >= next then
+      addr, skipped
+    else
+      match hdl.TryReadUInt(addr, 2) with
+      | Ok 0x0009UL ->
+        skipPool reads next skipped (addr + 2UL)
+      | _ ->
+        match reads.TryGetValue addr with
+        | true, size -> skipPool reads next true (addr + size)
+        | false, _ -> addr, skipped
+
+  /// Finds where the function that follows the given one starts, if one does
+  /// right past the code that the given one has built and the literal pool
+  /// that it reads, before the next entry, in code that no function covers:
+  /// the code there has to start cleanly and set up a frame, and no code of
+  /// the given one may jump there or past it, as the recovery may have yet to
+  /// build what jumps there. A pool lies only past code that goes elsewhere,
+  /// while the words of a pool that only code yet to be built reads may read
+  /// as code that starts cleanly.
+  let tryFindStartPast covered (fn: Function, next) =
+    match findOwnBlocks fn next with
+    | [||] ->
+      None
+    | own ->
+      let codeEnd = (own |> Array.map (fun blk -> blk.Range.Max) |> Array.max)
+                    + 1UL
+      let start, skipped = skipPool (collectReadData own) next false codeEnd
+      let isStart =
+        skipped
+        && start < next
+        && isCodePointer start
+        && not (AddrRangeUnion.containsAddr start covered)
+        && startsCleanly start
+        && SH4Code.setsUpFrameAt lu start
+        && not (SH4Code.jumpsInto lu fn.EntryPoint codeEnd start next)
+      if isStart then Some start else None
+
+  /// Finds where the functions that follow the given ones start, which covers
+  /// functions that nothing calls or points to, such as dead code that a
+  /// linker keeps.
+  let findNextStarts internals =
+    let covered = coverOf internals
+    withNextEntries internals |> Array.choose (tryFindStartPast covered)
+
   interface IIncrementalFunctionIdentifiable with
     member _.Identify() =
       [| yield! metadata.Identify()
@@ -235,6 +306,6 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       |> Array.distinct
 
     member _.IdentifyMore recovered =
-      recovered
-      |> Array.filter (fun fn -> not fn.IsExternal)
-      |> findLoadedEntries
+      let internals = recovered |> Array.filter (fun fn -> not fn.IsExternal)
+      Array.append (findLoadedEntries internals) (findNextStarts internals)
+      |> Array.distinct

@@ -262,6 +262,13 @@ module internal SH4Code =
     let eff = effectOf lu ins
     eff.Allocates || eff.Saves |> Seq.exists preserved.Contains
 
+  /// Tells whether the code at the address sets up the frame of a function
+  /// first.
+  let setsUpFrameAt (lu: LiftingUnit) (addr: Addr) =
+    match lu.TryParseInstruction addr with
+    | Ok ins -> setsUpFrame lu ins
+    | Error _ -> false
+
   /// Tells whether code that ends with the instruction runs into nothing past
   /// it: it returns or jumps, or pads with a nop.
   let private leaves (ins: IInstruction) =
@@ -299,6 +306,38 @@ module internal SH4Code =
         || match (lu: LiftingUnit).TryParseInstruction(addr) with
            | Ok ins -> setsUpFrame lu ins
            | Error _ -> false)
+
+  /// Returns where the instruction reads data that the PC gives, along with
+  /// the size of the data: a long word or a halfword of a literal pool, which
+  /// MOV.L or MOV.W loads, or a table or a pool, whose address MOVA takes, as
+  /// a long word, to which GCC aligns one.
+  let tryReadData (ins: Instruction) =
+    match ins.Opcode, ins.Operands with
+    | Opcode.MOVL, TwoOperands(OpReg(PCRelDisp(d, _)), _)
+    | Opcode.MOVA, TwoOperands(OpReg(PCRelDisp(d, _)), _) ->
+      Some((ins.Address &&& ~~~3UL) + 4UL + uint64 d * 4UL, 4UL)
+    | Opcode.MOVW, TwoOperands(OpReg(PCRelDisp(d, _)), _) ->
+      Some(ins.Address + 4UL + uint64 d * 2UL, 2UL)
+    | _ ->
+      None
+
+  /// Tells whether the code from the address up to the given end branches or
+  /// jumps directly to an address from lo up to hi, reading one instruction
+  /// after another and skipping a halfword that decodes as none, as code that
+  /// the recovery has yet to build may still go there.
+  let jumpsInto (lu: LiftingUnit) (addr: Addr) codeEnd lo hi =
+    let mutable cur = addr
+    let mutable found = false
+    while not found && cur < codeEnd do
+      match lu.TryParseInstruction(cur) with
+      | Ok ins ->
+        match ins.DirectBranchTarget() with
+        | true, t when not ins.IsCall && lo <= t && t < hi -> found <- true
+        | _ -> ()
+        cur <- cur + uint64 ins.Length
+      | Error _ ->
+        cur <- cur + 2UL
+    found
 
   /// Returns the word that the given lifted instruction loads from a literal
   /// pool, where only the loader writes, as MOV.L loads a long word from an
