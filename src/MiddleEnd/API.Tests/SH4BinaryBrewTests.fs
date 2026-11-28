@@ -202,6 +202,33 @@ type SH4BinaryBrewTests() =
     let entries = (recoverCode code).Sequence |> Seq.map _.EntryPoint
     CollectionAssert.AreEqual([| 0x0UL |], Seq.toArray entries)
 
+  (* GCC places a literal pool right past a call to a function that returns
+     only for some arguments, as error returns for a status of zero, which the
+     recovery takes to return, so the call returns onto data that the function
+     reads, past the nops that align it, which reads as a call here: the call
+     never returns. *)
+  [<TestMethod>]
+  member _.``A call right before a literal pool never returns``() =
+    let code =
+      [ "224f" (* 0x00: sts.l pr, @-r15 *)
+        "03d4" (* mov.l 0x10, r4 *)
+        "06b0" (* bsr 0x14 *)
+        "0900" (* nop *)
+        "0900" (* 0x08: nop *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "04b0" (* 0x10: .long 0x0009b004, bsr 0x1c *)
+        "0900" (* and nop *)
+        "0b00" (* 0x14: rts *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "0b00" (* 0x1c: rts *)
+        "0900" (* nop *) ]
+    let entries = (recoverCode code).Sequence |> Seq.map _.EntryPoint
+    CollectionAssert.DoesNotContain(Seq.toArray entries, 0x1cUL)
+
   (* A function tests a callback that may be absent before it calls through
      it, so the register holds zero on the path where the callback is absent,
      which is all the data flow sees until the paths that put a function there
