@@ -176,6 +176,20 @@ module private SH4CFGRecoveryRules =
     let addr = skipNops ctx addr
     (collectDataAddrs ctx).Contains addr || isInTable ctx addr
 
+  /// The bytes past where a gap starts within which a word of a literal pool
+  /// that the function reads shows the gap to start with the pool, the words
+  /// before it being ones that only code yet to be built reads.
+  let [<Literal>] PoolLead = 16UL
+
+  /// Checks if a literal pool starts at the given address, past any padding:
+  /// GCC aligns a pool to a long word, and the code of the function of the
+  /// given context reads a word of it within PoolLead bytes.
+  let startsWithPool ctx addr =
+    let addr = skipNops ctx addr
+    addr % 4UL = 0UL
+    && collectDataAddrs ctx
+       |> Seq.exists (fun data -> addr <= data && data < addr + PoolLead)
+
   /// Checks if the call that ends the given vertex returns onto data that the
   /// function reads, which GCC places right past code that goes elsewhere, as
   /// it does past a call through a pointer to a function that never returns,
@@ -202,7 +216,9 @@ module private SH4CFGRecoveryRules =
 /// same base. And a gap that starts with a literal pool or a table that the
 /// function reads, which GCC places right past code that goes elsewhere, is
 /// data rather than code, and a call right before such data never returns,
-/// whatever the recovery takes its callee to do.
+/// whatever the recovery takes its callee to do. So is a gap that starts with
+/// a literal pool whose first words only code yet to be built reads, ahead of
+/// a word that the function reads.
 type internal SH4CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
@@ -220,7 +236,8 @@ type internal SH4CFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
   override _.RefutesReturn(ctx, caller) = callsBeforeData ctx caller
 
-  override _.RefutesGap(ctx, gapAddr) = startsWithData ctx gapAddr
+  override _.RefutesGap(ctx, gapAddr) =
+    startsWithData ctx gapAddr || startsWithPool ctx gapAddr
 
   override _.EndsJumpTableBefore(_, jmptbl, idx) =
     let isPast = Option.exists (fun n -> idx >= n)

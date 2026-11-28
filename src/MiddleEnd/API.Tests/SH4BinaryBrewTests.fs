@@ -360,6 +360,40 @@ type SH4BinaryBrewTests() =
     let entries = fns.Sequence |> Seq.map _.EntryPoint |> Seq.toArray
     CollectionAssert.DoesNotContain(entries, 0x3beUL)
 
+  (* The literal pool that starts the gap holds words that only code yet to be
+     built reads, as code that a table reaches, ahead of the one that the
+     function reads, and the first of them reads as a call to the end of get.
+     GCC aligns a literal pool to a long word, so a gap that starts at one
+     right before a word that the function reads starts with the pool. *)
+  [<TestMethod>]
+  member _.``A pool whose first words are unread starts no function``() =
+    let fns =
+      recoverPatchedGet
+        [ "04d5" (* 0x49c: mov.l 0x4b0, r5 *)
+          "01e1" (* mov #1, r1 *)
+          "1634" (* cmp/hi r1, r4 *)
+          "1089" (* bt 0x4c6 *)
+          "06a0" (* bra 0x4b4 *)
+          "0900" (* nop *)
+          "0fb00900" (* 0x4a8: .long 0x0009b00f, bsr 0x4ca; nop *)
+          "09000900" (* 0x4ac: .long 0x00090009 *)
+          "78563412" (* 0x4b0: .long 0x12345678 *)
+          "01c7" (* 0x4b4: mova 0x4bc, r0 *)
+          "4c04" (* mov.b @(r0,r4), r4 *)
+          "2304" (* braf r4 *)
+          "0900" (* nop *)
+          "0206" (* 0x4bc: .byte 0x4be - 0x4bc, 0x4c2 - 0x4bc *)
+          "0b00" (* 0x4be: rts *)
+          "0ae0" (* mov #10, r0 *)
+          "0b00" (* 0x4c2: rts *)
+          "0be0" (* mov #11, r0 *)
+          "0b00" (* 0x4c6: rts *)
+          "00e0" (* mov #0, r0 *)
+          "0b00" (* 0x4ca: rts *)
+          "01e0" (* mov #1, r0 *) ]
+    let entries = fns.Sequence |> Seq.map _.EntryPoint |> Seq.toArray
+    CollectionAssert.DoesNotContain(entries, 0x4caUL)
+
   (* GCC jumps far with BRAF past the range check of a table to the code that
      reads the table, where the check still ends the table, as nothing but
      the check leads to the jump. *)
