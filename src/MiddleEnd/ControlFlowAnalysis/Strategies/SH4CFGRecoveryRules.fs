@@ -202,6 +202,30 @@ module private SH4CFGRecoveryRules =
     | _ ->
       false
 
+  /// Checks if the code at the given address shows a function starting there,
+  /// as SH4Code tells.
+  let showsEntryAt (ctx: CFGBuildingContext<_, _>) addr =
+    let isSectionStart =
+      BinFileOps.getSections ctx.BinHandle.File
+      |> Seq.exists (fun s -> s.Address = addr)
+    SH4Code.showsEntry ctx.ScanningUnit isSectionStart addr
+
+  /// Checks if the given address lies outside the function of the given
+  /// context: below its entry, or at or past the entry of the next function,
+  /// as GCC lays out each function in one piece from its entry on.
+  let liesOutside (ctx: CFGBuildingContext<_, _>) addr =
+    let fnAddr = ctx.FunctionAddress
+    addr < fnAddr
+    || match ctx.ManagerChannel.GetNextFunctionAddress fnAddr with
+       | Some next -> addr >= next
+       | None -> false
+
+  /// Checks if a function may start at the given target of a jump: it lies
+  /// outside the function of the given context, and the code there shows a
+  /// function starting.
+  let startsOutside ctx target =
+    liesOutside ctx target && showsEntryAt ctx target
+
   /// Checks if the call that ends the given vertex returns onto data that the
   /// function reads, which GCC places right past code that goes elsewhere, as
   /// it does past a call through a pointer to a function that never returns,
@@ -231,7 +255,11 @@ module private SH4CFGRecoveryRules =
 /// data rather than code, and a call right before such data never returns,
 /// whatever the recovery takes its callee to do. So is a gap that starts with
 /// a literal pool whose first words only code yet to be built reads, ahead of
-/// a word that the function reads.
+/// a word that the function reads. GCC lays out each function in one piece
+/// from its entry on, so a jump that leaves its function, below its entry or
+/// past the entry of the next function, as one to an address from a literal
+/// pool, may call a function there as its tail, where the code shows a
+/// function starting, while the recovery knows of none there yet.
 type internal SH4CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
@@ -239,6 +267,13 @@ type internal SH4CFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
   override _.TryResolveIndirectCallee(ctx, caller) =
     tryFindConstCallee ctx caller
+
+  override _.JudgeTailCall(ctx, jmpAddr, target) =
+    match base.JudgeTailCall(ctx, jmpAddr, target) with
+    | NotTailCall when startsOutside ctx target ->
+      TentativeTailCall
+    | judgment ->
+      judgment
 
   override _.TryResolveIndirectJump(ctx, jmpV) =
     tryFindLiteralJumpTarget ctx jmpV

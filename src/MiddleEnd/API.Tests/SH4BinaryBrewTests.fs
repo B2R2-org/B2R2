@@ -385,6 +385,52 @@ type SH4BinaryBrewTests() =
     CollectionAssert.Contains(blocks, 0x10UL)
     Assert.AreEqual<int>(0, fn.JumpTables.Length)
 
+  (* g jumps to f through the address of f that it loads from its literal
+     pool, as GCC calls a function as its tail from afar, while nothing else
+     leads to f yet. f lies below the entry of g, where no code of g lies, as
+     GCC lays out each function in one piece from its entry on, so the jump
+     leaves g for f, which saves r8 first, as a function does. *)
+  [<TestMethod>]
+  member _.``A jump below its function calls a function as its tail``() =
+    let code =
+      [ "06b0" (* 0x00: bsr 0x10 *)
+        "0900" (* nop *)
+        "0b00" (* rts *)
+        "0900" (* nop *)
+        "862f" (* 0x08: f: mov.l r8, @-r15 *)
+        "0b00" (* rts *)
+        "f668" (* mov.l @r15+, r8 *)
+        "0900" (* nop *)
+        "01d1" (* 0x10: g: mov.l 0x18, r1 *)
+        "2b41" (* jmp @r1 *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "08000000" (* 0x18: .long 0x08 *) ]
+    let fn = (recoverCode code)[0x10UL]
+    let blocks =
+      fn.CFG.Vertices
+      |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+      |> Array.map (fun v -> v.VData.Internals.BlockAddress)
+    CollectionAssert.DoesNotContain(blocks, 0x8UL)
+
+  (* frame_dummy jumps by the offset that it loads from its literal pool past
+     get, the entry of the next function, to code that saves r8 first, as a
+     function does, which nothing else leads to: the jump leaves frame_dummy
+     for a function there. *)
+  [<TestMethod>]
+  member _.``A jump past the next function calls a function as its tail``() =
+    let bytes = readZippedBinary "elf_sh4_so"
+    (ByteArray.ofHexString "0a000000").CopyTo(bytes, 0x498)
+    let fns =
+      recoverGetIn
+        bytes
+        [ "0b00" (* 0x49c: get: rts *)
+          "0900" (* nop *)
+          "862f" (* 0x4a0: mov.l r8, @-r15 *)
+          "0b00" (* rts *)
+          "f668" (* mov.l @r15+, r8 *) ]
+    CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x4a0UL)
+
   (* GCC places a literal pool or a table right past code that goes elsewhere,
      which no code reaches, and which reads as code: here the table reads as
      the start of a block that ends with what the pool holds, a BSR into the
