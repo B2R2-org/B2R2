@@ -210,9 +210,9 @@ module internal SH4Code =
   /// right past such a call, which reads as code that reads what it never
   /// wrote; past a branch, to its direct target, and past the instruction,
   /// along with its delay slot, as well if it branches on a condition;
-  /// nowhere past an indirect jump, an exit, or a trap; and to the next one
-  /// otherwise. SH4 calls through registers, so the instruction alone tells
-  /// nothing of the callee.
+  /// nowhere past an indirect jump or a trap; and to the next one otherwise.
+  /// SH4 calls through registers, so the instruction alone tells nothing of
+  /// the callee.
   let private successorsOf (ins: IInstruction) written =
     let next = ins.Address + uint64 ins.Extent
     if ins.IsCall then
@@ -223,7 +223,7 @@ module internal SH4Code =
         | true, t -> [ t, written ]
         | false, _ -> []
       if ins.IsCondBranch then (next, written) :: target else target
-    elif ins.IsExit || ins.IsInterrupt then
+    elif ins.IsInterrupt then
       []
     else
       [ next, written ]
@@ -231,7 +231,9 @@ module internal SH4Code =
   /// Tells whether the code from the given start, along any way that it goes
   /// within MaxLeadLength instructions, reads a register that code above left,
   /// or changes one that it has to save without having saved it. Code that
-  /// does not decode may do anything.
+  /// does not decode may do anything, and so may code that exits: a delayed
+  /// branch whose slot faults, which no compiler emits, or RTE, which only an
+  /// exception handler holds.
   let private readsLeftover (lu: LiftingUnit) (start: Addr) =
     let work = Stack<Addr * Set<RegisterID> * Set<RegisterID>>()
     let visited = HashSet<Addr>()
@@ -241,6 +243,8 @@ module internal SH4Code =
       let addr, written, saved = work.Pop()
       if visited.Add addr then
         match lu.TryParseInstruction addr with
+        | Ok ins when ins.IsExit ->
+          found <- true
         | Ok ins ->
           let eff = effectOf lu ins
           let saved = Set.union saved (Set.ofSeq eff.Saves)

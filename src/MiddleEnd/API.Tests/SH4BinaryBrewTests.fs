@@ -821,3 +821,24 @@ type SH4BinaryBrewTests() =
         "0900" (* nop *) ]
     let addrs = Seq.toArray (recoverCode code).Addresses
     CollectionAssert.DoesNotContain(addrs, 0x14UL)
+
+  (* The second word of the pool of main, which no code that the recovery
+     builds reads, reads as a call whose delay slot holds no instruction, as
+     the address of code may read. *)
+  [<TestMethod>]
+  member _.``A pool word that reads as a faulting call starts no function``() =
+    let code =
+      [ "224f" (* 0x00: sts.l pr, @-r15 *)
+        "03d1" (* mov.l 0x10, r1 *)
+        "0b41" (* jsr @r1 *)
+        "0900" (* nop *)
+        "264f" (* lds.l @r15+, pr *)
+        "0b00" (* rts *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "18000000" (* 0x10: .long 0x18 *)
+        "30ba4000" (* .long 0x40ba30 *)
+        "0b00" (* 0x18: h: rts *)
+        "0900" (* nop *) ]
+    let addrs = Seq.toArray (recoverCode code).Addresses
+    CollectionAssert.DoesNotContain(addrs, 0x14UL)
