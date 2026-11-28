@@ -33,6 +33,7 @@ open B2R2.FrontEnd.BinFile
 open B2R2.MiddleEnd.BinGraph
 open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.MiddleEnd.ControlFlowAnalysis
+open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies.CFGRecoveryCommon
 open B2R2.MiddleEnd.DataFlow
 
 [<AutoOpen>]
@@ -190,6 +191,17 @@ module private SH4CFGRecoveryRules =
     && collectDataAddrs ctx
        |> Seq.exists (fun data -> addr <= data && data < addr + PoolLead)
 
+  /// Checks if the entry at the given index of the given table sends the jump
+  /// below the function of the given context, to code that starts no function
+  /// that the recovery knows of. A table of handlers, which the code jumps
+  /// through as it calls one as its tail, sends the jump to other functions.
+  let leadsBelowFunction (ctx: CFGBuildingContext<_, _>) jmptbl idx =
+    match JmpTableInfo.tryReadTarget ctx.BinHandle jmptbl idx with
+    | Some target when target < ctx.FunctionAddress ->
+      not (isFuncEntryPoint ctx target)
+    | _ ->
+      false
+
   /// Checks if the call that ends the given vertex returns onto data that the
   /// function reads, which GCC places right past code that goes elsewhere, as
   /// it does past a call through a pointer to a function that never returns,
@@ -204,7 +216,8 @@ module private SH4CFGRecoveryRules =
 /// address the data flow knows, that no call reaches an odd address, that an
 /// indirect jump goes where the code computes from numbers and literal pools
 /// alone, and that a jump table ends where the range check right before its
-/// indirect branch says, or where a mask on its index does. SH4 has neither a
+/// indirect branch says, where a mask on its index does, or before an entry
+/// that sends the jump below its function. SH4 has neither a
 /// call nor a branch with a displacement that reaches far, so GCC calls with
 /// BSRF by an offset, or with JSR to an address, that it loads from a literal
 /// pool, and jumps far with BRAF by an offset that it loads from there. No
@@ -239,6 +252,8 @@ type internal SH4CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   override _.RefutesGap(ctx, gapAddr) =
     startsWithData ctx gapAddr || startsWithPool ctx gapAddr
 
-  override _.EndsJumpTableBefore(_, jmptbl, idx) =
+  override _.EndsJumpTableBefore(ctx, jmptbl, idx) =
     let isPast = Option.exists (fun n -> idx >= n)
-    isPast jmptbl.OwnRangeEntries || isPast jmptbl.MaskedEntries
+    isPast jmptbl.OwnRangeEntries
+    || isPast jmptbl.MaskedEntries
+    || leadsBelowFunction ctx jmptbl idx

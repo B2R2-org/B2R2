@@ -159,6 +159,38 @@ type SH4BinaryBrewTests() =
     let entries = fns[0x49cUL].JumpTables |> Array.map _.NumEntries
     CollectionAssert.AreEqual([| 2 |], entries)
 
+  (* GCC lays out each function, with its switches, in one piece from its
+     entry on, so no entry of its table sends the jump below the function:
+     here the first entry reads as one to the epilogue of
+     __do_global_dtors_aux, as an entry of a table of handlers that the code
+     jumps through does, and the table ends before it. *)
+  [<TestMethod>]
+  member _.``A table ends before an entry below its function``() =
+    let fns =
+      recoverPatchedGet
+        [ "01e1" (* 0x49c: mov #1, r1 *)
+          "1634" (* cmp/hi r1, r4 *)
+          "0889" (* bt 0x4b4 *)
+          "05c7" (* mova 0x4b8, r0 *)
+          "4c34" (* add r4, r4 *)
+          "4d04" (* mov.w @(r0,r4), r4 *)
+          "2304" (* braf r4 *)
+          "0900" (* nop *)
+          "0b00" (* 0x4ac: rts *)
+          "0ae0" (* mov #10, r0 *)
+          "0b00" (* 0x4b0: rts *)
+          "0be0" (* mov #11, r0 *)
+          "0b00" (* 0x4b4: rts *)
+          "00e0" (* mov #0, r0 *)
+          "c2ff" (* 0x4b8: .word 0x46e - 0x4ac *)
+          "0400" (* .word 0x4b0 - 0x4ac *)
+          "0900" (* nop *) ]
+    let blocks =
+      fns[0x49cUL].CFG.Vertices
+      |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+      |> Array.map (fun v -> v.VData.Internals.BlockAddress)
+    CollectionAssert.DoesNotContain(blocks, 0x46eUL)
+
   (* SH4 has no call with a displacement that reaches far, so GCC calls with
      BSRF by an offset from four past it, or with JSR to an address, which it
      loads from a literal pool, where only the loader writes. *)
