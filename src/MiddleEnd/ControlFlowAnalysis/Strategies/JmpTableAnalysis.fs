@@ -1563,6 +1563,32 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
     | found ->
       found
 
+  /// Checks if the given guard, a condition paired with the outcome on which it
+  /// branches toward the indirect jump, branches away from it, as the
+  /// condition folds to a constant.
+  let branchesAway findConst findDef (_, guard) =
+    match guard with
+    | Some(cond, outcome) ->
+      match constantFold findConst findDef cond |> simplify with
+      | Num c -> c.IsTrue <> outcome
+      | _ -> false
+    | None ->
+      false
+
+  /// Refutes the given table if it has the one entry that a constant index
+  /// selects, while the given guards, one per edge into the indirect jump,
+  /// all branch away from the jump: the range check keeps the index out, so
+  /// the code reaches the jump with another index, along a path that is yet
+  /// to be built, as one past the entries of another table, which the
+  /// recovery follows only after it reads the tables.
+  let refuteUnreachedEntry findConst findDef guards (jmptbl: JmpTableInfo, o) =
+    if jmptbl.IsSingleEntry
+       && not (List.isEmpty guards)
+       && List.forall (branchesAway findConst findDef) guards then
+      Error ErrorCase.ItemNotFound
+    else
+      Ok(jmptbl, o)
+
   let analyzeSymbolicallyWithIRCFG ctx state insAddr =
     let cfg = (ctx: CFGBuildingContext<_, _>).CFG
     let found =
@@ -1588,6 +1614,7 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
       let rewrite = rewriteAlong state findConst findDef
       let findGuardDef = findDefOrConstPhi fromCP findDef
       analyzeOrAlongEachEdge cfg v rewrite analyze exp
+      |> Result.bind (refuteUnreachedEntry findConst findDef guards)
       |> Result.map (guardOrigin findGuardDef guards domGuards)
     | Error e ->
       Error e

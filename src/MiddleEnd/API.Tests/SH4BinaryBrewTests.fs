@@ -365,6 +365,51 @@ type SH4BinaryBrewTests() =
     let entries = fns[0x49cUL].JumpTables |> Array.map _.NumEntries
     CollectionAssert.AreEqual([| 2 |], entries)
 
+  (* The index of the second table derives from what only the cases of the
+     first one set, as truncate switches on the mode that its options set, so
+     the paths that give it its values are built only once the recovery
+     follows the entries of the first table. Until then the data flow sees
+     the index as a constant, -2, which the range check keeps out, so that
+     constant tells nothing of the table. *)
+  [<TestMethod>]
+  member _.``A table waits for the paths that give its index values``() =
+    let fns =
+      recoverPatchedGet
+        [ "00e5" (* 0x49c: mov #0, r5 *)
+          "01e1" (* mov #1, r1 *)
+          "1634" (* cmp/hi r1, r4 *)
+          "0889" (* bt 0x4b6 *)
+          "01c7" (* mova 0x4ac, r0 *)
+          "4c04" (* mov.b @(r0,r4), r4 *)
+          "2304" (* braf r4 *)
+          "0900" (* nop *)
+          "0206" (* 0x4ac: .byte 0x4ae - 0x4ac, 0x4b2 - 0x4ac *)
+          "02a0" (* 0x4ae: bra 0x4b6 *)
+          "02e5" (* mov #2, r5 *)
+          "00a0" (* 0x4b2: bra 0x4b6 *)
+          "03e5" (* mov #3, r5 *)
+          "fe75" (* 0x4b6: add #-2, r5 *)
+          "01e1" (* mov #1, r1 *)
+          "1635" (* cmp/hi r1, r5 *)
+          "0989" (* bt 0x4d2 *)
+          "02c7" (* mova 0x4c8, r0 *)
+          "5c05" (* mov.b @(r0,r5), r5 *)
+          "2305" (* braf r5 *)
+          "0900" (* nop *)
+          "0900" (* nop *)
+          "0408" (* 0x4c8: .byte 0x4ca - 0x4c6, 0x4ce - 0x4c6 *)
+          "0b00" (* 0x4ca: rts *)
+          "0ae0" (* mov #10, r0 *)
+          "0b00" (* 0x4ce: rts *)
+          "0be0" (* mov #11, r0 *)
+          "0b00" (* 0x4d2: rts *)
+          "00e0" (* mov #0, r0 *) ]
+    let tables =
+      fns[0x49cUL].JumpTables
+      |> Array.map (fun t -> t.TableAddress, t.NumEntries)
+      |> Array.sort
+    CollectionAssert.AreEqual([| (0x4acUL, 2); (0x4c8UL, 2) |], tables)
+
   (* GCC loads the bound of a range check that paths meet at on each of them,
      as in the delay slot of a branch there, and the check ends the table all
      the same, as every path loads the same bound. *)
