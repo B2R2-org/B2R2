@@ -259,7 +259,10 @@ module private SH4CFGRecoveryRules =
 /// from its entry on, so a jump that leaves its function, below its entry or
 /// past the entry of the next function, as one to an address from a literal
 /// pool, may call a function there as its tail, where the code shows a
-/// function starting, while the recovery knows of none there yet.
+/// function starting, while the recovery knows of none there yet. A function
+/// that jumps to another one before the recovery has found that one is built
+/// again to call it as its tail, as a stripped binary tells no function up
+/// front.
 type internal SH4CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
@@ -292,3 +295,6 @@ type internal SH4CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     isPast jmptbl.OwnRangeEntries
     || isPast jmptbl.MaskedEntries
     || leadsBelowFunction ctx jmptbl idx
+
+  override this.FindFunctionsToRebuild builders =
+    findFunctionsMissingTailCalls this builders

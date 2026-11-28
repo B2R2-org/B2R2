@@ -28,6 +28,8 @@ open Microsoft.VisualStudio.TestTools.UnitTesting
 open B2R2
 open B2R2.FrontEnd
 open B2R2.MiddleEnd
+open B2R2.MiddleEnd.ControlFlowAnalysis
+open B2R2.MiddleEnd.ControlFlowGraph
 
 /// Tests the recovery of SH4 binaries.
 [<TestClass>]
@@ -38,6 +40,15 @@ type SH4BinaryBrewTests() =
     let bytes = code |> String.concat "" |> ByteArray.ofHexString
     let isa = ISA(Architecture.SH4, Endian.Little)
     BinaryBrew(BinHandle.LoadRawImage(bytes, isa)).Functions
+
+  /// Returns the kinds of the edges that leave the block that ends with the
+  /// instruction at the given address.
+  static let edgeKindsFrom (fn: Function) insAddr =
+    let v =
+      fn.CFG.FindVertexBy(fun v ->
+        not v.VData.Internals.IsAbstract
+        && v.VData.Internals.LastInstruction.Address = insAddr)
+    fn.CFG.GetSuccEdges v |> Array.map _.Label
 
   /// Recovers the functions of the given bytes of elf_sh4_so with get, at
   /// 0x49c, made the given code, which has room for 38 halfwords before .text
@@ -861,3 +872,44 @@ type SH4BinaryBrewTests() =
         "0b00" (* 0x14: h: rts *)
         "0900" (* nop *) ]
     CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0xcUL)
+
+  (* f jumps to x before anything tells that x is a function, so its building
+     leaves out the code there as lying past h, which main has called, and x
+     shows no function starting, as code that reads r0 lies right above it.
+     g, which main calls next, calls x and so makes it a function, after which
+     f is built again to call x as its tail. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A jump to a function that a later call proves calls it``() =
+    let fns =
+      recoverCode
+        [ "224f" (* 0x00: main: sts.l pr, @-r15 *)
+          "0db0" (* bsr h *)
+          "0900" (* nop *)
+          "05b0" (* bsr f *)
+          "0900" (* nop *)
+          "0bb0" (* bsr g *)
+          "0900" (* nop *)
+          "264f" (* lds.l @r15+, pr *)
+          "0b00" (* rts *)
+          "0900" (* nop *)
+          "4824" (* 0x14: f: tst r4, r4 *)
+          "0189" (* bt 0x1c *)
+          "0ba0" (* 0x18: bra x *)
+          "0900" (* nop *)
+          "0b00" (* 0x1c: rts *)
+          "0900" (* nop *)
+          "0b00" (* 0x20: h: rts *)
+          "0900" (* nop *)
+          "224f" (* 0x24: g: sts.l pr, @-r15 *)
+          "04b0" (* bsr x *)
+          "0900" (* nop *)
+          "264f" (* lds.l @r15+, pr *)
+          "0b00" (* rts *)
+          "0900" (* nop *)
+          "0361" (* 0x30: mov r0, r1 *)
+          "4360" (* 0x32: x: mov r4, r0 *)
+          "0b00" (* rts *)
+          "0170" (* add #1, r0 *) ]
+    let kinds = edgeKindsFrom fns[0x14UL] 0x18UL
+    CollectionAssert.AreEqual([| TailCallEdge |], kinds)
