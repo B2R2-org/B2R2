@@ -52,6 +52,27 @@ type SH4BinaryBrewTests() =
   static let recoverPatchedGet code =
     recoverGetIn (readZippedBinary "elf_sh4_so") code
 
+  /// Returns where the functions that the recovery finds in elf_sh4_so start,
+  /// once each of the given hex strings is written at its offset. Its symbol
+  /// table is hidden, so that only its dynamic symbols and its data tell of
+  /// functions, and frame_dummy returns right away, so that nothing leads to
+  /// register_tm_clones, at 0x3f4.
+  static let findEntriesInSo (patches: (int * string) list) =
+    let bytes = readZippedBinary "elf_sh4_so"
+    let patch (offset: int, hex: string) =
+      (ByteArray.ofHexString hex).CopyTo(bytes, offset)
+    patch (0x108cc, "00000000") (* the type of .symtab: SHT_NULL *)
+    patch (0x490, "0b000900") (* frame_dummy: rts; nop *)
+    List.iter patch patches
+    let isa = ISA(Architecture.SH4, Endian.Little)
+    let hdl = BinHandle.LoadFileBytes(bytes, isa)
+    Seq.toArray (BinaryBrew hdl).Functions.Addresses
+
+  /// Returns the patches that make the first word of .data.rel.ro, which a
+  /// relocation sets, hold the given little-endian word: the addend of the
+  /// relocation and the word itself.
+  static let relocatedPointerTo (word: string) = [ 0x290, word; 0xff30, word ]
+
   (* GCC jumps through a table of byte offsets from four past BRAF, which it
      reads unsigned with EXTU.B where an offset needs all eight bits, and
      signed where none does, and the table is read as the code reads it. A
@@ -536,3 +557,39 @@ type SH4BinaryBrewTests() =
           "0900" (* nop *) ]
     let entries = fns[0x49cUL].JumpTables |> Array.map _.NumEntries
     CollectionAssert.AreEqual([| 4 |], entries)
+
+  (* Only a relocated word of .data.rel.ro leads to register_tm_clones, which
+     saves r12 first. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A relocated pointer to code saving registers is a function``() =
+    let entries = findEntriesInSo (relocatedPointerTo "f4030000")
+    CollectionAssert.Contains(entries, 0x3f4UL)
+
+  (* The pointer names where __do_global_dtors_aux tests r1 this time, which
+     the code above loads, as no function reads r1 before it writes it. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A pointer to code reading what code above left is no function``() =
+    let entries = findEntriesInSo (relocatedPointerTo "4e040000")
+    CollectionAssert.DoesNotContain(entries, 0x44eUL)
+
+  (* main passes f to g, as qsort takes its comparison, with the address of f
+     that it loads from its literal pool, and nothing calls f. *)
+  [<TestMethod>]
+  member _.``Code that passes the address of code passes a function``() =
+    let code =
+      [ "224f" (* 0x00: sts.l pr, @-r15 *)
+        "05d4" (* mov.l 0x18, r4 *)
+        "03b0" (* bsr 0x0e *)
+        "0900" (* nop *)
+        "264f" (* lds.l @r15+, pr *)
+        "0b00" (* rts *)
+        "0900" (* nop *)
+        "0b00" (* 0x0e: g: rts *)
+        "0900" (* nop *)
+        "0b00" (* 0x12: f: rts *)
+        "01e0" (* mov #1, r0 *)
+        "0900" (* nop *)
+        "12000000" (* 0x18: .long 0x12 *) ]
+    CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x12UL)

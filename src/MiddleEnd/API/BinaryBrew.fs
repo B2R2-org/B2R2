@@ -152,6 +152,8 @@ type BinaryBrew =
       S390FunctionIdentification(hdl, exnInfo) :> IFunctionIdentifiable
     | SPARC ->
       SPARCFunctionIdentification(hdl, exnInfo) :> IFunctionIdentifiable
+    | SH4 ->
+      SH4FunctionIdentification(hdl, exnInfo) :> IFunctionIdentifiable
     | _ ->
       FunctionIdentification(hdl, exnInfo) :> IFunctionIdentifiable
 

@@ -1,0 +1,323 @@
+(*
+  B2R2 - the Next-Generation Reversing Platform
+
+  Copyright (c) SoftSec Lab. @ KAIST, since 2016
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+*)
+
+namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
+
+open System.Collections.Generic
+open B2R2
+open B2R2.BinIR
+open B2R2.BinIR.LowUIR
+open B2R2.FrontEnd
+open B2R2.FrontEnd.BinLifter
+open B2R2.FrontEnd.SH4
+open B2R2.MiddleEnd.ControlFlowGraph
+open B2R2.MiddleEnd.DataFlow
+
+/// Provides what SH4 code tells on its own of where a function starts. The
+/// ABI of Linux hands a function its arguments in R4 to R7 and in FR4 to FR11,
+/// the address to return to in PR, the stack pointer in R15 and the thread
+/// pointer in GBR, along with the modes of FPSCR, and has it save R8 to R14,
+/// FR12 to FR15 and PR before it changes any of them, for its caller. Code
+/// that reads another register before it writes it, such as T, on which code
+/// branches, or changes one that it has to save without having saved it, as a
+/// call changes PR, runs on what code above left there and starts no function.
+/// A function first sets up its frame, saving registers or taking room on the
+/// stack, or lies where no code runs into it: the code above returns or
+/// jumps, past its delay slot, or pads with a nop.
+module internal SH4Code =
+  /// Returns the IDs of the registers from the first up to the last, which
+  /// SH4 numbers one after another.
+  let private idsFrom (first: Register) (last: Register) =
+    [ int first .. int last ] |> List.map RegisterID.create
+
+  /// The most instructions that the reading of where a function may start goes
+  /// through.
+  let [<Literal>] private MaxLeadLength = 24
+
+  /// The stack pointer.
+  let private sp = Register.toRegID Register.R15
+
+  /// Adds the registers that the expression reads to the set.
+  let rec private addReads (reads: HashSet<RegisterID>) e =
+    match e with
+    | Var(RegisterID = rid) ->
+      reads.Add rid |> ignore
+    | BinOp(Left = e1; Right = e2) | RelOp(Left = e1; Right = e2) ->
+      addReads reads e1
+      addReads reads e2
+    | UnOp(Operand = e) | Cast(Operand = e) | Extract(Operand = e)
+    | Load(Addr = e) ->
+      addReads reads e
+    | Ite(Cond = c; TrueExpr = e1; FalseExpr = e2) ->
+      addReads reads c
+      addReads reads e1
+      addReads reads e2
+    | RoundCtrl(Mode = mode; Body = body) ->
+      addReads reads mode
+      addReads reads body
+    | ExprList(Elements = es) ->
+      for e in es do addReads reads e
+    | _ ->
+      ()
+
+  /// Substitutes the definitions of the temporaries of an instruction for
+  /// them, given what each holds.
+  let rec private resolve (temps: Dictionary<int, Expr>) e =
+    match e with
+    | TempVar(Index = n) when temps.ContainsKey n -> resolve temps temps[n]
+    | _ -> e
+
+  /// Tells whether the number, read as signed in its own width, is negative.
+  let private isNegative (n: BitVector) =
+    (n.ToUInt64() >>> (int n.Length - 1)) &&& 1UL = 1UL
+
+  /// Tells whether the value moves the stack pointer down by a constant,
+  /// taking room on the stack, as ADD of a negative immediate does, or the
+  /// push of a register.
+  let private allocates temps e =
+    match resolve temps e with
+    | BinOp(Op = BinOpType.ADD
+            Left = Var(RegisterID = rid)
+            Right = Num(Value = n)) ->
+      rid = sp && isNegative n
+    | BinOp(Op = BinOpType.SUB
+            Left = Var(RegisterID = rid)
+            Right = Num(Value = n)) ->
+      rid = sp && not (isNegative n)
+    | _ ->
+      false
+
+  /// Tells whether the address is one that the stack pointer gives.
+  let rec private isOnStack temps e =
+    match resolve temps e with
+    | Var(RegisterID = rid) ->
+      rid = sp
+    | BinOp(Op = (BinOpType.ADD | BinOpType.SUB); Left = e1; Right = e2) ->
+      isOnStack temps e1 || isOnStack temps e2
+    | _ ->
+      false
+
+  /// Represents what an instruction does with registers: the ones that it
+  /// reads before it writes them, the ones that it writes, the ones that it
+  /// saves on the stack, and whether it takes room on the stack.
+  type private Effect =
+    { Reads: HashSet<RegisterID>
+      Writes: HashSet<RegisterID>
+      Saves: HashSet<RegisterID>
+      mutable Allocates: bool }
+
+  /// Notes what the statement does with registers in the effect, given what
+  /// the temporaries of the instruction hold so far.
+  let private note (eff: Effect) (temps: Dictionary<int, Expr>) stmt =
+    let addNew e =
+      let reads = HashSet<RegisterID>()
+      addReads reads e
+      reads.ExceptWith eff.Writes
+      eff.Reads.UnionWith reads
+    match stmt with
+    | Put(Dst = TempVar(Index = n); Src = src) ->
+      addNew src
+      temps[n] <- src
+    | Put(Dst = Var(RegisterID = rid); Src = src) ->
+      addNew src
+      if rid = sp && allocates temps src then eff.Allocates <- true else ()
+      eff.Writes.Add rid |> ignore
+    | Store(Addr = addr; Value = Var(RegisterID = rid))
+      when isOnStack temps addr ->
+      addNew addr
+      eff.Saves.Add rid |> ignore
+    | Store(Addr = addr; Value = v) ->
+      addNew addr
+      addNew v
+    | InterJmp(Target = e) | Jmp(Target = e) ->
+      addNew e
+    | CJmp(Cond = c; TrueTarget = t; FalseTarget = f)
+    | InterCJmp(Cond = c; TrueTarget = t; FalseTarget = f) ->
+      addNew c
+      addNew t
+      addNew f
+    | _ ->
+      ()
+
+  /// Returns what the instruction does with registers, as its IR tells, along
+  /// with that of its delay slot, which the IR of a delayed branch holds.
+  let private effectOf (lu: LiftingUnit) (ins: IInstruction) =
+    let eff =
+      { Reads = HashSet()
+        Writes = HashSet()
+        Saves = HashSet()
+        Allocates = false }
+    let temps = Dictionary<int, Expr>()
+    for stmt in lu.LiftInstruction ins do note eff temps stmt done
+    eff
+
+  /// The registers that hold what a function receives from its caller: its
+  /// arguments, the address to return to, the stack pointer, the thread
+  /// pointer, and the modes of FPSCR.
+  let private received =
+    [ idsFrom Register.R4 Register.R7
+      idsFrom Register.R15 Register.R15
+      idsFrom Register.GBR Register.GBR
+      idsFrom Register.PR Register.PR
+      idsFrom Register.FPSCR Register.FPSCR
+      idsFrom Register.FR4 Register.FR11
+      idsFrom Register.DR4 Register.DR10 ]
+    |> List.concat
+    |> HashSet
+
+  /// The registers that a function saves before it changes them.
+  let private preserved =
+    [ idsFrom Register.R8 Register.R14
+      idsFrom Register.PR Register.PR
+      idsFrom Register.FR12 Register.FR15
+      idsFrom Register.DR12 Register.DR14 ]
+    |> List.concat
+    |> HashSet
+
+  /// Tells whether the instruction reads a register that it has not received
+  /// and that the code on the way to it has not written, or changes one that
+  /// it has to save without having saved it.
+  let private isLeftoverUse eff (written: Set<_>) (saved: Set<_>) =
+    eff.Reads
+    |> Seq.exists (fun r -> not (received.Contains r || written.Contains r))
+    || eff.Writes
+       |> Seq.exists (fun r -> preserved.Contains r && not (saved.Contains r))
+
+  /// The registers that a call may change: those that hold the arguments and
+  /// what the callee returns, along with T, MACH, MACL, FPUL, and the
+  /// floating-point registers that the callee need not save.
+  let private clobberedByCall =
+    [ idsFrom Register.R0 Register.R7
+      idsFrom Register.MACH Register.MACL
+      idsFrom Register.FPUL Register.FPUL
+      idsFrom Register.FR0 Register.FR11
+      idsFrom Register.DR0 Register.DR10
+      idsFrom Register.T Register.T ]
+    |> List.concat
+    |> Set.ofList
+
+  /// Returns where the code goes past the instruction, given the registers
+  /// written so far: past a call, which changes the volatile registers, to
+  /// the instruction past its delay slot; past a branch, to its direct target,
+  /// and past the instruction, along with its delay slot, as well if it
+  /// branches on a condition; nowhere past an indirect jump, an exit, or a
+  /// trap; and to the next one otherwise.
+  let private successorsOf (ins: IInstruction) written =
+    let next = ins.Address + uint64 ins.Extent
+    if ins.IsCall then
+      [ next, Set.union written clobberedByCall ]
+    elif ins.IsBranch then
+      let target =
+        match ins.DirectBranchTarget() with
+        | true, t -> [ t, written ]
+        | false, _ -> []
+      if ins.IsCondBranch then (next, written) :: target else target
+    elif ins.IsExit || ins.IsInterrupt then
+      []
+    else
+      [ next, written ]
+
+  /// Tells whether the code from the given start, along any way that it goes
+  /// within MaxLeadLength instructions, reads a register that code above left,
+  /// or changes one that it has to save without having saved it. Code that
+  /// does not decode may do anything.
+  let private readsLeftover (lu: LiftingUnit) (start: Addr) =
+    let work = Stack<Addr * Set<RegisterID> * Set<RegisterID>>()
+    let visited = HashSet<Addr>()
+    let mutable found = false
+    work.Push(start, Set.empty, Set.empty)
+    while not found && work.Count > 0 && visited.Count < MaxLeadLength do
+      let addr, written, saved = work.Pop()
+      if visited.Add addr then
+        match lu.TryParseInstruction addr with
+        | Ok ins ->
+          let eff = effectOf lu ins
+          let saved = Set.union saved (Set.ofSeq eff.Saves)
+          if isLeftoverUse eff written saved then
+            found <- true
+          else
+            let written = Set.union written (Set.ofSeq eff.Writes)
+            for next, written in successorsOf ins written do
+              work.Push(next, written, saved)
+        | Error _ ->
+          found <- true
+      else
+        ()
+    found
+
+  /// Tells whether the instruction sets up the frame of a function: it saves
+  /// a register that it has to save on the stack, or takes room there.
+  let private setsUpFrame lu ins =
+    let eff = effectOf lu ins
+    eff.Allocates || eff.Saves |> Seq.exists preserved.Contains
+
+  /// Tells whether code that ends with the instruction runs into nothing past
+  /// it: it returns or jumps, or pads with a nop.
+  let private leaves (ins: IInstruction) =
+    ins.IsNop
+    || ins.IsExit
+    || (ins.IsBranch && not ins.IsCondBranch && not ins.IsCall)
+
+  /// Tells whether the code right above the address runs into nothing past
+  /// it: a nop pads up to the address, or an instruction that leaves ends with
+  /// its delay slot right there.
+  let private hasFlowEndAbove (lu: LiftingUnit) (addr: Addr) =
+    let endsAt len =
+      len <= addr
+      && match lu.TryParseInstruction(addr - len) with
+         | Ok ins -> uint64 ins.Extent = len && leaves ins
+         | Error _ -> false
+    endsAt 2UL || endsAt 4UL
+
+  /// Tells whether the code at the address reads no register that code above
+  /// may have left, nor changes one that it has to save before saving it.
+  /// Code that starts with a nop pads functions apart rather than starts one.
+  let startsCleanly lu (addr: Addr) =
+    match (lu: LiftingUnit).TryParseInstruction(addr) with
+    | Ok ins when not ins.IsNop -> not (readsLeftover lu addr)
+    | _ -> false
+
+  /// Tells whether the code at the address shows a function starting there,
+  /// given whether it starts its section: it starts cleanly, and it sets up a
+  /// frame first or lies where no code runs into it, as it starts its section
+  /// or the code above ends the flow.
+  let showsEntry lu isSectionStart (addr: Addr) =
+    startsCleanly lu addr
+    && (isSectionStart
+        || hasFlowEndAbove lu addr
+        || match (lu: LiftingUnit).TryParseInstruction(addr) with
+           | Ok ins -> setsUpFrame lu ins
+           | Error _ -> false)
+
+  /// Returns the word that the given lifted instruction loads from a literal
+  /// pool, where only the loader writes, as MOV.L loads a long word from an
+  /// address that the PC gives.
+  let tryLoadedLiteral hdl (lifted: LiftedInstruction) =
+    lifted.Stmts
+    |> Array.tryPick (function
+      | Put(Src = Load(Type = 32<rt>; Addr = Num(Value = n))) ->
+        LoaderOnlyMemory.tryRead hdl (n.ToUInt64()) 32<rt>
+        |> Option.map (fun bv -> bv.ToUInt64())
+      | _ ->
+        None)
