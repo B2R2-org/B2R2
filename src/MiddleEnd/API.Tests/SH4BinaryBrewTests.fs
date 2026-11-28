@@ -842,3 +842,22 @@ type SH4BinaryBrewTests() =
         "0900" (* nop *) ]
     let addrs = Seq.toArray (recoverCode code).Addresses
     CollectionAssert.DoesNotContain(addrs, 0x14UL)
+
+  (* main calls h directly, so it has no literal pool, and g lies right past
+     its code. *)
+  [<TestMethod>]
+  member _.``A function starts right past the code of another``() =
+    let code =
+      [ "224f" (* 0x00: sts.l pr, @-r15 *)
+        "07b0" (* bsr 0x14 *)
+        "0900" (* nop *)
+        "264f" (* lds.l @r15+, pr *)
+        "0b00" (* rts *)
+        "0900" (* nop *)
+        "4360" (* 0x0c: g: mov r4, r0 *)
+        "0b00" (* rts *)
+        "0170" (* add #1, r0 *)
+        "0900" (* nop *)
+        "0b00" (* 0x14: h: rts *)
+        "0900" (* nop *) ]
+    CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0xcUL)

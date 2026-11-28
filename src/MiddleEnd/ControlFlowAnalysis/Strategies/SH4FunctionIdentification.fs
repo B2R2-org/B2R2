@@ -260,39 +260,37 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     reads
 
   /// Skips the nops and the data of the given reads from the given address
-  /// on, up to the given next entry, returning where code resumes and whether
-  /// it skipped any data, as the literal pool of a function lies right past
-  /// its code, padded up to a long word.
-  let rec skipPool (reads: Dictionary<Addr, uint64>) next skipped (addr: Addr) =
+  /// on, up to the given next entry, returning where code resumes, as the
+  /// literal pool of a function lies right past its code, padded up to a long
+  /// word.
+  let rec skipPool (reads: Dictionary<Addr, uint64>) next (addr: Addr) =
     if addr >= next then
-      addr, skipped
+      addr
     else
       match hdl.TryReadUInt(addr, 2) with
       | Ok 0x0009UL ->
-        skipPool reads next skipped (addr + 2UL)
+        skipPool reads next (addr + 2UL)
       | _ ->
         match reads.TryGetValue addr with
-        | true, size -> skipPool reads next true (addr + size)
-        | false, _ -> addr, skipped
+        | true, size -> skipPool reads next (addr + size)
+        | false, _ -> addr
 
   /// Finds where the function that follows the given one starts, if one does
-  /// right past the code that the given one has built and the literal pool
-  /// that it reads, before the next entry, in code that no function covers:
-  /// the code there has to start cleanly without returning right away, and
-  /// no code of the given one may jump there or past it, as the recovery may
-  /// have yet to build what jumps there. A pool lies only past code that goes
-  /// elsewhere, while a word of a pool that only code yet to be built reads
-  /// may read as a return.
+  /// right past the code that the given one has built and the literal pool,
+  /// if any, that it reads, before the next entry, in code that no function
+  /// covers: the code there has to start cleanly without returning right
+  /// away, and no code of the given one may jump there or past it, as the
+  /// recovery may have yet to build what jumps there. A word of a pool that
+  /// only code yet to be built reads may read as a return.
   let tryFindStartPast covered (fn: Function, next) =
     match findOwnBlocks fn next with
     | [||] ->
       None
     | own ->
       let codeEnd = findCodeEnd own
-      let start, skipped = skipPool (collectReadData own) next false codeEnd
+      let start = skipPool (collectReadData own) next codeEnd
       let isStart =
-        skipped
-        && start < next
+        start < next
         && isCodePointer start
         && not (AddrRangeUnion.containsAddr start covered)
         && startsCleanly start
