@@ -278,11 +278,11 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// Finds where the function that follows the given one starts, if one does
   /// right past the code that the given one has built and the literal pool
   /// that it reads, before the next entry, in code that no function covers:
-  /// the code there has to start cleanly and set up a frame, and no code of
-  /// the given one may jump there or past it, as the recovery may have yet to
-  /// build what jumps there. A pool lies only past code that goes elsewhere,
-  /// while the words of a pool that only code yet to be built reads may read
-  /// as code that starts cleanly.
+  /// the code there has to start cleanly without returning right away, and
+  /// no code of the given one may jump there or past it, as the recovery may
+  /// have yet to build what jumps there. A pool lies only past code that goes
+  /// elsewhere, while a word of a pool that only code yet to be built reads
+  /// may read as a return.
   let tryFindStartPast covered (fn: Function, next) =
     match findOwnBlocks fn next with
     | [||] ->
@@ -296,7 +296,7 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
         && isCodePointer start
         && not (AddrRangeUnion.containsAddr start covered)
         && startsCleanly start
-        && SH4Code.setsUpFrameAt lu start
+        && not (SH4Code.returnsAt lu start)
         && not (SH4Code.jumpsInto lu fn.EntryPoint codeEnd start next)
       if isStart then Some start else None
 

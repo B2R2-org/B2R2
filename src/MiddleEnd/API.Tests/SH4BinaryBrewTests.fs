@@ -777,3 +777,47 @@ type SH4BinaryBrewTests() =
         "0b00" (* 0x20: h: rts *)
         "0900" (* nop *) ]
     CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x14UL)
+
+  (* g lies past the literal pool of main again, but it is a leaf, which
+     needs no frame. *)
+  [<TestMethod>]
+  member _.``A leaf starts past the literal pool of another``() =
+    let code =
+      [ "224f" (* 0x00: sts.l pr, @-r15 *)
+        "03d1" (* mov.l 0x10, r1 *)
+        "0b41" (* jsr @r1 *)
+        "0900" (* nop *)
+        "264f" (* lds.l @r15+, pr *)
+        "0b00" (* rts *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "20000000" (* 0x10: .long 0x20 *)
+        "4360" (* 0x14: g: mov r4, r0 *)
+        "0b00" (* rts *)
+        "0170" (* add #1, r0 *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "0b00" (* 0x20: h: rts *)
+        "0900" (* nop *) ]
+    CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x14UL)
+
+  (* The second word of the pool of main, which no code that the recovery
+     builds reads, reads as rts; nop. *)
+  [<TestMethod>]
+  member _.``A pool word that reads as a return starts no function``() =
+    let code =
+      [ "224f" (* 0x00: sts.l pr, @-r15 *)
+        "03d1" (* mov.l 0x10, r1 *)
+        "0b41" (* jsr @r1 *)
+        "0900" (* nop *)
+        "264f" (* lds.l @r15+, pr *)
+        "0b00" (* rts *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "18000000" (* 0x10: .long 0x18 *)
+        "0b000900" (* .long 0x9000b *)
+        "0b00" (* 0x18: h: rts *)
+        "0900" (* nop *) ]
+    let addrs = Seq.toArray (recoverCode code).Addresses
+    CollectionAssert.DoesNotContain(addrs, 0x14UL)

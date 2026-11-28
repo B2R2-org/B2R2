@@ -262,11 +262,11 @@ module internal SH4Code =
     let eff = effectOf lu ins
     eff.Allocates || eff.Saves |> Seq.exists preserved.Contains
 
-  /// Tells whether the code at the address sets up the frame of a function
-  /// first.
-  let setsUpFrameAt (lu: LiftingUnit) (addr: Addr) =
+  /// Tells whether the code at the address returns right away, as an empty
+  /// function does, or as a word of a literal pool may read.
+  let returnsAt (lu: LiftingUnit) (addr: Addr) =
     match lu.TryParseInstruction addr with
-    | Ok ins -> setsUpFrame lu ins
+    | Ok ins -> ins.IsRET
     | Error _ -> false
 
   /// Tells whether code that ends with the instruction runs into nothing past
