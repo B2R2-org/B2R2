@@ -56,13 +56,17 @@ type SH4BinaryBrewTests() =
   /// once each of the given hex strings is written at its offset. Its symbol
   /// table is hidden, so that only its dynamic symbols and its data tell of
   /// functions, and frame_dummy returns right away, so that nothing leads to
-  /// register_tm_clones, at 0x3f4.
+  /// register_tm_clones, at 0x3f4. deregister_tm_clones, right above it, sets
+  /// r0 to the last word of its literal pool by itself, so that the pool
+  /// seems to end short of register_tm_clones, as a function past a pool
+  /// starts where code resumes.
   static let findEntriesInSo (patches: (int * string) list) =
     let bytes = readZippedBinary "elf_sh4_so"
     let patch (offset: int, hex: string) =
       (ByteArray.ofHexString hex).CopyTo(bytes, offset)
     patch (0x108cc, "00000000") (* the type of .symtab: SHT_NULL *)
     patch (0x490, "0b000900") (* frame_dummy: rts; nop *)
+    patch (0x3d2, "20e0") (* deregister_tm_clones: mov #32, r0 *)
     List.iter patch patches
     let isa = ISA(Architecture.SH4, Endian.Little)
     let hdl = BinHandle.LoadFileBytes(bytes, isa)
@@ -736,6 +740,31 @@ type SH4BinaryBrewTests() =
         "0900" (* nop *)
         "264f" (* lds.l @r15+, pr *)
         "0b00" (* rts *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "20000000" (* 0x10: .long 0x20 *)
+        "862f" (* 0x14: g: mov.l r8, @-r15 *)
+        "0b00" (* rts *)
+        "f668" (* mov.l @r15+, r8 *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "0b00" (* 0x20: h: rts *)
+        "0900" (* nop *) ]
+    CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x14UL)
+
+  (* main restores pr in the delay slot of its rts, as optimized code fills
+     the slot, so the code of main ends past the slot, and g starts past the
+     pool that lies there. *)
+  [<TestMethod>]
+  member _.``A function starts past a pool behind a filled delay slot``() =
+    let code =
+      [ "224f" (* 0x00: sts.l pr, @-r15 *)
+        "03d1" (* mov.l 0x10, r1 *)
+        "0b41" (* jsr @r1 *)
+        "0900" (* nop *)
+        "0b00" (* rts *)
+        "264f" (* lds.l @r15+, pr *)
         "0900" (* nop *)
         "0900" (* nop *)
         "20000000" (* 0x10: .long 0x20 *)

@@ -238,6 +238,16 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       && fn.EntryPoint <= blk.Range.Min
       && blk.Range.Min < next)
 
+  /// Returns where the code of the given blocks ends, which lies past the
+  /// delay slot of a branch that ends the last of them, as the range of a
+  /// block leaves out the slot of its branch.
+  let findCodeEnd (blocks: ILowUIRBasicBlock[]) =
+    blocks
+    |> Array.map (fun blk ->
+      let ins = Array.last blk.Instructions
+      ins.Address + uint64 ins.Extent)
+    |> Array.max
+
   /// Returns the data that the code of the given blocks reads where the PC
   /// gives, as SH4Code tells, by its address, with its size.
   let collectReadData (blocks: ILowUIRBasicBlock[]) =
@@ -278,8 +288,7 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     | [||] ->
       None
     | own ->
-      let codeEnd = (own |> Array.map (fun blk -> blk.Range.Max) |> Array.max)
-                    + 1UL
+      let codeEnd = findCodeEnd own
       let start, skipped = skipPool (collectReadData own) next false codeEnd
       let isStart =
         skipped
