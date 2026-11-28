@@ -204,29 +204,19 @@ module internal SH4Code =
     || eff.Writes
        |> Seq.exists (fun r -> preserved.Contains r && not (saved.Contains r))
 
-  /// The registers that a call may change: those that hold the arguments and
-  /// what the callee returns, along with T, MACH, MACL, FPUL, and the
-  /// floating-point registers that the callee need not save.
-  let private clobberedByCall =
-    [ idsFrom Register.R0 Register.R7
-      idsFrom Register.MACH Register.MACL
-      idsFrom Register.FPUL Register.FPUL
-      idsFrom Register.FR0 Register.FR11
-      idsFrom Register.DR0 Register.DR10
-      idsFrom Register.T Register.T ]
-    |> List.concat
-    |> Set.ofList
-
   /// Returns where the code goes past the instruction, given the registers
-  /// written so far: past a call, which changes the volatile registers, to
-  /// the instruction past its delay slot; past a branch, to its direct target,
-  /// and past the instruction, along with its delay slot, as well if it
-  /// branches on a condition; nowhere past an indirect jump, an exit, or a
-  /// trap; and to the next one otherwise.
+  /// written so far: nowhere past a call, as the callee may never return, as
+  /// error does for a status other than zero, while GCC places a literal pool
+  /// right past such a call, which reads as code that reads what it never
+  /// wrote; past a branch, to its direct target, and past the instruction,
+  /// along with its delay slot, as well if it branches on a condition;
+  /// nowhere past an indirect jump, an exit, or a trap; and to the next one
+  /// otherwise. SH4 calls through registers, so the instruction alone tells
+  /// nothing of the callee.
   let private successorsOf (ins: IInstruction) written =
     let next = ins.Address + uint64 ins.Extent
     if ins.IsCall then
-      [ next, Set.union written clobberedByCall ]
+      []
     elif ins.IsBranch then
       let target =
         match ins.DirectBranchTarget() with

@@ -593,3 +593,25 @@ type SH4BinaryBrewTests() =
         "0900" (* nop *)
         "12000000" (* 0x18: .long 0x12 *) ]
     CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x12UL)
+
+  (* f ends with a call to what it gets, which never returns here, as a
+     callback that reports a fatal error does not, so the literal pool of main
+     lies right past the call, which reads as code that reads what it never
+     wrote. Code past a call tells nothing of where f starts. *)
+  [<TestMethod>]
+  member _.``A function that ends with a call before data is found``() =
+    let code =
+      [ "224f" (* 0x00: sts.l pr, @-r15 *)
+        "05d4" (* mov.l 0x18, r4 *)
+        "03b0" (* bsr 0x0e *)
+        "0900" (* nop *)
+        "264f" (* lds.l @r15+, pr *)
+        "0b00" (* rts *)
+        "0900" (* nop *)
+        "0b00" (* 0x0e: g: rts *)
+        "0900" (* nop *)
+        "224f" (* 0x12: f: sts.l pr, @-r15 *)
+        "0b44" (* jsr @r4 *)
+        "0900" (* nop *)
+        "12000000" (* 0x18: .long 0x12 *) ]
+    CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x12UL)
