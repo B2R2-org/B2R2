@@ -195,8 +195,8 @@ type internal S390CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   override _.ReturnsThroughLink(ctx, v: IVertex<LowUIRBasicBlock>) =
     jumpsToLink ctx v
 
-  override _.IsGetPCThunk(ctx, bbl, _) =
-    branchesOverLiterals ctx bbl
+  override _.JudgeCallee(ctx, bbl, _) =
+    if branchesOverLiterals ctx bbl then StaysWithin else EntersFunction
 
   override _.IsJumpTableHole(ctx, target) =
     isExecuteTemplate ctx target

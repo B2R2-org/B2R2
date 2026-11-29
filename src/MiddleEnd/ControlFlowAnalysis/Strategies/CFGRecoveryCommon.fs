@@ -399,29 +399,41 @@ module internal CFGRecoveryCommon =
         |> pushAction ctx
     MoveOn
 
+  /// Judges what the given action does with the code at the given callee. A
+  /// call is up to the rules, except a call to address zero in a statically
+  /// linked binary, which likely lies in code left there unreachable and
+  /// reaches an unknown function, while a jump that calls a function as its
+  /// tail enters one.
+  let judgeCall ctx (rules: ICFGRecoveryRules<_, _>) bbl calleeAddr action =
+    match action with
+    | MakeCall _ when isStaticallyLinked ctx && calleeAddr = 0x0UL ->
+      CallsUnknown
+    | MakeCall _ ->
+      rules.JudgeCallee(ctx, bbl, calleeAddr)
+    | _ ->
+      EntersFunction
+
   let handleCall ctx cfgRec rules srcVertex callsite calleeAddr action =
     let srcBBL: ILowUIRBasicBlock = (srcVertex: IVertex<_>).VData
     (* When a caller node is split into multiple nodes, we can detect the same
        abs-vertex multiple times. So we'd better check duplicates here. *)
     if doesAbsVertexExist ctx callsite calleeAddr then
       MoveOn
-    elif (rules: ICFGRecoveryRules<_, _>).IsGetPCThunk(ctx, srcBBL, calleeAddr)
-    then
-      scanBBLsAndConnect ctx cfgRec srcVertex calleeAddr InterJmpEdge
-      |> toCFGResult
-    (* If an address 0 is encountered (i.e., call 0) and the binary is
-       statically linked, it is likely that this block is unreachable but left
-       in the binary. *)
-    elif isStaticallyLinked ctx && calleeAddr = 0x0UL then
-      (* We treat this call as an indirect call to an unknown function. *)
-      addCallerVertex ctx callsite srcVertex
-      pushAction ctx <| MakeIndCall(callsite)
-      MoveOn
-    elif isExecutableAddr ctx calleeAddr
-         && not (refutesCall ctx rules calleeAddr action) then
-      handleResolvedCall ctx cfgRec srcBBL.PPoint callsite calleeAddr action
-    else
+    elif refutesCall ctx rules calleeAddr action then
       FailStop ErrorCase.FailedToRecoverCFG
+    else
+      match judgeCall ctx rules srcBBL calleeAddr action with
+      | StaysWithin ->
+        scanBBLsAndConnect ctx cfgRec srcVertex calleeAddr InterJmpEdge
+        |> toCFGResult
+      | CallsUnknown ->
+        addCallerVertex ctx callsite srcVertex
+        pushAction ctx <| MakeIndCall(callsite)
+        MoveOn
+      | EntersFunction when isExecutableAddr ctx calleeAddr ->
+        handleResolvedCall ctx cfgRec srcBBL.PPoint callsite calleeAddr action
+      | EntersFunction ->
+        FailStop ErrorCase.FailedToRecoverCFG
 
   /// Resolves a call whose target is loaded from a PC-relative relocation
   /// slot.

@@ -35,6 +35,11 @@ module private KnownEntryRules =
   let isOtherEntry (ctx: CFGBuildingContext<_, _>) target =
     target <> ctx.FunctionAddress && isFuncEntryPoint ctx target
 
+  /// Checks if the given address lies in the code of the current function,
+  /// from its entry up to where the next function starts.
+  let isOwnCode (ctx: CFGBuildingContext<_, _>) addr =
+    ctx.FunctionAddress <= addr && isWithinFunction ctx ctx.FunctionAddress addr
+
 /// Represents the rules of the CFG recovery for a binary whose symbols name
 /// every function: the given rules of its architecture, except that where
 /// functions start follows from the symbols alone. A jump, on a condition or
@@ -42,7 +47,11 @@ module private KnownEntryRules =
 /// another, as no other code starts one, so no jump guesses a function. That
 /// leaves no guess to refute, and no function to build again for a function
 /// that comes to light only later. A part that a compiler split off a
-/// function starts none, so a jump there stays within its function.
+/// function starts none, so a jump there stays within its function. Likewise,
+/// a call enters a function only where one starts: a call into the code of
+/// its own function reads the PC and goes on there, as 32-bit x86 code does
+/// that calls the instruction right past the call, and a call anywhere else
+/// reaches an unknown function, which the recovery builds nothing for.
 type internal KnownEntryRules<'FnCtx, 'GlCtx>(archRules) =
   let rules: ICFGRecoveryRules<'FnCtx, 'GlCtx> = archRules
 
@@ -60,8 +69,10 @@ type internal KnownEntryRules<'FnCtx, 'GlCtx>(archRules) =
 
     member _.IsCondTailCall(ctx, _, target) = isOtherEntry ctx target
 
-    member _.IsGetPCThunk(ctx, bbl, callee) =
-      rules.IsGetPCThunk(ctx, bbl, callee)
+    member _.JudgeCallee(ctx, _, callee) =
+      if isFuncEntryPoint ctx callee then EntersFunction
+      elif isOwnCode ctx callee then StaysWithin
+      else CallsUnknown
 
     member _.TryResolveIndirectCallee(ctx, caller) =
       rules.TryResolveIndirectCallee(ctx, caller)

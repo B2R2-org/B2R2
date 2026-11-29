@@ -180,13 +180,13 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     * target: Addr
     -> bool
 
-  /// Checks if the call that ends the given block reads the PC rather than
-  /// calls a function.
-  abstract IsGetPCThunk:
+  /// Judges what the call that ends the given block does with the code at
+  /// callee.
+  abstract JudgeCallee:
        CFGBuildingContext<'FnCtx, 'GlCtx>
     * ILowUIRBasicBlock
     * callee: Addr
-    -> bool
+    -> CallJudgment
 
   /// Finds the callee of the indirect call that ends the given vertex.
   abstract TryResolveIndirectCallee:
@@ -293,8 +293,8 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   default _.IsCondTailCall(ctx, jmpAddr, target) =
     isCondTailCall ctx jmpAddr target
 
-  /// Takes every call for a call to a function.
-  default _.IsGetPCThunk(_, _, _) = false
+  /// Takes every call for one that enters a function.
+  default _.JudgeCallee(_, _, _) = EntersFunction
 
   /// Leaves every indirect call to the data flow.
   default _.TryResolveIndirectCallee(_, _) = None
@@ -361,8 +361,8 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     member this.IsCondTailCall(ctx, jmpAddr, target) =
       this.IsCondTailCall(ctx, jmpAddr, target)
 
-    member this.IsGetPCThunk(ctx, bbl, callee) =
-      this.IsGetPCThunk(ctx, bbl, callee)
+    member this.JudgeCallee(ctx, bbl, callee) =
+      this.JudgeCallee(ctx, bbl, callee)
 
     member this.TryResolveIndirectCallee(ctx, caller) =
       this.TryResolveIndirectCallee(ctx, caller)

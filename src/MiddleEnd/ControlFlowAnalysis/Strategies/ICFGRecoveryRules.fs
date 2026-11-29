@@ -45,6 +45,20 @@ type internal TailCallJudgment =
   /// reaches the code there otherwise.
   | TentativeTailCall
 
+/// Represents what a call to a fixed address does with the code there: it
+/// enters a function there, it reads the PC and goes on there within its
+/// function, or it reaches code that starts no function.
+type internal CallJudgment =
+  /// The call enters a function there, which the recovery builds.
+  | EntersFunction
+  /// The call reads the PC rather than calls a function: the code there goes
+  /// on within the function of the call.
+  | StaysWithin
+  /// The call reaches code where no function starts, as in the middle of one,
+  /// which the recovery builds nothing for, taking the callee for an unknown
+  /// one.
+  | CallsUnknown
+
 /// Represents the rules that the CFG recovery follows where architectures
 /// differ: where a call enters its callee, whether a jump calls a function as
 /// its tail, whether a call calls a function at all, whether an indirect call
@@ -98,14 +112,15 @@ type internal ICFGRecoveryRules<'FnCtx, 'GlCtx> =
     * target: Addr
     -> bool
 
-  /// Checks if the call that ends the given block reads the PC rather than
-  /// calls a function: the code at callee pops the address that the call
-  /// pushes.
-  abstract IsGetPCThunk:
+  /// Judges what the call that ends the given block does with the code at
+  /// callee: it enters a function there, or reads the PC rather than calls a
+  /// function, as the code at callee pops the address that the call pushes,
+  /// or reaches code where no function starts.
+  abstract JudgeCallee:
        CFGBuildingContext<'FnCtx, 'GlCtx>
     * ILowUIRBasicBlock
     * callee: Addr
-    -> bool
+    -> CallJudgment
 
   /// Finds the callee of the indirect call that ends the given vertex from
   /// what the code and the binary fix, such as a slot whose content the binary

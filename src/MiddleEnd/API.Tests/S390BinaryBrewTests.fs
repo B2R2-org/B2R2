@@ -613,6 +613,30 @@ type S390BinaryBrewTests() =
           "07fe" (* br %r14 *) ]
     CollectionAssert.DoesNotContain(Seq.toArray fns.Addresses, 0x818UL)
 
+  (* main calls code of its own, which no symbol of elf_s390x names a function,
+     so the call reads the PC and goes on there within main. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A call within a function that a symbol names stays within``() =
+    let fns =
+      recoverPatchedMain
+        [ "c0e500000004" (* 0x810: brasl %r14,0x818 *)
+          "07fe" (* br %r14 *)
+          "07fe" (* 0x818: br %r14 *) ]
+    CollectionAssert.DoesNotContain(Seq.toArray fns.Addresses, 0x818UL)
+
+  (* main calls into the middle of register_tm_clones, where no symbol of
+     elf_s390x names a function, so the call reaches an unknown function,
+     which the recovery builds nothing for. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A call to where no symbol starts a function builds none``() =
+    let fns =
+      recoverPatchedMain
+        [ "c0e5ffffffab" (* 0x810: brasl %r14,0x766 *)
+          "07fe" (* br %r14 *) ]
+    CollectionAssert.DoesNotContain(Seq.toArray fns.Addresses, 0x766UL)
+
   (* deregister_tm_clones saves R14 and R15 past a return on a condition this
      time, which runs into the saving otherwise, and jumps back there from
      below, as GCC does that saves them only once it has to. *)
