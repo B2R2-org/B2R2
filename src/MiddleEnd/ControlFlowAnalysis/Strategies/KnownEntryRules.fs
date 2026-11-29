@@ -47,7 +47,9 @@ module private KnownEntryRules =
 /// another, as no other code starts one, so no jump guesses a function. That
 /// leaves no guess to refute, and no function to build again for a function
 /// that comes to light only later. A part that a compiler split off a
-/// function starts none, so a jump there stays within its function. Likewise,
+/// function starts none, so a jump there stays within its function, and a
+/// jump into the middle of another function shares its code, as hand-written
+/// code shares the rest of its code with the next function. Likewise,
 /// a call enters a function only where one starts: a call into the code of
 /// its own function reads the PC and goes on there, as 32-bit x86 code does
 /// that calls the instruction right past the call, and a call anywhere else
@@ -104,4 +106,7 @@ type internal KnownEntryRules<'FnCtx, 'GlCtx>(archRules) =
 
     member _.RequiresRebuild ctx = rules.RequiresRebuild ctx
 
-    member _.FindFunctionsToRebuild _ = [||]
+    member _.FindFunctionsMissingTailCalls _ = [||]
+
+    member _.FindFunctionsSharingCode builders =
+      rules.FindFunctionsSharingCode builders

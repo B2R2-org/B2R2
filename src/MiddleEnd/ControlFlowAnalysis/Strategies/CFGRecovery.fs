@@ -298,7 +298,11 @@ type CFGRecovery<'FnCtx, 'GlCtx
         | _ -> None
       match Array.tryPick tryContextOf builders with
       | Some ctx when options.UseTailcallHeuristic ->
-        (rulesOf ctx).FindFunctionsToRebuild builders
+        let rules = rulesOf ctx
+        Array.append
+          (rules.FindFunctionsMissingTailCalls builders)
+          (rules.FindFunctionsSharingCode builders)
+        |> Array.distinct
       | _ ->
         [||]
 

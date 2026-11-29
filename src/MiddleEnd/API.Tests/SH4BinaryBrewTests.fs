@@ -29,6 +29,7 @@ open B2R2
 open B2R2.FrontEnd
 open B2R2.MiddleEnd
 open B2R2.MiddleEnd.ControlFlowAnalysis
+open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 open B2R2.MiddleEnd.ControlFlowGraph
 
 /// Tests the recovery of SH4 binaries.
@@ -40,6 +41,18 @@ type SH4BinaryBrewTests() =
     let bytes = code |> String.concat "" |> ByteArray.ofHexString
     let isa = ISA(Architecture.SH4, Endian.Little)
     BinaryBrew(BinHandle.LoadRawImage(bytes, isa)).Functions
+
+  /// Recovers the functions of the given SH4 code, which starts at address
+  /// zero, with an identification that knows every function up front, which
+  /// starts at one of the given addresses.
+  static let recoverKnownCode (entries: Addr[]) (code: string list) =
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let isa = ISA(Architecture.SH4, Endian.Little)
+    let funcId =
+      { new IExhaustiveFunctionIdentifiable with
+          member _.Identify() = entries }
+    let strategy = CFGRecovery() :> ICFGBuildingStrategy<_, _>
+    BinaryBrew(BinHandle.LoadRawImage(bytes, isa), funcId, strategy).Functions
 
   /// Returns the kinds of the edges that leave the block that ends with the
   /// instruction at the given address.
@@ -1175,6 +1188,37 @@ type SH4BinaryBrewTests() =
   member _.``A jump into the middle of the next function shares its code``() =
     let fns =
       recoverCode
+        [ "224f" (* 0x00: main: sts.l pr, @-r15 *)
+          "08b0" (* bsr odd *)
+          "0900" (* nop *)
+          "03b0" (* bsr even *)
+          "0900" (* nop *)
+          "264f" (* 0x0a: lds.l @r15+, pr *)
+          "0b00" (* rts *)
+          "0900" (* nop *)
+          "5660" (* 0x10: even: mov.l @r5+, r0 *)
+          "02a0" (* bra 0x1a *)
+          "5661" (* mov.l @r5+, r1 *)
+          "5661" (* 0x16: odd: mov.l @r5+, r1 *)
+          "fc74" (* add #-4, r4 *)
+          "0224" (* 0x1a: mov.l r0, @r4 *)
+          "0b00" (* rts *)
+          "1114" (* mov.l r1, @(4, r4) *) ]
+    let blocks =
+      fns[0x0UL].CFG.Vertices
+      |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+      |> Array.map (fun v -> v.VData.Internals.BlockAddress)
+    CollectionAssert.Contains(blocks, 0xaUL)
+
+  (* Likewise, where every function is known up front, as symbols name them:
+     even still shares the rest of the code of odd, as no function starts
+     where it jumps. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A jump into the middle of a known function shares its code``() =
+    let fns =
+      recoverKnownCode
+        [| 0x0UL; 0x10UL; 0x16UL |]
         [ "224f" (* 0x00: main: sts.l pr, @-r15 *)
           "08b0" (* bsr odd *)
           "0900" (* nop *)

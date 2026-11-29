@@ -371,5 +371,5 @@ type internal ARM32CFGRecoveryRules<'FnCtx, 'GlCtx>() =
       ctx.CallsBeforeLiterals.UnionWith calls
       true
 
-  override this.FindFunctionsToRebuild builders =
+  override this.FindFunctionsMissingTailCalls builders =
     findFunctionsMissingTailCalls this builders

@@ -267,8 +267,12 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   abstract RequiresRebuild: CFGBuildingContext<'FnCtx, 'GlCtx> -> bool
 
   /// Finds the functions to build again among the given builders, once all of
-  /// them are done building.
-  abstract FindFunctionsToRebuild: IFunctionBuilder[] -> Addr[]
+  /// them are done building, as they are to call a function as their tail.
+  abstract FindFunctionsMissingTailCalls: IFunctionBuilder[] -> Addr[]
+
+  /// Finds the functions to build again among the given builders, once all of
+  /// them are done building, as they share the code of another.
+  abstract FindFunctionsSharingCode: IFunctionBuilder[] -> Addr[]
 
   /// Returns the target itself.
   default _.ToCalleeAddr(_, target) = target
@@ -343,7 +347,10 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   default _.RequiresRebuild _ = false
 
   /// Finds none.
-  default _.FindFunctionsToRebuild _ = [||]
+  default _.FindFunctionsMissingTailCalls _ = [||]
+
+  /// Finds none.
+  default _.FindFunctionsSharingCode _ = [||]
 
   interface ICFGRecoveryRules<'FnCtx, 'GlCtx> with
     member this.ToCalleeAddr(ctx, target) = this.ToCalleeAddr(ctx, target)
@@ -396,5 +403,8 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
     member this.RequiresRebuild ctx = this.RequiresRebuild ctx
 
-    member this.FindFunctionsToRebuild builders =
-      this.FindFunctionsToRebuild builders
+    member this.FindFunctionsMissingTailCalls builders =
+      this.FindFunctionsMissingTailCalls builders
+
+    member this.FindFunctionsSharingCode builders =
+      this.FindFunctionsSharingCode builders

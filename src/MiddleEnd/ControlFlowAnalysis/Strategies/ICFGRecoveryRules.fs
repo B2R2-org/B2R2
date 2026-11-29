@@ -230,6 +230,11 @@ type internal ICFGRecoveryRules<'FnCtx, 'GlCtx> =
   abstract RequiresRebuild: CFGBuildingContext<'FnCtx, 'GlCtx> -> bool
 
   /// Finds the functions to build again among the given builders, once all of
-  /// them are done building, as what the recovery has found since tells their
-  /// CFGs otherwise.
-  abstract FindFunctionsToRebuild: IFunctionBuilder[] -> Addr[]
+  /// them are done building, as they jump to where a function has come to
+  /// light since, which they are to call as their tail.
+  abstract FindFunctionsMissingTailCalls: IFunctionBuilder[] -> Addr[]
+
+  /// Finds the functions to build again among the given builders, once all of
+  /// them are done building, as they jump into the middle of the code of
+  /// another, which the building of that one shows to be code they share.
+  abstract FindFunctionsSharingCode: IFunctionBuilder[] -> Addr[]
