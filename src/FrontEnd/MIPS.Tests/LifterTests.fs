@@ -384,6 +384,28 @@ type LifterTests() =
           AST.intercjmp taken (numI32 0xc 32<rt>) (numI32 8 32<rt>) |]
 
   /// <summary>
+  /// Bytes in a delay slot that hold no instruction are a Reserved
+  /// Instruction as well, lifted in place of the slot, which the branch still
+  /// spans: a call returns past them.
+  /// </summary>
+  [<TestMethod>]
+  member _.``[MIPS32] a slot that holds no instruction is Reserved``() =
+    let isa = ISA(Architecture.MIPS, Endian.Big, WordSize.Bit32)
+    let regFactory = RegisterFactory isa :> IRegisterFactory
+    let ( !. ) name = Register.toRegID name |> regFactory.GetRegVar
+    let taken = AST.tmpvar 1<rt> 1
+    (* beq $a0, $a1, 0xc ; no instruction *)
+    testDelaySlot isa "10850002" "ffffffff"
+    <| [| taken := (!.R4 == !.R5)
+          AST.sideEffect UndefinedInstruction
+          AST.intercjmp taken (numI32 0xc 32<rt>) (numI32 8 32<rt>) |]
+    let parser = Parser(isa, BinReader.Init Endian.Big) :> IInstructionParsable
+    (* jal 0x400 ; no instruction *)
+    let jal = parser.Parse(ByteArray.ofHexString "0c000100ffffffff", 0UL)
+    Assert.AreEqual<uint32>(8u, jal.Extent)
+    CollectionAssert.AreEqual([| 8UL; 0x400UL |], jal.GetNextInstrAddrs())
+
+  /// <summary>
   /// A branch whose bytes end with it has no slot to run before it transfers.
   /// It still parses, but lifting it alone would drop the slot, so it is
   /// refused; the same branch with its slot lifts.

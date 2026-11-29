@@ -72,6 +72,8 @@
     <Compile Include="Strategies\S390FunctionIdentification.fs" />
     <Compile Include="Strategies\SPARCCode.fs" />
     <Compile Include="Strategies\SPARCFunctionIdentification.fs" />
+    <Compile Include="Strategies\SH4Code.fs" />
+    <Compile Include="Strategies\SH4FunctionIdentification.fs" />
     <Compile Include="Strategies\PythonFunctionIdentification.fs" />
     <Compile Include="Strategies\ICFGRecovery.fs" />
     <Compile Include="Strategies\ICFGRecoveryRules.fs" />
@@ -87,6 +89,7 @@
     <Compile Include="Strategies\SPARCCFGRecoveryRules.fs" />
     <Compile Include="Strategies\AlphaCFGRecoveryRules.fs" />
     <Compile Include="Strategies\PARISCCFGRecoveryRules.fs" />
+    <Compile Include="Strategies\SH4CFGRecoveryRules.fs" />
     <Compile Include="Strategies\CFGRecoveryOptions.fs" />
     <Compile Include="Strategies\CFGRecovery.fs" />
     <Compile Include="Strategies\EVMCFGHelper.fs" />

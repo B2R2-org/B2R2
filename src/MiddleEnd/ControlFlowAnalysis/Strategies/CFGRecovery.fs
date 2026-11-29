@@ -144,6 +144,13 @@ module private CFGRecovery =
       updateCallEdges ctx cfgRec calleeAddr calleeInfo
     | ResumeAnalysis(_) ->
       Terminator.impossible ()
+    | StartGapAnalysis(addr) when rules.RefutesGap(ctx, addr) ->
+      (* Nothing is built for a gap of data, so none of it needs rolling back,
+         as a failed gap analysis does. *)
+      assert (ctx.GapToAnalyze.IsNone)
+      ctx.GapToAnalyze <- Some(addr)
+      ctx.GapBlacklist.Add addr |> ignore
+      MoveOn
     | StartGapAnalysis(addr) ->
       assert (ctx.GapToAnalyze.IsNone)
       ctx.GapToAnalyze <- Some(addr)
@@ -195,6 +202,8 @@ type CFGRecovery<'FnCtx, 'GlCtx
 
   let pariscRules = PARISCCFGRecoveryRules<'FnCtx, 'GlCtx>()
 
+  let sh4Rules = SH4CFGRecoveryRules<'FnCtx, 'GlCtx>()
+
   /// Returns the rules for the architecture of the binary that the given
   /// context builds a function of. The binary tells, rather than the ISA that
   /// the strategy may be made with, as a strategy made without one serves a
@@ -211,6 +220,7 @@ type CFGRecovery<'FnCtx, 'GlCtx
     | SPARC -> sparcRules :> ICFGRecoveryRules<_, _>
     | Alpha -> alphaRules :> ICFGRecoveryRules<_, _>
     | PARISC -> pariscRules :> ICFGRecoveryRules<_, _>
+    | SH4 -> sh4Rules :> ICFGRecoveryRules<_, _>
     | _ -> defaultRules :> ICFGRecoveryRules<_, _>
 
   interface ICFGRecovery<'FnCtx, 'GlCtx> with

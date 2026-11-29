@@ -176,6 +176,35 @@ type AlphaBinaryBrewTests() =
     let entries = fns[0x8UL].JumpTables |> Array.map _.NumEntries
     CollectionAssert.AreEqual([| 2 |], entries)
 
+  (* GCC calls the routines that divide, such as __remq, through t9 rather
+     than ra, and they leave every register as it was but t12, where they
+     return, so the index in a0 and the base of the table in t1 outlive the
+     call, although nothing tells what the callee is. *)
+  [<TestMethod>]
+  member _.``A call through t9 leaves the registers as they were``() =
+    let code =
+      [ "100040d3" (* 0x00: bsr ra,0x44 *)
+        "a1370042" (* cmpule a0,1,t0 *)
+        "0d0020e4" (* beq t0,0x40 *)
+        "28005f20" (* lda t1,0x28 *)
+        "000071a7" (* ldq t12,0(a1) *)
+        "0040fb6a" (* jsr t9,(t12) *)
+        "50040242" (* s4addq a0,t1,a0 *)
+        "000030a0" (* ldl t0,0(a0) *)
+        "01044140" (* addq t1,t0,t0 *)
+        "0000e16b" (* jmp (t0) *)
+        "08000000" (* 0x28: .long 0x30 - 0x28 *)
+        "10000000" (* .long 0x38 - 0x28 *)
+        "00001f20" (* 0x30: lda v0,0 *)
+        "0080fa6b" (* ret *)
+        "01001f20" (* 0x38: lda v0,1 *)
+        "0080fa6b" (* ret *)
+        "0080fa6b" (* 0x40: ret *)
+        "0080fa6b" (* 0x44: ret *) ]
+    let fns = recoverCode code
+    let entries = fns[0UL].JumpTables |> Array.map _.NumEntries
+    CollectionAssert.AreEqual([| 2 |], entries)
+
   (* get, at 0x600 in elf_alpha_so, calls ext through its slot of the GOT,
      0x20010, which it reads through gp, as the slot holds the PLT entry of
      ext, 0x4b4, until the loader binds it. *)

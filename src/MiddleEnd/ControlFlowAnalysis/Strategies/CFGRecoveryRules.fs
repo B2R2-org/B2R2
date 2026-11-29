@@ -194,6 +194,12 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     * IVertex<LowUIRBasicBlock>
     -> Addr option
 
+  /// Finds where the indirect jump that ends the given vertex goes.
+  abstract TryResolveIndirectJump:
+       CFGBuildingContext<'FnCtx, 'GlCtx>
+    * IVertex<LowUIRBasicBlock>
+    -> Addr option
+
   /// Judges whether the indirect call that ends the given vertex returns, along
   /// with how many bytes its callee pops when it does.
   abstract TryJudgeIndirectReturn:
@@ -227,6 +233,12 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   abstract IsJumpTableHole:
        CFGBuildingContext<'FnCtx, 'GlCtx>
     * target: Addr
+    -> bool
+
+  /// Checks if the gap at the given address holds data rather than code.
+  abstract RefutesGap:
+       CFGBuildingContext<'FnCtx, 'GlCtx>
+    * gapAddr: Addr
     -> bool
 
   /// Checks if the given jump table ends before its entry at the given index.
@@ -287,6 +299,9 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   /// Leaves every indirect call to the data flow.
   default _.TryResolveIndirectCallee(_, _) = None
 
+  /// Leaves every indirect jump to the analysis of jump tables.
+  default _.TryResolveIndirectJump(_, _) = None
+
   /// Judges by the call frame information.
   default _.TryJudgeIndirectReturn(ctx, caller) =
     tryJudgeReturnByCFA ctx caller.VData.Internals.LastInstruction
@@ -304,6 +319,9 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   /// Takes no target for a hole, leaving the padding at the end of a function
   /// to the recovery itself.
   default _.IsJumpTableHole(_, _) = false
+
+  /// Takes every gap for code.
+  default _.RefutesGap(_, _) = false
 
   /// Ends no table, leaving its end to its entries and to the data past them,
   /// as a range check may admit fewer entries than a compiler emits.
@@ -349,6 +367,9 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     member this.TryResolveIndirectCallee(ctx, caller) =
       this.TryResolveIndirectCallee(ctx, caller)
 
+    member this.TryResolveIndirectJump(ctx, v) =
+      this.TryResolveIndirectJump(ctx, v)
+
     member this.TryJudgeIndirectReturn(ctx, caller) =
       this.TryJudgeIndirectReturn(ctx, caller)
 
@@ -360,6 +381,8 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
     member this.IsJumpTableHole(ctx, target) =
       this.IsJumpTableHole(ctx, target)
+
+    member this.RefutesGap(ctx, gapAddr) = this.RefutesGap(ctx, gapAddr)
 
     member this.EndsJumpTableBefore(ctx, jmptbl, idx) =
       this.EndsJumpTableBefore(ctx, jmptbl, idx)

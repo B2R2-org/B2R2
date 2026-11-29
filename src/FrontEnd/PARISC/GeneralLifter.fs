@@ -1106,11 +1106,16 @@ let private leaveAroundTransfer (ins: Instruction) (bld: LowUIRBuilder) exit =
     unsupportedPath ibld
 
 /// Lifts the instruction in a transfer's delay slot into the transfer, with
-/// the registers the transfer writes standing in their temporaries.
-let private runDelaySlot (slot: Instruction) (bld: LowUIRBuilder) =
-  bld.InDelaySlot <- true
-  try slot.LiftInto bld
-  finally bld.InDelaySlot <- false
+/// the registers the transfer writes standing in their temporaries. Bytes
+/// there that hold no instruction lift as an undefined instruction.
+let private runDelaySlot (slot: Instruction option) (bld: LowUIRBuilder) =
+  match slot with
+  | Some slot ->
+    bld.InDelaySlot <- true
+    try slot.LiftInto bld
+    finally bld.InDelaySlot <- false
+  | None ->
+    (bld :> ILowUIRBuilder).Stream.Append(AST.sideEffect UndefinedInstruction)
 
 /// The given address the given number of bytes further on, folded where it
 /// is a number.
@@ -1211,8 +1216,11 @@ let private runThenLeave (ins: Instruction) (bld: LowUIRBuilder) slot exit =
 /// Runs a transfer's delay slot, or goes around the transfer in it, and
 /// leaves.
 let private finish (ins: Instruction) (bld: LowUIRBuilder) slot exit =
-  if (slot: Instruction).IsTransfer then leaveAroundTransfer ins bld exit
-  else runThenLeave ins bld slot exit
+  match slot with
+  | Some(transfer: Instruction) when transfer.IsTransfer ->
+    leaveAroundTransfer ins bld exit
+  | _ ->
+    runThenLeave ins bld slot exit
 
 /// Lifts an unconditional transfer with the "n" completer, which has no slot
 /// to run: it jumps here and now, nothing whatever happening between the two,
@@ -1234,8 +1242,8 @@ let private liftDelayed (ins: Instruction) (bld: ILowUIRBuilder) body =
   pbld.Skip <- ValueNone
   bld.Stream.MarkStart(ins.Address, ins.Length)
   match ins.DelaySlot with
-  | Some slot -> finish ins pbld slot (body ())
-  | None -> liftWithoutSlot ins pbld body
+  | None when not ins.HasUndecodableSlot -> liftWithoutSlot ins pbld body
+  | slot -> finish ins pbld slot (body ())
   bld
 
 /// A conditional transfer, which reads its condition before its slot runs.

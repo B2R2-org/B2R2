@@ -52,13 +52,16 @@ type Parser(isa: ISA, reader) =
 
   /// Gives a branch the instruction in its delay slot, read in the same
   /// encoding from the bytes right after it. A branch whose bytes end with it,
-  /// or go on with bytes that hold no instruction, gets none.
+  /// or go on with bytes that hold no instruction, gets none, and is told
+  /// which of the two.
   let withDelaySlot (ins: Instruction) (span: ByteSpan) =
     let rest = span.Slice(int ins.Length)
     if ins.HasDelaySlot && not rest.IsEmpty then
       let slotAddr = ins.Address + uint64 ins.Length
-      try ins.DelaySlot <- Some(parseOne rest slotAddr)
-      with e when not (Terminator.isCritical e) -> ()
+      try
+        ins.DelaySlot <- Some(parseOne rest slotAddr)
+      with e when not (Terminator.isCritical e) ->
+        ins.HasUndecodableSlot <- true
     else
       ()
     ins

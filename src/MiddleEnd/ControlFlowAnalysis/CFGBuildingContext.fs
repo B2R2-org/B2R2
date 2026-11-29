@@ -72,6 +72,8 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
 
   let entriesPastBoundary = HashSet<Addr * int>()
 
+  let sharedCode = List<AddrRange>()
+
   let mutable isGuessedEntry = false
 
   let jumpTables = Dictionary<Addr, JmpTableInfo>()
@@ -222,6 +224,12 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   /// function again without the code, which keeps them, so that it does so
   /// once for each entry.
   member internal _.EntriesPastBoundary with get() = entriesPastBoundary
+
+  /// Ranges of the blocks of other functions whose code the function shares,
+  /// as it jumps into the middle of their code past where the next function
+  /// starts, as hand-written code does. The function takes the code there in
+  /// as its own from then on, building again, which keeps them.
+  member internal _.SharedCode with get() = sharedCode
 
   /// Whether the function starts only on the guess that a jump calls it as
   /// its tail, which its own code may refute once built.

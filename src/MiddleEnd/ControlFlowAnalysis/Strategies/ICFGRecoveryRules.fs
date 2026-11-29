@@ -116,6 +116,15 @@ type internal ICFGRecoveryRules<'FnCtx, 'GlCtx> =
     * IVertex<LowUIRBasicBlock>
     -> Addr option
 
+  /// Finds where the indirect jump that ends the given vertex goes, from what
+  /// the code and the binary fix, as a jump that goes farther than a branch
+  /// can by an offset that the code loads from a literal pool. Returns None
+  /// when the rules do not tell, and the jump is then one through a table.
+  abstract TryResolveIndirectJump:
+       CFGBuildingContext<'FnCtx, 'GlCtx>
+    * IVertex<LowUIRBasicBlock>
+    -> Addr option
+
   /// Judges whether the indirect call that ends the given vertex returns, along
   /// with how many bytes its callee pops when it does. Returns None when the
   /// rules do not tell.
@@ -156,6 +165,14 @@ type internal ICFGRecoveryRules<'FnCtx, 'GlCtx> =
   abstract IsJumpTableHole:
        CFGBuildingContext<'FnCtx, 'GlCtx>
     * target: Addr
+    -> bool
+
+  /// Checks if the gap at the given address, past the code that the function
+  /// of the given context reaches, holds data rather than code, which gap
+  /// analysis then leaves alone, as a literal pool that the function reads.
+  abstract RefutesGap:
+       CFGBuildingContext<'FnCtx, 'GlCtx>
+    * gapAddr: Addr
     -> bool
 
   /// Checks if the given jump table ends before its entry at the given index,

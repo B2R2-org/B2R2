@@ -28,12 +28,13 @@ open B2R2.FrontEnd.BinLifter
 open B2R2.FrontEnd.SPARC
 open B2R2.FrontEnd.SPARC.GeneralLifter
 
-/// Refuses a transfer whose delay slot was not read, before anything of it is
-/// emitted. A transfer inside a slot has no slot of its own and is let
-/// through: the slot it sits in lifts it as undefined (see runDelaySlot).
+/// Refuses a transfer whose bytes end before its delay slot, before anything
+/// of it is emitted. A transfer inside a slot has no slot of its own and is
+/// let through: the slot it sits in lifts it as undefined (see runDelaySlot).
 let private requireDelaySlot (ins: Instruction) (bld: ILowUIRBuilder) =
   let inSlot = (bld :?> LowUIRBuilder).InDelaySlot
-  if ins.HasDelaySlot && ins.DelaySlot.IsNone && not inSlot then
+  let missing = ins.DelaySlot.IsNone && not ins.HasUndecodableSlot
+  if ins.HasDelaySlot && missing && not inSlot then
     raise MissingDelaySlotException
   else
     ()
@@ -396,7 +397,7 @@ let private translateOpcode (ins: Instruction) bld =
 
 /// <summary>
 /// Translates an instruction into the statements it lifts to. A transfer
-/// whose delay slot the parser could not read is not lifted at all (see
+/// whose bytes end before its delay slot is not lifted at all (see
 /// MissingDelaySlotException): without the slot it would transfer without
 /// running the instruction it must run first.
 /// </summary>

@@ -372,6 +372,19 @@ type LifterTests() =
     let last = AST.intercjmp (bit 2) (num 0x10u) (num 4u)
     Assert.AreEqual<Stmt>(last, Array.last stmts)
 
+  /// Bytes in a delay slot that hold no instruction are undefined, lifted in
+  /// place of the slot, which the transfer still spans.
+  [<TestMethod>]
+  member _.``[PARISC] a slot that holds no instruction is undefined``() =
+    (* cmpb,= r4, r5, .+0x10 ; no instruction *)
+    Assert.AreEqual<uint32>(8u, (parse ("80a42010" + "ffffffff")).Extent)
+    let expected =
+      [| tmp 1 := !.GR4 .- !.GR5
+         bit 2 := (!.GR4 == !.GR5)
+         AST.sideEffect UndefinedInstruction
+         AST.intercjmp (bit 2) (num 0x10u) (num 8u) |]
+    CollectionAssert.AreEqual(expected, lifted ("80a42010" + "ffffffff"))
+
   /// A transfer whose bytes end before its delay slot still parses, but is
   /// not lifted: alone it would go without running the slot.
   [<TestMethod>]

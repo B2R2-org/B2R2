@@ -87,11 +87,14 @@ type LiftBuilder =
 let inline lift bld (ins: Instruction) =
   LiftBuilder(bld, ins.Address, ins.Length)
 
-/// Reports an instruction this lifter does not model, so the caller ends its
-/// block at it rather than running arithmetic that is merely plausible. The
-/// floating-point unit and the privileged instructions are what reach here.
-let private notLifted (ins: Instruction) =
-  raise (NotImplementedIRException(ins.Opcode.ToString()))
+/// Lifts an instruction that this lifter does not model as an unsupported
+/// one, rather than running arithmetic that is merely plausible. The vector
+/// instructions of the floating-point unit and the privileged instructions
+/// are what reach here.
+let private unsupported (ins: Instruction) bld =
+  lift bld ins {
+    AST.sideEffect UnsupportedInstruction
+  }
 
 let private getOneOpr (ins: Instruction) =
   match ins.Operands with
@@ -332,16 +335,17 @@ let private runDelaySlot (ins: Instruction) (bld: ILowUIRBuilder) =
 /// <summary>
 /// Lifts a delayed branch, which reads what decides it, runs its delay slot,
 /// and then goes, closing with the branch rather than an IEMark. A slot that
-/// holds an instruction that may not sit there makes the whole an undefined
-/// instruction: the processor raises a slot illegal instruction exception,
-/// and neither the branch nor its slot runs.
+/// holds an instruction that may not sit there, or bytes that hold none, makes
+/// the whole an undefined instruction, which closes with an IEMark as any
+/// other does: the processor raises a slot illegal instruction exception, and
+/// neither the branch nor its slot runs.
 /// </summary>
 let private liftDelayed (ins: Instruction) (bld: ILowUIRBuilder) branch =
   bld.Stream.MarkStart(ins.Address, ins.Length)
-  match ins.DelaySlot with
-  | Some slot when slot.IsSlotIllegal ->
+  if ins.FaultsInSlot then
     bld.Stream.Append(AST.sideEffect UndefinedInstruction)
-  | _ ->
+    bld.Stream.MarkEnd ins.Length
+  else
     branch ()
   bld
 
@@ -374,13 +378,17 @@ let private targetOf bld e =
 let private linkOf (ins: Instruction) bld =
   append bld { regVar bld R.PR := numAddr (ins.Address + 4UL) }
 
-let bf (ins: Instruction) bld =
-  lift bld ins {
-    let target = pcRelTarget ins 8
-    let fallThrough = numAddr (ins.Address + uint64 ins.Length)
-    (* Plain bf and bt have no delay slot, so they transfer control at once. *)
-    AST.intercjmp (AST.not (regVar bld R.T)) target fallThrough
-  }
+/// Lifts a branch that has no delay slot, BF or BT, which transfers control
+/// at once on the given value of T, closing with the branch rather than an
+/// IEMark.
+let private branchNowIf (ins: Instruction) (bld: ILowUIRBuilder) cond =
+  let target = pcRelTarget ins 8
+  let fallThrough = numAddr (ins.Address + uint64 ins.Length)
+  bld.Stream.MarkStart(ins.Address, ins.Length)
+  bld.Stream.Append(AST.intercjmp cond target fallThrough)
+  bld
+
+let bf (ins: Instruction) bld = branchNowIf ins bld (AST.not (regVar bld R.T))
 
 let bfs (ins: Instruction) bld =
   liftDelayed ins bld (fun () ->
@@ -406,12 +414,7 @@ let bsrf (ins: Instruction) bld =
     linkOf ins bld
     jumpAfterSlot ins bld target InterJmpKind.IsCall)
 
-let bt (ins: Instruction) bld =
-  lift bld ins {
-    let target = pcRelTarget ins 8
-    let fallThrough = numAddr (ins.Address + uint64 ins.Length)
-    AST.intercjmp (regVar bld R.T) target fallThrough
-  }
+let bt (ins: Instruction) bld = branchNowIf ins bld (regVar bld R.T)
 
 let bts (ins: Instruction) bld =
   liftDelayed ins bld (fun () ->
@@ -739,7 +742,7 @@ let fcnvsd (ins: Instruction) bld =
 
 let fdiv ins bld = fpBinary ins bld AST.fdiv
 
-let fipr ins _bld = notLifted ins
+let fipr ins bld = unsupported ins bld
 
 /// The single-precision encoding of 0.0, which fldi0 loads.
 let [<Literal>] private SingleZero = 0x00000000
@@ -884,7 +887,7 @@ let fneg (ins: Instruction) bld =
     dst := dst <+> num SignBit
   }
 
-let frchg ins _bld = notLifted ins
+let frchg ins bld = unsupported ins bld
 
 /// Flips FPSCR.SZ, so that the transfers which read it move the other width
 /// from here on.
@@ -933,7 +936,7 @@ let ftrc (ins: Instruction) bld =
           append bld { dst := v })
   }
 
-let ftrv ins _bld = notLifted ins
+let ftrv ins bld = unsupported ins bld
 
 /// The register a register-indirect operand names.
 let private indirOf bld = function
@@ -989,7 +992,7 @@ let lds ins bld = moveReg ins bld
 
 let ldsl ins bld = loadPostInc ins bld
 
-let ldtlb ins _bld = notLifted ins
+let ldtlb ins bld = unsupported ins bld
 
 /// The register a post-increment operand names, which the multiply-accumulate
 /// instructions read both of their operands through.
@@ -1210,7 +1213,7 @@ let rotr (ins: Instruction) bld =
     regVar bld R.T := carry
   }
 
-let rte ins _bld = notLifted ins
+let rte ins bld = unsupported ins bld
 
 let rts (ins: Instruction) bld =
   liftDelayed ins bld (fun () ->
@@ -1303,7 +1306,7 @@ let shlr8 ins bld = shiftFixed ins bld 8 false
 
 let shlr16 ins bld = shiftFixed ins bld 16 false
 
-let sleep ins _bld = notLifted ins
+let sleep ins bld = unsupported ins bld
 
 let stc ins bld = moveReg ins bld
 

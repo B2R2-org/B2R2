@@ -2,7 +2,8 @@
   Scores B2R2's jump table recovery against the JumpTableBench ground truth:
   x86, x64, ARMv7, as armhf and armel, AArch64, MIPS, as mips32 and mips64,
   RISC-V, as riscv32 and riscv64, PowerPC, as ppc32 and ppc64, m68k, S390,
-  as s390 and s390x, SPARC V9, as sparcv9, Alpha, and PA-RISC, as hppa.
+  as s390 and s390x, SPARC V9, as sparcv9, Alpha, PA-RISC, as hppa, and SH-4,
+  as sh4.
 
     dotnet run --project tests/JumpTableTest -c Release -- <bin> <truth>
 
@@ -120,6 +121,7 @@ let private isaOf arch =
   | "sparcv9" -> Some(Architecture.SPARC, WordSize.Bit64)
   | "alpha" -> Some(Architecture.Alpha, WordSize.Bit64)
   | "hppa" -> Some(Architecture.PARISC, WordSize.Bit32)
+  | "sh4" -> Some(Architecture.SH4, WordSize.Bit32)
   | _ -> None
 
 /// Loads the binary a case names, unless the ground truth names an

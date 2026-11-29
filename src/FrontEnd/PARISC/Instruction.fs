@@ -41,6 +41,8 @@ type Instruction
            lifter: ILiftable) =
   let mutable delaySlot: Instruction option = None
 
+  let mutable undecodableSlot = false
+
   let isTransfer () =
     match op with
     | Opcode.B | Opcode.BLR | Opcode.BV | Opcode.BE | Opcode.BVE
@@ -243,12 +245,20 @@ type Instruction
   member _.HasDelaySlot with get(): bool = hasDelaySlot ()
 
   /// The instruction in this transfer's delay slot, which the transfer lifts
-  /// itself, or None where the instruction is no such transfer or the bytes
-  /// ended before its slot (see MissingDelaySlotException). Only the parser
-  /// sets it.
+  /// itself, or None where the instruction is no such transfer, the bytes
+  /// ended before its slot (see MissingDelaySlotException), or the bytes
+  /// there hold no instruction (see HasUndecodableSlot). Only the parser sets
+  /// it.
   member _.DelaySlot
     with get(): Instruction option = delaySlot
      and internal set v = delaySlot <- v
+
+  /// Whether the bytes right after this transfer, where its delay slot is,
+  /// hold no instruction, which the processor meets there with an illegal
+  /// instruction trap. Only the parser sets it.
+  member _.HasUndecodableSlot
+    with get(): bool = undecodableSlot
+     and internal set v = undecodableSlot <- v
 
   /// Whether this instruction nullifies the next one where its condition
   /// holds, which the lifter has it do by a branch past that one.
@@ -265,9 +275,12 @@ type Instruction
 
     member this.Length with get() = this.Length
 
+    (* Bytes that hold no instruction take up the slot all the same, a word
+       as every PA-RISC instruction does. *)
     member _.Extent with get() =
       match delaySlot with
       | Some slot -> numBytes + slot.Length
+      | None when undecodableSlot -> numBytes + 4u
       | None -> numBytes
 
     (* A service of the gateway page returns past its delay slot, as a system

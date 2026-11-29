@@ -80,13 +80,14 @@ type SPARCBinaryBrewTests() =
   member _.``A call returns past its delay slot``() =
     let fns =
       recoverCode
-        [ "40000004" (* call 0x10 *)
-          "90102001" (* mov 1, %o0 *)
-          "81c3e008" (* retl *)
-          "01000000" (* nop *)
-          "81c3e008" (* retl *)
-          "01000000" (* nop *) ]
-    CollectionAssert.AreEqual([| 0x0UL; 0x8UL |], blocksOf fns[0x0UL])
+        [ "9de3bf50" (* 0x00: save %sp, -176, %sp *)
+          "40000004" (* 0x04: call 0x14 *)
+          "90102001" (* 0x08: mov 1, %o0 *)
+          "81c7e008" (* 0x0c: ret *)
+          "81e80000" (* 0x10: restore *)
+          "81c3e008" (* 0x14: retl *)
+          "01000000" (* 0x18: nop *) ]
+    CollectionAssert.AreEqual([| 0x0UL; 0xcUL |], blocksOf fns[0x0UL])
 
   (* PIC code finds its GOT with a thunk that adds the address of the call,
      which the call links into %o7, to what the code puts in %l7 around the
@@ -638,6 +639,24 @@ type SPARCBinaryBrewTests() =
           "81e80000" (* 0x1c: restore *) ]
     Assert.AreEqual<NonReturningStatus>(NoRet, fns[0x0UL].NoRet)
     CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x14UL)
+
+  (* The function calls through a pointer that it reads, and the code past the
+     call returns through %o7, where the call leaves its own address, so the
+     return would go right back past the call: the call never returns, and
+     the code past it is a leaf, as clang lays one past a call through a
+     pointer to a function that never returns. *)
+  [<TestMethod>]
+  member _.``An indirect call right before a leaf never returns``() =
+    let fns =
+      recoverCode
+        [ "9de3bf50" (* 0x00: save %sp, -176, %sp *)
+          "f05e2000" (* 0x04: ldx [%i0], %i0 *)
+          "9fc60000" (* 0x08: call %i0 *)
+          "01000000" (* 0x0c: nop *)
+          "d45a2008" (* 0x10: ldx [%o0 + 8], %o2 *)
+          "81c3e008" (* 0x14: retl *)
+          "90100000" (* 0x18: mov %g0, %o0 *) ]
+    Assert.AreEqual<NonReturningStatus>(NoRet, fns[0x0UL].NoRet)
 
   (* The function passes et a status of one that it writes to its frame and
      reads back, as GCC does at -O0, so the call to et never returns, wherever

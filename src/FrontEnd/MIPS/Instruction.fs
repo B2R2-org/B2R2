@@ -42,6 +42,8 @@ type Instruction
 
   let mutable delaySlot: Instruction option = None
 
+  let mutable undecodableSlot = false
+
   let hasConcJmpTarget () =
     match opr with
     | OneOperand(OpAddr _)
@@ -71,6 +73,29 @@ type Instruction
     match op, opr with
     | Opcode.TEQ, TwoOperands(OpReg r1, OpReg r2) -> r1 = r2
     | _ -> false
+
+  (* How long the delay slot of a branch is: as long as the instruction in it,
+     or where none was read, as long as the encoding makes one -- a halfword
+     in MIPS16e and after the microMIPS calls that name a short slot, and a
+     word otherwise. *)
+  let slotLength () =
+    match delaySlot with
+    | Some slot ->
+      slot.Length
+    | None ->
+      match op with
+      | Opcode.JALS | Opcode.JALRS | Opcode.JALRSHB | Opcode.BLTZALS
+      | Opcode.BGEZALS -> 2u
+      | _ -> if isaMode = MIPSISAMode.MIPS16 then 2u else 4u
+
+  (* The bytes of its delay slot that a branch spans: those of the instruction
+     in it, or of bytes there that hold none, which take up the slot all the
+     same. *)
+  let spannedSlotLength () =
+    match delaySlot with
+    | Some slot -> slot.Length
+    | None when undecodableSlot -> slotLength ()
+    | None -> 0u
 
   /// Address of this instruction.
   member _.Address with get(): Addr = addr
@@ -128,22 +153,31 @@ type Instruction
   /// The instruction in the delay slot of this branch, which the branch runs
   /// after reading what decides the transfer and before making it, and so
   /// lifts as part of itself. None where the branch has no delay slot, or
-  /// where the bytes after it were not given or hold no instruction; a branch
-  /// left without its slot that way still disassembles, but is not lifted
-  /// (see MissingDelaySlotException). Only the parser sets it, on the
-  /// instruction it has just read.
+  /// where the bytes after it were not given or hold no instruction (see
+  /// HasUndecodableSlot); a branch whose bytes end before its slot still
+  /// disassembles, but is not lifted (see MissingDelaySlotException). Only the
+  /// parser sets it, on the instruction it has just read.
   /// </summary>
   member _.DelaySlot
     with get(): Instruction option = delaySlot
      and internal set v = delaySlot <- v
 
+  /// Whether the bytes right after this branch, where its delay slot is, hold
+  /// no instruction, which the processor meets there with a Reserved
+  /// Instruction exception. Only the parser sets it.
+  member _.HasUndecodableSlot
+    with get(): bool = undecodableSlot
+     and internal set v = undecodableSlot <- v
+
+  /// How long the delay slot of this branch is, whether or not an instruction
+  /// was read from it.
+  member internal _.SlotLength with get(): uint32 = slotLength ()
+
   /// The address control goes on to unless this instruction sends it
   /// elsewhere: right after it, or past its delay slot, which runs either
   /// way, where it has one.
   member _.FallThroughAddress with get(): Addr =
-    match delaySlot with
-    | Some slot -> addr + uint64 numBytes + uint64 slot.Length
-    | None -> addr + uint64 numBytes
+    addr + uint64 numBytes + uint64 (spannedSlotLength ())
 
   /// Lifts this instruction into the statements the builder holds.
   member internal this.LiftInto(builder: LowUIRBuilder) =
@@ -160,10 +194,7 @@ type Instruction
 
     member _.Length with get() = numBytes
 
-    member _.Extent with get() =
-      match delaySlot with
-      | Some slot -> numBytes + slot.Length
-      | None -> numBytes
+    member _.Extent with get() = numBytes + spannedSlotLength ()
 
     (* NAL has a delay slot, but goes nowhere the next instruction does not. *)
     member _.IsBranch =

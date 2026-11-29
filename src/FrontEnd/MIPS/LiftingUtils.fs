@@ -422,25 +422,10 @@ let updatePCCondCompact (ins: Instruction) (bld: LowUIRBuilder) offset cond =
     AST.intercjmp cond offset (pc .+ numI32 (int ins.Length) bld.RegType)
   }
 
-/// <summary>
-/// How long the delay slot of a branch is: as long as the instruction in it,
-/// or where none was read, as long as the encoding makes one -- a halfword in
-/// MIPS16e and after the microMIPS calls that name a short slot, and a word
-/// otherwise.
-/// </summary>
-let private slotLength (ins: Instruction) =
-  match ins.DelaySlot with
-  | Some slot ->
-    slot.Length
-  | None ->
-    match ins.Opcode with
-    | Op.JALS | Op.JALRS | Op.JALRSHB | Op.BLTZALS | Op.BGEZALS -> 2u
-    | _ -> if ins.ISAMode = MIPSISAMode.MIPS16 then 2u else 4u
-
 /// Where a branch goes on when it does not take its target: past its delay
 /// slot, which ran all the same.
 let pastSlot (ins: Instruction) (bld: ILowUIRBuilder) =
-  let next = ins.Address + uint64 ins.Length + uint64 (slotLength ins)
+  let next = ins.Address + uint64 ins.Length + uint64 ins.SlotLength
   numU64 next bld.RegType
 
 let private isTransfer = function
@@ -452,7 +437,8 @@ let private isTransfer = function
 /// runs it after reading what decides the transfer and before making it. The
 /// slot writes no marks of its own, those of the branch spanning both. A
 /// transfer in a slot is UNPREDICTABLE before Release 6 and a Reserved
-/// Instruction from it on, and is lifted as the latter.
+/// Instruction from it on, and is lifted as the latter, as are bytes there
+/// that hold no instruction.
 /// </summary>
 let runDelaySlot (ins: Instruction) (bld: LowUIRBuilder) =
   match ins.DelaySlot with
@@ -467,6 +453,8 @@ let runDelaySlot (ins: Instruction) (bld: LowUIRBuilder) =
       stream.Append(AST.sideEffect UndefinedInstruction)
     else
       ()
+  | None when ins.HasUndecodableSlot ->
+    (bld :> ILowUIRBuilder).Stream.Append(AST.sideEffect UndefinedInstruction)
   | None ->
     ()
 

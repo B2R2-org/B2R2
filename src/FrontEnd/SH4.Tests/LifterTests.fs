@@ -80,7 +80,7 @@ type LifterTests() =
   /// DT R1, which writes T.
   let dtR1 = "1041"
 
-  let undefined = [| AST.sideEffect UndefinedInstruction |]
+  let undefined = [| AST.sideEffect UndefinedInstruction; AST.iemark 2u |]
 
   [<TestMethod>]
   member _.``[SH4] BRA runs its delay slot then branches``() =
@@ -111,6 +111,15 @@ type LifterTests() =
          [ [| taken := AST.not !.T |]
            slotOf dtR1
            [| AST.intercjmp taken (num 6u) (num 4u) |] ]
+
+  /// BT and BF have no delay slot, and close with their branches, as every
+  /// transfer does, rather than with an IEMark.
+  [<TestMethod>]
+  member _.``[SH4] BT and BF close with their branches``() =
+    let bt = AST.intercjmp !.T (num 6u) (num 2u)
+    let bf = AST.intercjmp (AST.not !.T) (num 6u) (num 2u)
+    CollectionAssert.AreEqual([| bt |], Array.tail (lifted "0189"))
+    CollectionAssert.AreEqual([| bf |], Array.tail (lifted "018b"))
 
   /// JMP reads the register it goes through before its slot runs, so a slot
   /// that writes that register leaves the target as it was.
@@ -209,6 +218,13 @@ type LifterTests() =
     for slot in slots do
       testDelaySlot bra slot undefined
 
+  /// Bytes in a delay slot that hold no instruction raise a slot illegal
+  /// instruction exception as well, and the branch spans them.
+  [<TestMethod>]
+  member _.``[SH4] a slot that holds no instruction is illegal``() =
+    Assert.AreEqual<uint32>(4u, (parse (bra + "ffff")).Extent)
+    testDelaySlot bra "ffff" undefined
+
   /// A branch whose bytes end before its delay slot still parses, but is not
   /// lifted: alone it would branch without running the slot.
   [<TestMethod>]
@@ -231,6 +247,25 @@ type LifterTests() =
     let alone = parser.Parse(ByteArray.ofHexString movR3R4, 2UL)
     let expected = alone.Translate(newBuilder ())
     CollectionAssert.AreEqual(expected, slot.Translate builder)
+
+  /// The vector instructions of the floating-point unit and the privileged
+  /// instructions, which this lifter does not model, lift as unsupported
+  /// rather than fail, as the bytes of data often read as one of them.
+  [<TestMethod>]
+  member _.``[SH4] unmodeled instructions lift as unsupported``() =
+    let unsupported =
+      [| AST.ismark 2u
+         AST.sideEffect UnsupportedInstruction
+         AST.iemark 2u |]
+    let encodings =
+      [| "edf4" (* fipr fv0, fv4 *)
+         "fdfb" (* frchg *)
+         "fdf1" (* ftrv xmtrx, fv0 *)
+         "3800" (* ldtlb *)
+         "2b000900" (* rte; nop *)
+         "1b00" (* sleep *) |]
+    for hex in encodings do
+      CollectionAssert.AreEqual(unsupported, lifted hex, hex)
 
   /// Every control transfer ends a block, and nothing else does.
   [<TestMethod>]
