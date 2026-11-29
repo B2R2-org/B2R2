@@ -265,6 +265,16 @@ module internal CFGRecoveryCommon =
     | Some nextFnAddr -> dstAddr < nextFnAddr
     | None -> true
 
+  /// Checks if the function shares the code at the given address with another
+  /// function.
+  let private sharesAddr (ctx: CFGBuildingContext<_, _>) addr =
+    ctx.SharedCode |> Seq.exists (fun range -> range.IsIncluding addr)
+
+  /// Checks if the function shares the code of the given range with another
+  /// function, whose blocks cover it.
+  let isSharedCode ctx (range: AddrRange) =
+    sharesAddr ctx range.Min && sharesAddr ctx range.Max
+
   /// Checks if the given address lies within a reachable vertex, past its
   /// start, while a gap analysis runs. A gap analysis keeps reachable vertices
   /// whole even when a scan divides their blocks, so a vertex at the address
@@ -280,10 +290,10 @@ module internal CFGRecoveryCommon =
 
   /// Retrieves a vertex (which is either cached or newly created) for the given
   /// program point only if the vertex is valid, i.e., the vertex is within the
-  /// range of the current function, and not within a reachable vertex while a
-  /// gap analysis runs. This function is more expensive than `getVertex`, but
-  /// needs to be used when the target program point is not guaranteed to be
-  /// valid.
+  /// range of the current function, or in code that it shares with another,
+  /// and not within a reachable vertex while a gap analysis runs. This
+  /// function is more expensive than `getVertex`, but needs to be used when
+  /// the target program point is not guaranteed to be valid.
   let getValidVertex (ctx: CFGBuildingContext<_, _>) cfgRec pp =
     match ctx.Vertices.TryGetValue pp with
     | true, v ->
@@ -292,7 +302,8 @@ module internal CFGRecoveryCommon =
       match ctx.BBLFactory.TryFind pp with
       | Ok bbl ->
         let range = bbl.Internals.Range
-        if not <| isWithinFunction ctx ctx.FunctionAddress range.Max then
+        if not (isWithinFunction ctx ctx.FunctionAddress range.Max)
+           && not (isSharedCode ctx range) then
           ctx.BlocksPastBoundary.Add range
           Error ErrorCase.ItemNotFound
         elif isWithinReachables ctx (pp: ProgramPoint).Address then
@@ -1764,3 +1775,63 @@ module internal CFGRecoveryCommon =
     builders
     |> Array.filter isToRebuild
     |> Array.map (fun builder -> builder.EntryPoint)
+
+  /// Returns the ranges of the blocks of the given function from its entry on.
+  let private findOwnRanges (builder: ICFGBuildable<_, _>) =
+    builder.Context.CFG.Vertices
+    |> Array.choose (fun v ->
+      let bbl = v.VData.Internals
+      if bbl.IsAbstract || bbl.Range.Min < builder.EntryPoint then None
+      else Some bbl.Range)
+
+  /// Returns the ranges of the code of the function, among the given ones in
+  /// the order of their entries, that the given address lies in the middle of,
+  /// past its entry, unless it is the given one: the last one to start below
+  /// the address, once built with a block that covers the address, where no
+  /// function starts.
+  let private tryFindCodeAround (sorted: ICFGBuildable<_, _>[]) self addr =
+    let startsBelow (built: ICFGBuildable<_, _>) = built.EntryPoint < addr
+    let isEntry = sorted |> Array.exists (fun built -> built.EntryPoint = addr)
+    match Array.tryFindBack startsBelow sorted with
+    | Some holder when holder.EntryPoint <> self
+                       && holder.BuilderState = Finished
+                       && coversAddr holder.Context addr
+                       && not isEntry ->
+      Some(findOwnRanges holder)
+    | _ ->
+      None
+
+  /// Makes the given function share the code of the others that it jumps into
+  /// the middle of, past where the next function starts, telling whether it
+  /// shares any code that it did not before.
+  let private sharesNewCode sorted (builder: ICFGBuildable<_, _>) =
+    let ctx = builder.Context
+    let found =
+      ctx.BlocksPastBoundary
+      |> Seq.filter (fun range -> not (sharesAddr ctx range.Min))
+      |> Seq.choose (fun range ->
+        tryFindCodeAround sorted builder.EntryPoint range.Min)
+      |> Seq.toArray
+    for ranges in found do ctx.SharedCode.AddRange ranges done
+    not (Array.isEmpty found)
+
+  /// Finds the functions that jump past where the next function starts into
+  /// the middle of the code of another, which the building of that one shows
+  /// to be code, as hand-written code shares the rest of its code with the
+  /// next function, as libgcc does. Built again, each takes the code there in
+  /// as its own, rather than leaves it out, where compiled code would call a
+  /// function as its tail.
+  let findFunctionsSharingCode<'FnCtx, 'GlCtx> (builders: IFunctionBuilder[]) =
+    let sorted =
+      builders
+      |> Array.choose (function
+        | :? ICFGBuildable<'FnCtx, 'GlCtx> as built
+          when built.BuilderState <> Invalid ->
+          Some built
+        | _ ->
+          None)
+      |> Array.sortBy (fun built -> built.EntryPoint)
+    sorted
+    |> Array.filter (fun built ->
+      built.BuilderState = Finished && sharesNewCode sorted built)
+    |> Array.map (fun built -> built.EntryPoint)

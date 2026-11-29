@@ -262,7 +262,10 @@ module private SH4CFGRecoveryRules =
 /// function starting, while the recovery knows of none there yet. A function
 /// that jumps to another one before the recovery has found that one is built
 /// again to call it as its tail, as a stripped binary tells no function up
-/// front.
+/// front. The hand-written code of libgcc, though, jumps past the entry of
+/// the next function into the middle of its code, so a function that does so
+/// is built again to share that code, once the building of the next one shows
+/// code there.
 type internal SH4CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
@@ -297,4 +300,7 @@ type internal SH4CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     || leadsBelowFunction ctx jmptbl idx
 
   override this.FindFunctionsToRebuild builders =
-    findFunctionsMissingTailCalls this builders
+    Array.append
+      (findFunctionsMissingTailCalls this builders)
+      (findFunctionsSharingCode<'FnCtx, 'GlCtx> builders)
+    |> Array.distinct

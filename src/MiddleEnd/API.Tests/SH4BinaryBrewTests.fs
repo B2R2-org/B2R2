@@ -1114,3 +1114,35 @@ type SH4BinaryBrewTests() =
           "0170" (* add #1, r0 *) ]
     let kinds = edgeKindsFrom fns[0x14UL] 0x1aUL
     CollectionAssert.AreEqual([| TailCallEdge |], kinds)
+
+  (* even jumps into the middle of odd, which main has called, as the two
+     share the rest of their code, as libgcc lays out __movmem_i4_even and
+     __movmem_i4_odd. Once odd is built, its code shows the jump to lead to
+     code, so even is built again to run on into it and return, and main runs
+     on past its call to even. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A jump into the middle of the next function shares its code``() =
+    let fns =
+      recoverCode
+        [ "224f" (* 0x00: main: sts.l pr, @-r15 *)
+          "08b0" (* bsr odd *)
+          "0900" (* nop *)
+          "03b0" (* bsr even *)
+          "0900" (* nop *)
+          "264f" (* 0x0a: lds.l @r15+, pr *)
+          "0b00" (* rts *)
+          "0900" (* nop *)
+          "5660" (* 0x10: even: mov.l @r5+, r0 *)
+          "02a0" (* bra 0x1a *)
+          "5661" (* mov.l @r5+, r1 *)
+          "5661" (* 0x16: odd: mov.l @r5+, r1 *)
+          "fc74" (* add #-4, r4 *)
+          "0224" (* 0x1a: mov.l r0, @r4 *)
+          "0b00" (* rts *)
+          "1114" (* mov.l r1, @(4, r4) *) ]
+    let blocks =
+      fns[0x0UL].CFG.Vertices
+      |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+      |> Array.map (fun v -> v.VData.Internals.BlockAddress)
+    CollectionAssert.Contains(blocks, 0xaUL)
