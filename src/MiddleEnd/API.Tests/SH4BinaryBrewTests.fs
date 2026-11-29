@@ -873,6 +873,33 @@ type SH4BinaryBrewTests() =
         "0900" (* nop *) ]
     CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0xcUL)
 
+  (* main branches over a literal pool, whose second word, a negative offset
+     that main loads as data, reads as a branch to the code of g. *)
+  [<TestMethod>]
+  member _.``A pool word that reads as a branch past a function is data``() =
+    let code =
+      [ "224f" (* 0x00: sts.l pr, @-r15 *)
+        "02d1" (* mov.l 0x0c, r1 *)
+        "02d4" (* mov.l 0x10, r4 *)
+        "05a0" (* bra 0x14 *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "28000000" (* 0x0c: .long 0x28 *)
+        "08a0fcff" (* 0x10: .long 0xfffca008, which reads as bra 0x24 *)
+        "0b41" (* 0x14: jsr @r1 *)
+        "0900" (* nop *)
+        "264f" (* lds.l @r15+, pr *)
+        "0b00" (* rts *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "862f" (* 0x20: g: mov.l r8, @-r15 *)
+        "0b00" (* rts *)
+        "f668" (* mov.l @r15+, r8 *)
+        "0900" (* nop *)
+        "0b00" (* 0x28: h: rts *)
+        "0900" (* nop *) ]
+    CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x20UL)
+
   (* f jumps to x before anything tells that x is a function, so its building
      leaves out the code there as lying past h, which main has called, and x
      shows no function starting, as code that reads r0 lies right above it.

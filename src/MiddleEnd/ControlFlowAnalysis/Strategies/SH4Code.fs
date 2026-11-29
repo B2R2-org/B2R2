@@ -327,20 +327,26 @@ module internal SH4Code =
 
   /// Tells whether the code from the address up to the given end branches or
   /// jumps directly to an address from lo up to hi, reading one instruction
-  /// after another and skipping a halfword that decodes as none, as code that
-  /// the recovery has yet to build may still go there.
-  let jumpsInto (lu: LiftingUnit) (addr: Addr) codeEnd lo hi =
+  /// after another, as code that the recovery has yet to build may still go
+  /// there. It skips a halfword that decodes as none, and the data of the
+  /// given reads, by their addresses with their sizes, as a word of a literal
+  /// pool, often a negative offset, reads as a branch.
+  let jumpsInto lu reads (addr: Addr) codeEnd lo hi =
     let mutable cur = addr
     let mutable found = false
     while not found && cur < codeEnd do
-      match lu.TryParseInstruction(cur) with
-      | Ok ins ->
-        match ins.DirectBranchTarget() with
-        | true, t when not ins.IsCall && lo <= t && t < hi -> found <- true
-        | _ -> ()
-        cur <- cur + uint64 ins.Length
-      | Error _ ->
-        cur <- cur + 2UL
+      match (reads: Dictionary<Addr, uint64>).TryGetValue cur with
+      | true, size ->
+        cur <- cur + size
+      | false, _ ->
+        match (lu: LiftingUnit).TryParseInstruction(cur) with
+        | Ok ins ->
+          match ins.DirectBranchTarget() with
+          | true, t when not ins.IsCall && lo <= t && t < hi -> found <- true
+          | _ -> ()
+          cur <- cur + uint64 ins.Length
+        | Error _ ->
+          cur <- cur + 2UL
     found
 
   /// Returns the word that the given lifted instruction loads from a literal
