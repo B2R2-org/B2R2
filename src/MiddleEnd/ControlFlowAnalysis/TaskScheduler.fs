@@ -381,11 +381,26 @@ type TaskScheduler<'FnCtx, 'GlCtx>
       |> Array.filter isToBuild
     Array.append found (guessMore identification recovered)
 
+  /// Tells whether building the function at the given address starts anything:
+  /// its builder is yet to be built, or the table may make one there. A
+  /// candidate that starts nothing would leave the recovery waiting for a
+  /// result that never comes.
+  let startsBuilding addr =
+    match builders.TryGetBuilder addr with
+    | Ok(:? ICFGBuildable<'FnCtx, 'GlCtx> as builder) ->
+      not (isBusyOrDone builder)
+    | Ok _ ->
+      false
+    | Error _ ->
+      not builders.IsClosed
+
   /// Finds the functions to build once every builder is done: those that the
   /// strategy asks for and, while it identifies, those that the identification
-  /// finds.
+  /// finds, as far as building them starts anything.
   let findMoreCandidates () =
-    let candidates = strategy.FindCandidatesForPostProcessing builders.Values
+    let candidates =
+      strategy.FindCandidatesForPostProcessing builders.Values
+      |> Array.filter startsBuilding
     match identification with
     | Some identification when isIdentifying ->
       Array.append candidates (identifyMore identification)
