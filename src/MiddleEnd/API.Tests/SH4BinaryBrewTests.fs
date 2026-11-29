@@ -900,6 +900,39 @@ type SH4BinaryBrewTests() =
         "0900" (* nop *) ]
     CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x20UL)
 
+  (* f jumps to g, right past main, which may call g as its tail, but g calls
+     f, so that each waits for the other, and the recovery gives up the guess
+     and builds the code of g as part of f, below its entry. g still starts
+     past main, as a function covers no code but its own. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A function starts past another where a jump below one leads``() =
+    let fns =
+      recoverCode
+        [ "224f" (* 0x00: sts.l pr, @-r15 *)
+          "0bb0" (* bsr 0x1c *)
+          "0900" (* nop *)
+          "264f" (* lds.l @r15+, pr *)
+          "0b00" (* rts *)
+          "0900" (* nop *)
+          "862f" (* 0x0c: g: mov.l r8, @-r15 *)
+          "224f" (* sts.l pr, @-r15 *)
+          "04b0" (* bsr 0x1c *)
+          "0900" (* nop *)
+          "264f" (* lds.l @r15+, pr *)
+          "0b00" (* rts *)
+          "f668" (* mov.l @r15+, r8 *)
+          "0900" (* nop *)
+          "4824" (* 0x1c: f: tst r4, r4 *)
+          "0189" (* bt 0x24 *)
+          "f4af" (* bra 0x0c *)
+          "0900" (* nop *)
+          "0b00" (* 0x24: rts *)
+          "0900" (* nop *) ]
+    CollectionAssert.Contains(Seq.toArray fns.Addresses, 0xcUL)
+    let kinds = edgeKindsFrom fns[0x1cUL] 0x20UL
+    CollectionAssert.AreEqual([| TailCallEdge |], kinds)
+
   (* f jumps to x before anything tells that x is a function, so its building
      leaves out the code there as lying past h, which main has called, and x
      shows no function starting, as code that reads r0 lies right above it.

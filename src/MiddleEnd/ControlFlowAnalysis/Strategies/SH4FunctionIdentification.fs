@@ -275,14 +275,24 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
         | true, size -> skipPool reads next (addr + size)
         | false, _ -> addr
 
+  /// Returns what the given functions, each with the entry that follows its
+  /// own, cover with their blocks from their entries up to the next ones, as
+  /// GCC lays out each function in one piece from its entry on, while one that
+  /// jumps to another that the recovery gives up as its tail holds its code.
+  let coverOwn withNext =
+    withNext
+    |> Array.collect (fun (fn, next) ->
+      findOwnBlocks fn next |> Array.map (fun blk -> blk.Range))
+    |> AddrRangeUnion.ofArray
+
   /// Finds where the function that follows the given one starts, if one does
   /// right past the code that the given one has built and the literal pool,
   /// if any, that it reads, before the next entry, in code that no function
-  /// covers: the code there has to start cleanly without returning right
-  /// away, and no code of the given one, apart from the data that it reads,
-  /// may jump there or past it, as the recovery may have yet to build what
-  /// jumps there. A word of a pool that only code yet to be built reads may
-  /// read as a return.
+  /// covers as its own: the code there has to start cleanly without returning
+  /// right away, and no code of the given one, apart from the data that it
+  /// reads, may jump there or past it, as the recovery may have yet to build
+  /// what jumps there. A word of a pool that only code yet to be built reads
+  /// may read as a return.
   let tryFindStartPast covered (fn: Function, next) =
     match findOwnBlocks fn next with
     | [||] ->
@@ -304,8 +314,9 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// functions that nothing calls or points to, such as dead code that a
   /// linker keeps.
   let findNextStarts internals =
-    let covered = coverOf internals
-    withNextEntries internals |> Array.choose (tryFindStartPast covered)
+    let withNext = withNextEntries internals
+    let covered = coverOwn withNext
+    withNext |> Array.choose (tryFindStartPast covered)
 
   interface IIncrementalFunctionIdentifiable with
     member _.Identify() =
