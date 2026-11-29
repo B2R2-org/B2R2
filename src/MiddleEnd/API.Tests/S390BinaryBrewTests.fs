@@ -613,6 +613,28 @@ type S390BinaryBrewTests() =
           "07fe" (* br %r14 *) ]
     CollectionAssert.DoesNotContain(Seq.toArray fns.Addresses, 0x818UL)
 
+  (* main jumps as above, but main is undefined in .dynsym, at 0x3c6, and in
+     .symtab, at 0x159e, as if a tool had stripped its symbols. The call frame
+     information knows of main, which no symbol names, so the symbols name only
+     some of the functions, and the jump calls a function as its tail, as it
+     does in a stripped binary. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``Symbols that miss a framed function are taken for none``() =
+    let bytes = readZippedBinary "elf_s390x"
+    let code =
+      [ "c0f400000004" (* 0x810: jg 0x818 *)
+        "07fe" (* br %r14 *)
+        "ebeff0700024" (* 0x818: stmg %r14,%r15,112(%r15) *)
+        "ebeff0700004" (* lmg %r14,%r15,112(%r15) *)
+        "07fe" (* br %r14 *) ]
+    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x810)
+    (Array.zeroCreate<byte> 2).CopyTo(bytes, 0x3c6)
+    (Array.zeroCreate<byte> 2).CopyTo(bytes, 0x159e)
+    let isa = ISA(Architecture.S390, Endian.Big, WordSize.Bit64)
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, isa)).Functions
+    CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x818UL)
+
   (* main calls code of its own, which no symbol of elf_s390x names a function,
      so the call reads the PC and goes on there within main. *)
   [<TestMethod>]

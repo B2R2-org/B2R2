@@ -373,3 +373,17 @@ type PPCBinaryBrewTests() =
             "48000000" (* 0x30: b 0x30 *) ]
       let expected = ConditionalNoRet(ArgLocation.Reg r3)
       Assert.AreEqual<NonReturningStatus>(expected, fns[0xcUL].NoRet)
+
+  (* get calls code of its own, which no symbol of elf_ppc32_so names a
+     function. Code lies outside every function symbol, the PLT call stubs that
+     the linker puts at the end of .text, but each function that the call frame
+     information knows has a symbol, so the symbols name every function, and
+     the call reads the PC and goes on there within get. *)
+  [<TestMethod>]
+  member _.``Symbols name every function despite stubs outside them``() =
+    let code =
+      [ "48000009" (* 0x4d4: bl 0x4dc *)
+        "4e800020" (* blr *)
+        "4e800020" (* 0x4dc: blr *) ]
+    let fns = recoverPatchedSO (patchGet code)
+    CollectionAssert.DoesNotContain(Seq.toArray fns.Addresses, 0x4dcUL)
