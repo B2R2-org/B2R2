@@ -178,6 +178,18 @@ module internal SH4Code =
     | _ ->
       ()
 
+  /// Returns the register that the instruction subtracts from itself with the
+  /// borrow, if it does, as GCC does to take the negated T, which reads
+  /// nothing of what the register holds, while its IR reads the register.
+  let private tryNegatingT (ins: IInstruction) =
+    let ins = ins :?> Instruction
+    match ins.Opcode, ins.Operands with
+    | Opcode.SUBC, TwoOperands(OpReg(Regdir src), OpReg(Regdir dst))
+      when src = dst ->
+      Some(Register.toRegID dst)
+    | _ ->
+      None
+
   /// Returns what the instruction does with registers, as its IR tells, along
   /// with that of its delay slot, which the IR of a delayed branch holds.
   let private effectOf (lu: LiftingUnit) (ins: IInstruction) =
@@ -188,6 +200,9 @@ module internal SH4Code =
         Allocates = false }
     let temps = Dictionary<int, Expr>()
     for stmt in lu.LiftInstruction ins do note eff temps stmt done
+    match tryNegatingT ins with
+    | Some rid -> eff.Reads.Remove rid |> ignore
+    | None -> ()
     eff
 
   /// The registers that hold what a function receives from its caller: its

@@ -837,6 +837,30 @@ type SH4BinaryBrewTests() =
         "0900" (* nop *) ]
     CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x14UL)
 
+  (* g takes the negated T by subtracting r1 from itself with the borrow, which
+     reads nothing of r1. *)
+  [<TestMethod>]
+  member _.``A function that negates T starts past a pool``() =
+    let code =
+      [ "224f" (* 0x00: sts.l pr, @-r15 *)
+        "03d1" (* mov.l 0x10, r1 *)
+        "0b41" (* jsr @r1 *)
+        "0900" (* nop *)
+        "264f" (* lds.l @r15+, pr *)
+        "0b00" (* rts *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "20000000" (* 0x10: .long 0x20 *)
+        "0044" (* 0x14: g: shll r4 *)
+        "1a31" (* subc r1, r1 *)
+        "0b00" (* rts *)
+        "1360" (* mov r1, r0 *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "0b00" (* 0x20: h: rts *)
+        "0900" (* nop *) ]
+    CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x14UL)
+
   (* The second word of the pool of main, which no code that the recovery
      builds reads, reads as rts; nop. *)
   [<TestMethod>]
