@@ -861,6 +861,31 @@ type SH4BinaryBrewTests() =
         "0900" (* nop *) ]
     CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x14UL)
 
+  (* main loads a double from its pool through the address that MOVA takes,
+     one half after the other, so the pool ends past both. *)
+  [<TestMethod>]
+  member _.``A function starts past a double in a pool``() =
+    let code =
+      [ "224f" (* 0x00: sts.l pr, @-r15 *)
+        "04d1" (* mov.l 0x14, r1 *)
+        "04c7" (* mova 0x18, r0 *)
+        "09f5" (* fmov.s @r0+, fr5 *)
+        "09f4" (* fmov.s @r0+, fr4 *)
+        "0b41" (* jsr @r1 *)
+        "0900" (* nop *)
+        "264f" (* lds.l @r15+, pr *)
+        "0b00" (* rts *)
+        "0900" (* nop *)
+        "28000000" (* 0x14: .long 0x28 *)
+        "000000000000f03f" (* 0x18: .double 1.0 *)
+        "4360" (* 0x20: g: mov r4, r0 *)
+        "0b00" (* rts *)
+        "0170" (* add #1, r0 *)
+        "0900" (* nop *)
+        "0b00" (* 0x28: h: rts *)
+        "0900" (* nop *) ]
+    CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x20UL)
+
   (* The second word of the pool of main, which no code that the recovery
      builds reads, reads as rts; nop. *)
   [<TestMethod>]

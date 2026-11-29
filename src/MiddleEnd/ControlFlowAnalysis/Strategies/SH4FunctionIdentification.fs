@@ -249,14 +249,19 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     |> Array.max
 
   /// Returns the data that the code of the given blocks reads where the PC
-  /// gives, as SH4Code tells, by its address, with its size.
+  /// gives, as SH4Code tells, by its address, with the most that any of the
+  /// code reads there.
   let collectReadData (blocks: ILowUIRBasicBlock[]) =
     let reads = Dictionary<Addr, uint64>()
     for blk in blocks do
       for ins in blk.Instructions do
-        match SH4Code.tryReadData (ins :?> SH4.Instruction) with
-        | Some(addr, size) -> reads[addr] <- size
-        | None -> ()
+        match SH4Code.tryReadData lu (ins :?> SH4.Instruction) with
+        | Some(addr, size) ->
+          match reads.TryGetValue addr with
+          | true, known when known >= size -> ()
+          | _ -> reads[addr] <- size
+        | None ->
+          ()
     reads
 
   /// Skips the nops and the data of the given reads from the given address

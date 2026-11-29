@@ -344,15 +344,39 @@ module internal SH4Code =
            | Ok ins -> setsUpFrame lu ins
            | Error _ -> false)
 
+  /// Tells whether the instruction loads a long word through R0 and moves R0
+  /// past it, as FMOV does for each half of a double.
+  let private loadsPastR0 (ins: Instruction) =
+    match ins.Opcode, ins.Operands with
+    | (Opcode.FMOV | Opcode.FMOVS | Opcode.MOVL),
+      TwoOperands(OpReg(RegIndirPostInc Register.R0), _) ->
+      true
+    | _ ->
+      false
+
+  /// Counts the long words that MOVA, the given instruction, takes the address
+  /// of: one, or as many as the instructions right past it load through R0,
+  /// which it sets, as a double takes two.
+  let private countWordsAtMOVA (lu: LiftingUnit) (ins: Instruction) =
+    let rec count n (addr: Addr) =
+      match lu.TryParseInstruction addr with
+      | Ok next when loadsPastR0 (next :?> Instruction) ->
+        count (n + 1UL) (addr + uint64 next.Length)
+      | _ ->
+        n
+    max (count 0UL (ins.Address + uint64 ins.Length)) 1UL
+
   /// Returns where the instruction reads data that the PC gives, along with
   /// the size of the data: a long word or a halfword of a literal pool, which
   /// MOV.L or MOV.W loads, or a table or a pool, whose address MOVA takes, as
-  /// a long word, to which GCC aligns one.
-  let tryReadData (ins: Instruction) =
+  /// long words, to which GCC aligns one.
+  let tryReadData lu (ins: Instruction) =
+    let longWordAt d = (ins.Address &&& ~~~3UL) + 4UL + uint64 d * 4UL
     match ins.Opcode, ins.Operands with
-    | Opcode.MOVL, TwoOperands(OpReg(PCRelDisp(d, _)), _)
+    | Opcode.MOVL, TwoOperands(OpReg(PCRelDisp(d, _)), _) ->
+      Some(longWordAt d, 4UL)
     | Opcode.MOVA, TwoOperands(OpReg(PCRelDisp(d, _)), _) ->
-      Some((ins.Address &&& ~~~3UL) + 4UL + uint64 d * 4UL, 4UL)
+      Some(longWordAt d, 4UL * countWordsAtMOVA lu ins)
     | Opcode.MOVW, TwoOperands(OpReg(PCRelDisp(d, _)), _) ->
       Some(ins.Address + 4UL + uint64 d * 2UL, 2UL)
     | _ ->
