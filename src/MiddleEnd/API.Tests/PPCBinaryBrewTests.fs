@@ -276,6 +276,47 @@ type PPCBinaryBrewTests() =
   member _.``A table is read through the TOC pointer reloaded after a call``() =
     CollectionAssert.AreEqual([| 2 |], countEntriesInGet64 (tocTableOfTwo 1u))
 
+  (* The stub at 0x640, which no symbol names as a function, saves r2 all the
+     same, so r2 holds what it held on entry once get reloads it past its call
+     to the stub on one path. get keeps the table base that it takes from r2
+     in r14, which a loop copies back into itself, so that nothing but the
+     value of r2 that the data flow knows tells the base. *)
+  [<TestMethod>]
+  member _.``A table is read through the TOC pointer reloaded after a stub``() =
+    let code =
+      [ "7c0802a6" (* mflr r0 *)
+        "f8010010" (* std r0,16(r1) *)
+        "f821ff81" (* stdu r1,-128(r1) *)
+        "2c240000" (* 0x7c0: cmpdi r4,0 *)
+        "4182000c" (* beq 0x7d0 *)
+        "4bfffe79" (* bl 0x640 *)
+        "e8410028" (* ld r2,40(r1) *)
+        "3d42fffe" (* 0x7d0: addis r10,r2,-2 *)
+        "39ca890c" (* addi r14,r10,-30452: 0x80c *)
+        "2c250000" (* 0x7d8: cmpdi r5,0 *)
+        "41820014" (* beq 0x7f0 *)
+        "7dd07378" (* mr r16,r14 *)
+        "7e0e8378" (* mr r14,r16 *)
+        "38a00000" (* li r5,0 *)
+        "4bffffec" (* b 0x7d8 *)
+        "28030001" (* 0x7f0: cmplwi r3,1 *)
+        "4181002c" (* bgt 0x820 *)
+        "78631788" (* rldic r3,r3,2,30 *)
+        "7c6e1aaa" (* lwax r3,r14,r3 *)
+        "7d437214" (* add r10,r3,r14 *)
+        "7d4903a6" (* mtctr r10 *)
+        "4e800420" (* bctr *)
+        "00000008" (* 0x80c: .long 0x814 - 0x80c *)
+        "00000010" (* .long 0x81c - 0x80c *)
+        "38600000" (* 0x814: li r3,0 *)
+        "48000008" (* b 0x820 *)
+        "38600001" (* 0x81c: li r3,1 *)
+        "38210080" (* 0x820: addi r1,r1,128 *)
+        "e8010010" (* ld r0,16(r1) *)
+        "7c0803a6" (* mtlr r0 *)
+        "4e800020" (* blr *) ]
+    CollectionAssert.AreEqual([| 2 |], countEntriesInGet64 code)
+
   (* r2 goes through the frame at every call, a copy each way, and holds the
      TOC pointer past however many calls. *)
   [<TestMethod>]
