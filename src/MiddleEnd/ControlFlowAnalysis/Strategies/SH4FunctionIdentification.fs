@@ -290,14 +290,24 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       findOwnBlocks fn next |> Array.map (fun blk -> blk.Range))
     |> AddrRangeUnion.ofArray
 
+  /// Tells whether the code at the given start, past the given code end,
+  /// returns right away as an accessor does: it sets what it returns in the
+  /// delay slot of its return, unlike a word of a literal pool that only code
+  /// yet to be built reads, which may read as a return, and it lies past data
+  /// of the given reads, as GCC places a literal pool past the code of a
+  /// function, unlike the code of a case that a table yet to be built reaches,
+  /// which often returns a constant right away.
+  let returnsAsAccessor (reads: Dictionary<Addr, uint64>) codeEnd start =
+    SH4Code.returnsValueAt lu start
+    && reads.Keys |> Seq.exists (fun addr -> codeEnd <= addr && addr < start)
+
   /// Finds where the function that follows the given one starts, if one does
   /// right past the code that the given one has built and the literal pool,
   /// if any, that it reads, before the next entry, in code that no function
-  /// covers as its own: the code there has to start cleanly without returning
-  /// right away, and no code of the given one, apart from the data that it
-  /// reads, may jump there or past it, as the recovery may have yet to build
-  /// what jumps there. A word of a pool that only code yet to be built reads
-  /// may read as a return.
+  /// covers as its own: the code there has to start cleanly, returning right
+  /// away only as an accessor does, and no code of the given one, apart from
+  /// the data that it reads, may jump there or past it, as the recovery may
+  /// have yet to build what jumps there.
   let tryFindStartPast covered (fn: Function, next) =
     match findOwnBlocks fn next with
     | [||] ->
@@ -311,7 +321,8 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
         && isCodePointer start
         && not (AddrRangeUnion.containsAddr start covered)
         && startsCleanly start
-        && not (SH4Code.returnsAt lu start)
+        && (not (SH4Code.returnsAt lu start)
+            || returnsAsAccessor reads codeEnd start)
         && not (SH4Code.jumpsInto lu reads fn.EntryPoint codeEnd start next)
       if isStart then Some start else None
 

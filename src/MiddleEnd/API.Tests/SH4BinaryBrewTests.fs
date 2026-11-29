@@ -886,6 +886,30 @@ type SH4BinaryBrewTests() =
         "0900" (* nop *) ]
     CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x20UL)
 
+  (* g returns right away, setting its return value in the delay slot from
+     what it receives, as an accessor does. *)
+  [<TestMethod>]
+  member _.``A function that returns at once starts past a pool``() =
+    let code =
+      [ "224f" (* 0x00: sts.l pr, @-r15 *)
+        "03d1" (* mov.l 0x10, r1 *)
+        "0b41" (* jsr @r1 *)
+        "0900" (* nop *)
+        "264f" (* lds.l @r15+, pr *)
+        "0b00" (* rts *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "20000000" (* 0x10: .long 0x20 *)
+        "0b00" (* 0x14: g: rts *)
+        "4250" (* mov.l @(8, r4), r0 *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "0b00" (* 0x20: h: rts *)
+        "0900" (* nop *) ]
+    CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x14UL)
+
   (* The second word of the pool of main, which no code that the recovery
      builds reads, reads as rts; nop. *)
   [<TestMethod>]

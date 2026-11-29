@@ -306,6 +306,19 @@ module internal SH4Code =
     | Ok ins -> ins.IsRET
     | Error _ -> false
 
+  /// The registers that hold what a function returns.
+  let private returned =
+    [ Register.R0; Register.FR0 ] |> List.map Register.toRegID |> HashSet
+
+  /// Tells whether the code at the address returns right away, setting what
+  /// it returns in the delay slot of its return, as an accessor does.
+  let returnsValueAt (lu: LiftingUnit) (addr: Addr) =
+    match lu.TryParseInstruction addr with
+    | Ok ins when ins.IsRET ->
+      (effectOf lu ins).Writes |> Seq.exists returned.Contains
+    | _ ->
+      false
+
   /// Tells whether code that ends with the instruction runs into nothing past
   /// it: it returns or jumps, or pads with a nop.
   let private leaves (ins: IInstruction) =
