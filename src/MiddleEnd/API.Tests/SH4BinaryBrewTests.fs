@@ -886,6 +886,54 @@ type SH4BinaryBrewTests() =
         "0900" (* nop *) ]
     CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x20UL)
 
+  (* main loads two doubles from its pool through the address that MOVA takes,
+     the second one past a branch on a condition, which leaves R0 as it is, so
+     the pool ends past both. *)
+  [<TestMethod>]
+  member _.``A function starts past doubles read past a branch``() =
+    let code =
+      [ "224f" (* 0x00: sts.l pr, @-r15 *)
+        "06d1" (* mov.l 0x1c, r1 *)
+        "06c7" (* mova 0x20, r0 *)
+        "09f5" (* fmov.s @r0+, fr5 *)
+        "09f4" (* fmov.s @r0+, fr4 *)
+        "4824" (* tst r4, r4 *)
+        "0189" (* bt 0x12 *)
+        "09f7" (* fmov.s @r0+, fr7 *)
+        "09f6" (* fmov.s @r0+, fr6 *)
+        "0b41" (* 0x12: jsr @r1 *)
+        "0900" (* nop *)
+        "264f" (* lds.l @r15+, pr *)
+        "0b00" (* rts *)
+        "0900" (* nop *)
+        "38000000" (* 0x1c: .long 0x38 *)
+        "000000000000f03f" (* 0x20: .double 1.0 *)
+        "000000000000e03f" (* 0x28: .double 0.5 *)
+        "4360" (* 0x30: g: mov r4, r0 *)
+        "0b00" (* rts *)
+        "0170" (* add #1, r0 *)
+        "0900" (* nop *)
+        "0b00" (* 0x38: h: rts *)
+        "0900" (* nop *) ]
+    CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x30UL)
+
+  (* main returns a double from its pool, loading its second half in the delay
+     slot of its return, which runs before the return leaves, so the pool ends
+     past both halves. *)
+  [<TestMethod>]
+  member _.``A function starts past a double read in a delay slot``() =
+    let code =
+      [ "01c7" (* 0x00: mova 0x08, r0 *)
+        "09f1" (* fmov.s @r0+, fr1 *)
+        "0b00" (* rts *)
+        "09f0" (* fmov.s @r0+, fr0 *)
+        "000000000000f03f" (* 0x08: .double 1.0 *)
+        "4360" (* 0x10: g: mov r4, r0 *)
+        "0b00" (* rts *)
+        "0170" (* add #1, r0 *)
+        "0900" (* nop *) ]
+    CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x10UL)
+
   (* g returns right away, setting its return value in the delay slot from
      what it receives, as an accessor does. *)
   [<TestMethod>]

@@ -367,17 +367,51 @@ module internal SH4Code =
     | _ ->
       false
 
+  /// The most instructions past MOVA that the counting of the long words that
+  /// the code loads through R0 goes through.
+  let [<Literal>] private MaxLoadLength = 32
+
+  /// R0, which MOVA sets.
+  let private r0 = Register.toRegID Register.R0
+
+  /// Tells whether the code runs on past the instruction to the next one with
+  /// R0 as it was: a branch on a condition may fall through, to its delay slot
+  /// if it has one, while any other branch leaves, as does a trap, and any
+  /// other instruction runs on unless it writes R0.
+  let private keepsR0 lu (ins: IInstruction) =
+    if ins.IsBranch then
+      ins.IsCondBranch
+    else
+      not (ins.IsInterrupt || ins.IsExit)
+      && not ((effectOf lu ins).Writes.Contains r0)
+
+  /// Tells whether the delay slot of the given branch, which runs before the
+  /// branch leaves, loads a long word through R0.
+  let private loadsPastR0InSlot (lu: LiftingUnit) (ins: IInstruction) =
+    match lu.TryParseInstruction(ins.Address + uint64 ins.Length) with
+    | Ok slot -> loadsPastR0 (slot :?> Instruction)
+    | Error _ -> false
+
   /// Counts the long words that MOVA, the given instruction, takes the address
-  /// of: one, or as many as the instructions right past it load through R0,
-  /// which it sets, as a double takes two.
+  /// of: one, or as many as the code past it loads through R0, which it sets,
+  /// as a double takes two, on the way that falls through each branch on a
+  /// condition, up to where the code changes R0 otherwise or leaves, past the
+  /// delay slot of a branch that leaves.
   let private countWordsAtMOVA (lu: LiftingUnit) (ins: Instruction) =
-    let rec count n (addr: Addr) =
-      match lu.TryParseInstruction addr with
-      | Ok next when loadsPastR0 (next :?> Instruction) ->
-        count (n + 1UL) (addr + uint64 next.Length)
-      | _ ->
+    let rec count n steps (addr: Addr) =
+      if steps = MaxLoadLength then
         n
-    max (count 0UL (ins.Address + uint64 ins.Length)) 1UL
+      else
+        match lu.TryParseInstruction addr with
+        | Ok next when loadsPastR0 (next :?> Instruction) ->
+          count (n + 1UL) (steps + 1) (addr + uint64 next.Length)
+        | Ok next when keepsR0 lu next ->
+          count n (steps + 1) (addr + uint64 next.Length)
+        | Ok next when next.IsBranch && loadsPastR0InSlot lu next ->
+          n + 1UL
+        | _ ->
+          n
+    max (count 0UL 0 (ins.Address + uint64 ins.Length)) 1UL
 
   /// Returns where the instruction reads data that the PC gives, along with
   /// the size of the data: a long word or a halfword of a literal pool, which
