@@ -597,6 +597,22 @@ type S390BinaryBrewTests() =
           0x76c, "07fe" (* br %r14 *) ]
     CollectionAssert.DoesNotContain(entries, 0x760UL)
 
+  (* main jumps over a return to code that saves R14 and R15, as a function
+     does that only a jump leads to. But elf_s390x keeps its symbol table,
+     whose symbols name main, 82 bytes long, and every other function, so the
+     code there is main's own, which the jump stays within. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A jump within a function that a symbol names calls none``() =
+    let fns =
+      recoverPatchedMain
+        [ "c0f400000004" (* 0x810: jg 0x818 *)
+          "07fe" (* br %r14 *)
+          "ebeff0700024" (* 0x818: stmg %r14,%r15,112(%r15) *)
+          "ebeff0700004" (* lmg %r14,%r15,112(%r15) *)
+          "07fe" (* br %r14 *) ]
+    CollectionAssert.DoesNotContain(Seq.toArray fns.Addresses, 0x818UL)
+
   (* deregister_tm_clones saves R14 and R15 past a return on a condition this
      time, which runs into the saving otherwise, and jumps back there from
      below, as GCC does that saves them only once it has to. *)

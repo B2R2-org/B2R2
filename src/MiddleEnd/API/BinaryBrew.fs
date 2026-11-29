@@ -52,7 +52,15 @@ type BinaryBrew<'FnCtx, 'GlCtx>
 
   let numThreads = max 1 (Environment.ProcessorCount / 2)
 
-  let builders = CFGBuilderTable(hdl, exnInfo, irBlkOptimizer, cfgBuilder)
+  /// Whether the identification finds every function up front, so that the
+  /// recovery takes no other code for the start of one.
+  let knowsAllEntries =
+    match funcID with
+    | :? IExhaustiveFunctionIdentifiable -> true
+    | _ -> false
+
+  let builders =
+    CFGBuilderTable(hdl, exnInfo, irBlkOptimizer, cfgBuilder, knowsAllEntries)
 
   let buildersToFunctions (builders: CFGBuilderTable<_, _>) =
     builders.Values

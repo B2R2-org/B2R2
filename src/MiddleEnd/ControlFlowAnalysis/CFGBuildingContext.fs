@@ -76,6 +76,8 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
 
   let mutable isGuessedEntry = false
 
+  let mutable knowsAllEntries = false
+
   let jumpTables = Dictionary<Addr, JmpTableInfo>()
 
   let intraCallTable = IntraCallTable()
@@ -236,6 +238,13 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   member internal _.IsGuessedEntry
     with get() = isGuessedEntry
      and set v = isGuessedEntry <- v
+
+  /// Whether the recovery knows every function up front, as a symbol table
+  /// that names every function tells them, so that no code starts a function
+  /// but where one is known to start. Resetting the context keeps it.
+  member internal _.KnowsAllEntries
+    with get() = knowsAllEntries
+     and set v = knowsAllEntries <- v
 
   /// Jump tables associated with this function, keyed by table address.
   /// Recovery records a table once per entry it expands, so keying on the

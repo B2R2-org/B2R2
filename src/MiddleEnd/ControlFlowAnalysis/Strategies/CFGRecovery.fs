@@ -180,48 +180,56 @@ type CFGRecovery<'FnCtx, 'GlCtx
          postAnalysis: ICFGAnalysis<_>,
          options: CFGRecoveryOptions) as this =
 
-  let defaultRules = CFGRecoveryRules<'FnCtx, 'GlCtx>()
+  /// Returns the given rules of an architecture, along with them as the
+  /// recovery follows them in a binary whose symbols name every function.
+  let withKnownEntries (rules: ICFGRecoveryRules<'FnCtx, 'GlCtx>) =
+    rules, KnownEntryRules<'FnCtx, 'GlCtx> rules :> ICFGRecoveryRules<_, _>
 
-  let intelRules = IntelCFGRecoveryRules<'FnCtx, 'GlCtx>()
+  let defaultRules = withKnownEntries (CFGRecoveryRules<'FnCtx, 'GlCtx>())
 
-  let arm32Rules = ARM32CFGRecoveryRules<'FnCtx, 'GlCtx>()
+  let intelRules = withKnownEntries (IntelCFGRecoveryRules<'FnCtx, 'GlCtx>())
 
-  let mipsRules = MIPSCFGRecoveryRules<'FnCtx, 'GlCtx>()
+  let arm32Rules = withKnownEntries (ARM32CFGRecoveryRules<'FnCtx, 'GlCtx>())
 
-  let riscvRules = RISCVCFGRecoveryRules<'FnCtx, 'GlCtx>()
+  let mipsRules = withKnownEntries (MIPSCFGRecoveryRules<'FnCtx, 'GlCtx>())
 
-  let ppcRules = PPCCFGRecoveryRules<'FnCtx, 'GlCtx>()
+  let riscvRules = withKnownEntries (RISCVCFGRecoveryRules<'FnCtx, 'GlCtx>())
 
-  let m68kRules = M68KCFGRecoveryRules<'FnCtx, 'GlCtx>()
+  let ppcRules = withKnownEntries (PPCCFGRecoveryRules<'FnCtx, 'GlCtx>())
 
-  let s390Rules = S390CFGRecoveryRules<'FnCtx, 'GlCtx>()
+  let m68kRules = withKnownEntries (M68KCFGRecoveryRules<'FnCtx, 'GlCtx>())
 
-  let sparcRules = SPARCCFGRecoveryRules<'FnCtx, 'GlCtx>()
+  let s390Rules = withKnownEntries (S390CFGRecoveryRules<'FnCtx, 'GlCtx>())
 
-  let alphaRules = AlphaCFGRecoveryRules<'FnCtx, 'GlCtx>()
+  let sparcRules = withKnownEntries (SPARCCFGRecoveryRules<'FnCtx, 'GlCtx>())
 
-  let pariscRules = PARISCCFGRecoveryRules<'FnCtx, 'GlCtx>()
+  let alphaRules = withKnownEntries (AlphaCFGRecoveryRules<'FnCtx, 'GlCtx>())
 
-  let sh4Rules = SH4CFGRecoveryRules<'FnCtx, 'GlCtx>()
+  let pariscRules = withKnownEntries (PARISCCFGRecoveryRules<'FnCtx, 'GlCtx>())
+
+  let sh4Rules = withKnownEntries (SH4CFGRecoveryRules<'FnCtx, 'GlCtx>())
 
   /// Returns the rules for the architecture of the binary that the given
-  /// context builds a function of. The binary tells, rather than the ISA that
-  /// the strategy may be made with, as a strategy made without one serves a
-  /// binary of any architecture.
+  /// context builds a function of, as the recovery follows them where it
+  /// knows every function up front if it does. The binary tells, rather than
+  /// the ISA that the strategy may be made with, as a strategy made without
+  /// one serves a binary of any architecture.
   let rulesOf (ctx: CFGBuildingContext<'FnCtx, 'GlCtx>) =
-    match ctx.BinHandle.ISA with
-    | Intel -> intelRules :> ICFGRecoveryRules<_, _>
-    | ARM32 -> arm32Rules :> ICFGRecoveryRules<_, _>
-    | MIPS -> mipsRules :> ICFGRecoveryRules<_, _>
-    | RISCV -> riscvRules :> ICFGRecoveryRules<_, _>
-    | PPC -> ppcRules :> ICFGRecoveryRules<_, _>
-    | M68K -> m68kRules :> ICFGRecoveryRules<_, _>
-    | S390 -> s390Rules :> ICFGRecoveryRules<_, _>
-    | SPARC -> sparcRules :> ICFGRecoveryRules<_, _>
-    | Alpha -> alphaRules :> ICFGRecoveryRules<_, _>
-    | PARISC -> pariscRules :> ICFGRecoveryRules<_, _>
-    | SH4 -> sh4Rules :> ICFGRecoveryRules<_, _>
-    | _ -> defaultRules :> ICFGRecoveryRules<_, _>
+    let rules, knownEntryRules =
+      match ctx.BinHandle.ISA with
+      | Intel -> intelRules
+      | ARM32 -> arm32Rules
+      | MIPS -> mipsRules
+      | RISCV -> riscvRules
+      | PPC -> ppcRules
+      | M68K -> m68kRules
+      | S390 -> s390Rules
+      | SPARC -> sparcRules
+      | Alpha -> alphaRules
+      | PARISC -> pariscRules
+      | SH4 -> sh4Rules
+      | _ -> defaultRules
+    if ctx.KnowsAllEntries then knownEntryRules else rules
 
   interface ICFGRecovery<'FnCtx, 'GlCtx> with
     member _.Summarizer with get() = summarizer

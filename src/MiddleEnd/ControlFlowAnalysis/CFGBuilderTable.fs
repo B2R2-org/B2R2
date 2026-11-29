@@ -31,9 +31,13 @@ open B2R2.FrontEnd.BinFile
 open B2R2.MiddleEnd.ControlFlowAnalysis.ExternalFunctionLoader
 
 type CFGBuilderTable<'FnCtx, 'GlCtx>
-  public(hdl, exnInfo, irBlkOptimizer, strategy) =
+  public(hdl, exnInfo, irBlkOptimizer, strategy, ?knowsAllEntries) =
 
   let builders = SortedList<Addr, IFunctionBuilder>()
+
+  /// Whether the recovery knows every function up front, which none does that
+  /// finds more of them as it goes.
+  let knowsAllEntries = defaultArg knowsAllEntries false
 
   /// The instruction set a function starts in when nothing says which: the
   /// one the ISA names, or in a raw image the one BinHandle picks, which an odd
@@ -135,6 +139,7 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
                              irBlkOptimizer,
                              strategy) :> ICFGBuildable<'FnCtx, 'GlCtx>
       builder.Context.EntryMode <- mode
+      builder.Context.KnowsAllEntries <- knowsAllEntries
       builders[addr] <- builder
       updateNextFunctionAddrs builder addr
       Some builder

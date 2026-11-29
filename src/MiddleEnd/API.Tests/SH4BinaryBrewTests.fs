@@ -441,10 +441,12 @@ type SH4BinaryBrewTests() =
   (* frame_dummy jumps by the offset that it loads from its literal pool past
      get, the entry of the next function, to code that saves r8 first, as a
      function does, which nothing else leads to: the jump leaves frame_dummy
-     for a function there. *)
+     for a function there. The symbol table is hidden, its type at 0x108cc
+     becoming SHT_NULL, as no function starts there that no symbol names. *)
   [<TestMethod>]
   member _.``A jump past the next function calls a function as its tail``() =
     let bytes = readZippedBinary "elf_sh4_so"
+    (Array.zeroCreate<byte> 4).CopyTo(bytes, 0x108cc)
     (ByteArray.ofHexString "0a000000").CopyTo(bytes, 0x498)
     let fns =
       recoverGetIn
