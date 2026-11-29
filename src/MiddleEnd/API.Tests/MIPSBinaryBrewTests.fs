@@ -355,6 +355,42 @@ type MIPSBinaryBrewTests() =
       |> Array.filter (fun addr -> Set.contains addr addrs)
     CollectionAssert.AreEqual([| 0x400528UL |], found)
 
+  (* elf_mips32 keeps its symbol table, whose symbols name main, 60 bytes long,
+     and every other function, so the code within main that finds gp from t9
+     starts no function of its own, as it would in a stripped binary. *)
+  [<TestMethod>]
+  member _.``Code within a function that a symbol names starts none``() =
+    let code =
+      [ "03e00008" (* jr ra *)
+        "00000000" (* nop *)
+        "3c020002" (* lui v0, 0x2 *)
+        "24427ae8" (* addiu v0, v0, 0x7ae8 *)
+        "0059e021" (* addu gp, v0, t9 *)
+        "03e00008" (* jr ra *)
+        "00000000" (* nop *) ]
+    let addrs = (recoverPatched mips32 code "").Addresses
+    CollectionAssert.DoesNotContain(Seq.toArray addrs, 0x400528UL)
+
+  (* With main typed as no function in .dynsym, at 0x3a4, and in .symtab, at
+     0x104ac, as if a tool had removed its symbols, no symbol covers its code,
+     so the symbols name only some of the functions, and the code within main
+     that finds gp from t9 starts one, as it does in a stripped binary. *)
+  [<TestMethod>]
+  member _.``Symbols that leave out code are taken for no symbols``() =
+    let code =
+      [ "03e00008" (* jr ra *)
+        "00000000" (* nop *)
+        "3c020002" (* lui v0, 0x2 *)
+        "24427ae8" (* addiu v0, v0, 0x7ae8 *)
+        "0059e021" (* addu gp, v0, t9 *)
+        "03e00008" (* jr ra *)
+        "00000000" (* nop *) ]
+    let bytes, isa = patchFixture mips32 code ""
+    bytes[0x3a4] <- 0x10uy
+    bytes[0x104ac] <- 0x10uy
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, isa)).Functions
+    CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x400528UL)
+
   (* A call through t9 reaches what the GOT entry that the code loads into t9
      holds: the stub of __libc_start_main here, which never returns, so main
      ends with the call. gp points 0x7ff0 past the start of the GOT. *)

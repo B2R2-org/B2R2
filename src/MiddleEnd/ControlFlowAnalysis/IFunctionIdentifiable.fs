@@ -33,6 +33,13 @@ type IFunctionIdentifiable =
   /// addresses of the candidate functions.
   abstract Identify: unit -> Addr[]
 
+/// Represents a function identification strategy that finds every function up
+/// front, as a symbol table that names every function tells them, so that no
+/// other code starts a function. Having nothing more to find, it is never an
+/// incremental one.
+and IExhaustiveFunctionIdentifiable =
+  inherit IFunctionIdentifiable
+
 /// Represents a function identification strategy that also finds functions in
 /// what the recovery has built, such as those that only a pointer leads to.
 /// The recovery holds back its gap analysis until this finds no more, since a

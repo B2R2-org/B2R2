@@ -137,8 +137,9 @@ type BinaryBrew =
 
   new(hdl: BinHandle) = BinaryBrew(hdl, CFGRecoveryOptions.Default)
 
-  /// Returns the function identification that suits the ISA of the binary.
-  static member private IdentificationOf(hdl: BinHandle, exnInfo) =
+  /// Returns the function identification that suits the ISA of the binary,
+  /// which finds functions on what a stripped binary keeps.
+  static member private DiscoveryOf(hdl: BinHandle, exnInfo) =
     match hdl.ISA with
     | ARM32 ->
       ARM32FunctionIdentification(hdl, exnInfo) :> IFunctionIdentifiable
@@ -156,6 +157,14 @@ type BinaryBrew =
       SH4FunctionIdentification(hdl, exnInfo) :> IFunctionIdentifiable
     | _ ->
       FunctionIdentification(hdl, exnInfo) :> IFunctionIdentifiable
+
+  /// Returns the function identification that suits the binary: its symbols,
+  /// if they name every function, or else the one that suits its ISA.
+  static member private IdentificationOf(hdl: BinHandle, exnInfo) =
+    if SymbolFunctionIdentification.NamesEveryFunction hdl then
+      SymbolFunctionIdentification hdl :> IFunctionIdentifiable
+    else
+      BinaryBrew.DiscoveryOf(hdl, exnInfo)
 
 /// Default BinaryBrew type that uses EVM-specific user context.
 type EVMBinaryBrew =
