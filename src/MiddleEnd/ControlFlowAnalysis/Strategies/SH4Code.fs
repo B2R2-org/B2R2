@@ -118,6 +118,23 @@ module internal SH4Code =
     | _ ->
       false
 
+  /// Returns the registers whose bits the expression puts side by side, if it
+  /// does nothing else, as a register alone does, or a pair of them, which
+  /// FMOV moves when FPSCR says to move pairs, as FR12 and FR13 for DR12.
+  let rec private tryJoinedRegs e =
+    match e with
+    | Var(RegisterID = rid) ->
+      Some [ rid ]
+    | Cast(Kind = CastKind.ZeroExt; Operand = e)
+    | BinOp(Op = BinOpType.SHL; Left = e; Right = Num _) ->
+      tryJoinedRegs e
+    | BinOp(Op = BinOpType.OR; Left = e1; Right = e2) ->
+      match tryJoinedRegs e1, tryJoinedRegs e2 with
+      | Some rids1, Some rids2 -> Some(rids1 @ rids2)
+      | _ -> None
+    | _ ->
+      None
+
   /// Represents what an instruction does with registers: the ones that it
   /// reads before it writes them, the ones that it writes, the ones that it
   /// saves on the stack, and whether it takes room on the stack.
@@ -143,10 +160,11 @@ module internal SH4Code =
       addNew src
       if rid = sp && allocates temps src then eff.Allocates <- true else ()
       eff.Writes.Add rid |> ignore
-    | Store(Addr = addr; Value = Var(RegisterID = rid))
-      when isOnStack temps addr ->
+    | Store(Addr = addr; Value = v) when isOnStack temps addr ->
       addNew addr
-      eff.Saves.Add rid |> ignore
+      match tryJoinedRegs v with
+      | Some rids -> eff.Saves.UnionWith rids
+      | None -> addNew v
     | Store(Addr = addr; Value = v) ->
       addNew addr
       addNew v

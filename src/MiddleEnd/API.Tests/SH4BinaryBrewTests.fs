@@ -813,6 +813,30 @@ type SH4BinaryBrewTests() =
         "0900" (* nop *) ]
     CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x14UL)
 
+  (* g saves fr12 first, which FMOV stores along with fr13, as a pair, when
+     FPSCR says to move pairs. *)
+  [<TestMethod>]
+  member _.``A function that saves a register pair starts past a pool``() =
+    let code =
+      [ "224f" (* 0x00: sts.l pr, @-r15 *)
+        "03d1" (* mov.l 0x10, r1 *)
+        "0b41" (* jsr @r1 *)
+        "0900" (* nop *)
+        "264f" (* lds.l @r15+, pr *)
+        "0b00" (* rts *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "20000000" (* 0x10: .long 0x20 *)
+        "cbff" (* 0x14: g: fmov fr12, @-r15 *)
+        "0b00" (* rts *)
+        "f9fc" (* fmov @r15+, fr12 *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "0900" (* nop *)
+        "0b00" (* 0x20: h: rts *)
+        "0900" (* nop *) ]
+    CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x14UL)
+
   (* The second word of the pool of main, which no code that the recovery
      builds reads, reads as rts; nop. *)
   [<TestMethod>]
