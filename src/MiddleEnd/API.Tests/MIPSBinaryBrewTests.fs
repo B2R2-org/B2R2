@@ -41,21 +41,37 @@ type MIPSBinaryBrewTests() =
     let bytes = code |> String.concat "" |> ByteArray.ofHexString
     BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "mips32")).Functions
 
-  /// Recovers the functions of the given fixture once main becomes the given
-  /// code and .rodata starts with the given bytes. The fixture gives its name,
-  /// its ISA, the offset of main in the file, and that of .rodata.
-  static let recoverPatched fixture code rodata =
+  /// Returns the bytes of the given fixture once main becomes the given code
+  /// and .rodata starts with the given bytes, along with its ISA. The fixture
+  /// gives its name, its ISA, the offset of main in the file, and that of
+  /// .rodata.
+  static let patchFixture fixture code rodata =
     let name, (isa: string), mainOffset, rodataOffset = fixture
     let bytes = readZippedBinary name
     let patch (offset: int) (hex: string) =
       (ByteArray.ofHexString hex).CopyTo(bytes, offset)
     patch mainOffset (String.concat "" code)
     patch rodataOffset rodata
-    BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA isa)).Functions
+    bytes, ISA isa
+
+  /// Recovers the functions of the given fixture once main becomes the given
+  /// code and .rodata starts with the given bytes.
+  static let recoverPatched fixture code rodata =
+    let bytes, isa = patchFixture fixture code rodata
+    BinaryBrew(BinHandle.LoadFileBytes(bytes, isa)).Functions
 
   /// The fixture whose main is at 0x400520 with room for sixteen
   /// instructions, and whose .rodata is at 0x4006f4 with room for eight bytes.
   static let mips32 = "elf_mips32", "mips32", 0x520, 0x6f4
+
+  /// Recovers the functions of elf_mips32 once main becomes the given code,
+  /// with its symbol table hidden, whose type in the section header at 0x10cec
+  /// becomes SHT_NULL, so that only what a stripped binary keeps tells where
+  /// functions start.
+  static let recoverStrippedPatched code =
+    let bytes, isa = patchFixture mips32 code ""
+    (Array.zeroCreate<byte> 4).CopyTo(bytes, 0x10cec)
+    BinaryBrew(BinHandle.LoadFileBytes(bytes, isa)).Functions
 
   /// The fixture whose main is at 0x1200008b0 with room for twenty
   /// instructions, and whose .rodata is at 0x120000ac8 with room for sixteen
@@ -291,7 +307,7 @@ type MIPSBinaryBrewTests() =
         "0059e021" (* addu gp, v0, t9 *)
         "03e00008" (* jr ra *)
         "00000000" (* nop *) ]
-    let addrs = (recoverPatched mips32 code "").Addresses |> Set.ofSeq
+    let addrs = (recoverStrippedPatched code).Addresses |> Set.ofSeq
     let found =
       [| 0x400528UL; 0x40053cUL; 0x400540UL |]
       |> Array.filter (fun addr -> Set.contains addr addrs)
@@ -310,7 +326,7 @@ type MIPSBinaryBrewTests() =
         "0059e021" (* addu gp, v0, t9 *)
         "03e00008" (* jr ra *)
         "00000000" (* nop *) ]
-    let addrs = (recoverPatched mips32 code "").Addresses |> Set.ofSeq
+    let addrs = (recoverStrippedPatched code).Addresses |> Set.ofSeq
     Assert.AreEqual<bool>(true, Set.contains 0x400528UL addrs)
 
   (* A prologue may add t9 in the delay slot of a branch, which runs it
@@ -333,7 +349,7 @@ type MIPSBinaryBrewTests() =
         "0059e021" (* addu gp, v0, t9 *)
         "03e00008" (* jr ra *)
         "00000000" (* nop *) ]
-    let addrs = (recoverPatched mips32 code "").Addresses |> Set.ofSeq
+    let addrs = (recoverStrippedPatched code).Addresses |> Set.ofSeq
     let found =
       [| 0x400528UL; 0x400540UL |]
       |> Array.filter (fun addr -> Set.contains addr addrs)
