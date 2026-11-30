@@ -1350,6 +1350,39 @@ type ELFTests() =
     Assert.AreEqual<bool>(false, isLoaderOnly mips64File 0x120020068UL)
 
   [<TestMethod>]
+  member _.``[ELF] MIPS global GOT entries bound to symbols test``() =
+    (* The global entries of a MIPS GOT follow its local ones, one for each
+       dynamic symbol from DT_MIPS_GOTSYM on. No relocation names them, but
+       the loader writes into each the address of its symbol, also into one
+       that holds zero, as no stub binds it lazily. *)
+    let resolve (file: ELFBinFile) addr =
+      (file :> IBinFile).Relocations.Value.TryResolveRelocationValue addr
+    assertRelocationValue (Ok(BinRelocationValue.Bound "__gmon_start__"))
+                          (resolve mips32File 0x420034UL)
+    assertRelocationValue (Ok(BinRelocationValue.Bound "__libc_start_main"))
+                          (resolve mips32File 0x42003cUL)
+    assertRelocationValue (Ok(BinRelocationValue.Bound "__cxa_finalize"))
+                          (resolve mips64SoFile 0x20070UL)
+    (* A local entry stands for no symbol, nor does the word past the last
+       global entry. *)
+    assertRelocationValue (Error ErrorCase.ItemNotFound)
+                          (resolve mips32File 0x420028UL)
+    assertRelocationValue (Error ErrorCase.ItemNotFound)
+                          (resolve mips32File 0x420040UL)
+
+  [<TestMethod>]
+  member _.``[ELF] MIPS GOT follows the load base test``() =
+    (* DT_PLTGOT gives the GOT as linked, which the loader shifts by the load
+       base along with the rest of the library. *)
+    let fileName = "elf_mips32_so"
+    let bytes = ZIPReader.readBytes ELFBinary (fileName + ".zip") fileName
+    let file = ELFBinFile(fileName, bytes, Some 0x10000000UL, None)
+    Assert.AreEqual<bool>(true, file.IsReadOnlyAfterLoading 0x10020018UL)
+    let relocs = (file :> IBinFile).Relocations.Value
+    assertRelocationValue (Ok(BinRelocationValue.Bound "__cxa_finalize"))
+                          (relocs.TryResolveRelocationValue 0x10020040UL)
+
+  [<TestMethod>]
   member _.``[ELF] m68k GOT read-only after loading test``() =
     (* An m68k GOT holds the slots of the PLT too, which lazy binding writes
        as the program runs, so GNU_RELRO stops short of it. Only the loader

@@ -391,23 +391,52 @@ type ELFBinFile(path, bytes: byte[], baseAddrOpt, rfOpt) =
       |> Seq.toArray
       |> ImmutableArray.ofArray
 
+  /// The width of a word of the binary, which an entry of a GOT is.
+  let wordWidth = uint64 (WordSize.toByteWidth hdr.Class)
+
+  /// The address of the MIPS GOT as loaded, which DT_PLTGOT gives as linked,
+  /// along with the number of its local entries, which come first.
+  let mipsGOT =
+    lazy
+      let tryFindTag = DynamicArray.tryFindValue dynamicArray.Value
+      let got = tryFindTag DTag.DT_PLTGOT
+      let count = tryFindTag DTag.DT_MIPS_LOCAL_GOTNO
+      match hdr.MachineType, got, count with
+      | MachineType.EM_MIPS, Some got, Some count ->
+        Some(got + toolBox.BaseAddress, count)
+      | _ ->
+        None
+
   /// The local entries of the MIPS GOT, the first DT_MIPS_LOCAL_GOTNO words
   /// from DT_PLTGOT. The loader relocates them, and nothing else writes them;
   /// PIC code reads from them the addresses of the data it reaches.
   let mipsLocalGOT =
     lazy
-      let tryFindTag tag =
-        dynamicArray.Value
-        |> Array.tryFind (fun t -> t.DTag = tag)
-        |> Option.map _.DVal
-      let got = tryFindTag DTag.DT_PLTGOT
-      let count = tryFindTag DTag.DT_MIPS_LOCAL_GOTNO
-      match hdr.MachineType, got, count with
-      | MachineType.EM_MIPS, Some got, Some count when count > 0UL ->
-        let width = uint64 (WordSize.toByteWidth hdr.Class)
-        Some(AddrRange.create got (got + count * width - 1UL))
+      match mipsGOT.Value with
+      | Some(got, count) when count > 0UL ->
+        Some(AddrRange.create got (got + count * wordWidth - 1UL))
       | _ ->
         None
+
+  /// Finds the import that the global entry of the MIPS GOT at the given
+  /// address stands for. The global entries follow the local ones, one for
+  /// each dynamic symbol from DT_MIPS_GOTSYM on, in order. No relocation names
+  /// them, but the loader writes into each the address of its symbol, whether
+  /// the entry holds zero or the address of a stub that binds it lazily.
+  let tryFindMIPSGOTImport addr =
+    let tryFindTag = DynamicArray.tryFindValue dynamicArray.Value
+    match mipsGOT.Value, tryFindTag DTag.DT_MIPS_GOTSYM with
+    | Some(got, count), Some gotSym when addr >= got + count * wordWidth ->
+      let ofs = addr - got - count * wordWidth
+      let idx = gotSym + ofs / wordWidth
+      let syms = symbs.Value.DynamicSymbols
+      if ofs % wordWidth = 0UL && idx < uint64 syms.Length then
+        let sym = syms[int idx]
+        if Symbol.IsDefined sym then None else Some sym.SymName
+      else
+        None
+    | _ ->
+      None
 
   /// The GOT of m68k, which holds the slots of the PLT too.
   let m68kGOT =
@@ -494,6 +523,14 @@ type ELFBinFile(path, bytes: byte[], baseAddrOpt, rfOpt) =
     | _ ->
       Error ErrorCase.ItemNotFound
 
+  /// Resolves the value that the loader writes into the given slot: what the
+  /// relocation of the slot writes, or the import that a global entry of the
+  /// MIPS GOT stands for, which the loader binds with no relocation.
+  let tryResolveSlotValue addr =
+    match tryFindMIPSGOTImport addr with
+    | Some name -> Ok(BinRelocationValue.Bound name)
+    | None -> tryResolveRelocationValue addr
+
   let relocations =
     Some { new IRelocationTable with
       member _.Relocations = binRelocations.Value
@@ -504,7 +541,7 @@ type ELFBinFile(path, bytes: byte[], baseAddrOpt, rfOpt) =
         computeRelocationValue toolBox relocs.Value relocAddr
 
       member _.TryResolveRelocationValue relocAddr =
-        tryResolveRelocationValue relocAddr
+        tryResolveSlotValue relocAddr
 
       member _.TryGetInternalFunctionAddr relocAddr =
         match relocs.Value.TryFind relocAddr with
