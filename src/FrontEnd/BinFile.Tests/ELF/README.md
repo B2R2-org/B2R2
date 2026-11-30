@@ -30,6 +30,7 @@ emits local `R_MIPS_REL32` entries in `.rel.dyn`.
 | Fixture | Purpose |
 | --- | --- |
 | `elf_mips32_plt` | MIPS PLT ABI: `.rel.plt` with `R_MIPS_JUMP_SLOT`, plus an `R_MIPS_COPY` in `.rel.dyn`. |
+| `elf_mips32_plt_be` | Big-endian, linked as clang's non-PIE code is: `jal` calls go through `.plt`, while a PIC call goes through `.MIPS.stubs`. |
 | `elf_mips32_so` | Shared library: local `R_MIPS_REL32`, whose addends live in the slots they relocate (REL, not RELA). |
 | `elf_mips64_so` | The n64 counterpart, whose `r_info` packs `R_MIPS_REL32` with `R_MIPS_64` into an 8-bit primary type field. |
 
@@ -39,6 +40,19 @@ They were built with:
 mipsel-linux-gnu-gcc       t.c  -o elf_mips32_plt -mno-shared -mplt
 mipsel-linux-gnu-gcc       so.c -o elf_mips32_so  -shared -fPIC
 mips64el-linux-gnuabi64-gcc so.c -o elf_mips64_so  -shared -fPIC
+```
+
+Ubuntu no longer ships a MIPS cross gcc, so `elf_mips32_plt_be` was compiled by
+clang and linked by GNU ld, without a libc: `lib.c` defines `ext_plt`,
+`ext_plt2` and `ext_stub`, `pic.c` calls `ext_stub`, and `start.c` defines a
+`_start` that calls `ext_plt`, `ext_plt2` and the function of `pic.c`.
+
+```
+clang --target=mips-linux-gnu -O1 -ffreestanding -fPIC   -c lib.c pic.c
+clang --target=mips-linux-gnu -O1 -ffreestanding -fno-pic -c start.c
+mips-linux-gnu-ld -shared -soname libext.so -o libext.so lib.o
+mips-linux-gnu-ld -e _start -dynamic-linker /lib/ld.so.1 \
+  -o elf_mips32_plt_be start.o pic.o libext.so
 ```
 
 ## Relocation fixtures for the remaining architectures

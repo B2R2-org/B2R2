@@ -258,6 +258,10 @@ type ELFTests() =
   /// .MIPS.stubs and GOT scheme that the other MIPS fixtures use.
   static let mips32PltFile = parseFile "elf_mips32_plt"
 
+  /// A big-endian MIPS32 executable linked as clang's non-PIE code is: its
+  /// jal calls go through .plt, and a PIC call goes through .MIPS.stubs.
+  static let mips32PltBeFile = parseFile "elf_mips32_plt_be"
+
   /// A MIPS32 shared library, whose .rel.dyn holds local R_MIPS_REL32 entries.
   /// Being REL rather than RELA, each addend lives in the slot it relocates.
   static let mips32SoFile = parseFile "elf_mips32_so"
@@ -1856,6 +1860,20 @@ type ELFTests() =
     let expected = [ "ext", Some 0x4b4UL ]
     let entries =
       getLinkageTableEntries alphaSoFile
+      |> Seq.map (fun i -> i.Name, i.TrampolineAddress)
+      |> Seq.toList
+    Assert.AreEqual<(string * Addr option) list>(expected, entries)
+
+  [<TestMethod>]
+  member _.``[ELF] mips32 big-endian PLT imports test``() =
+    (* .plt is 0x40 from 0x400420, a 32-byte header and two 16-byte stubs,
+       each naming its slot in the low halves of its lui and lw, which a
+       big-endian word holds last. *)
+    let expected =
+      [ "ext_plt", Some 0x400440UL
+        "ext_plt2", Some 0x400450UL ]
+    let entries =
+      getLinkageTableEntries mips32PltBeFile
       |> Seq.map (fun i -> i.Name, i.TrampolineAddress)
       |> Seq.toList
     Assert.AreEqual<(string * Addr option) list>(expected, entries)

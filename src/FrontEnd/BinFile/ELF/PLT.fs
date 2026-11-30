@@ -902,9 +902,9 @@ type MIPSParser(shdrs, relocInfo, symbs: SymbolStore) =
         let entryAddr =
           (((hi ^^^ 0x8000u) - 0x8000u) <<< 16) + ((lo ^^^ 0x8000u) - 0x8000u)
         { EntryRelocAddr = uint64 entryAddr; NextEntryAddr = addr + 16UL }
-      | _ -> (* Regular cases. *)
-        let hi = reader.ReadUInt16(span, offset) |> uint64
-        let lo = reader.ReadInt16(span, offset + 4) |> uint64
+      | _ -> (* Regular cases: the low halves of lui and lw name the slot. *)
+        let hi = reader.ReadUInt32(span, offset) &&& 0xffffu |> uint64
+        let lo = reader.ReadUInt32(span, offset + 4) |> int16 |> uint64
         let entryAddr = (hi <<< 16) + lo
         { EntryRelocAddr = uint64 entryAddr; NextEntryAddr = addr + 16UL }
 
