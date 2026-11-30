@@ -58,7 +58,7 @@ module SMTLibSerializer =
     | BinOpType.DIV -> "bvudiv"
     | BinOpType.SDIV -> "bvsdiv"
     | BinOpType.MOD -> "bvurem"
-    | BinOpType.SMOD -> "bvsmod"
+    | BinOpType.SMOD -> "bvsrem"
     | BinOpType.SHL -> "bvshl"
     | BinOpType.SHR -> "bvlshr"
     | BinOpType.SAR -> "bvashr"
