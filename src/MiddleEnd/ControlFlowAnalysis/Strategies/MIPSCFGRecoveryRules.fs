@@ -24,11 +24,13 @@
 
 namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
+open B2R2.BinIR
 open B2R2.FrontEnd
 open B2R2.MiddleEnd.BinGraph
 open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.MiddleEnd.ControlFlowAnalysis
 open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies.CFGRecoveryCommon
+open B2R2.MiddleEnd.DataFlow
 
 [<AutoOpen>]
 module private MIPSCFGRecoveryRules =
@@ -44,6 +46,67 @@ module private MIPSCFGRecoveryRules =
       let predInstrs = preds |> Array.map _.VData.Internals.Instructions
       let instrs = caller.VData.Internals.Instructions
       MIPSCode.tryFindSharedT9Callee ctx.BinHandle predInstrs instrs
+
+  /// Evaluates the given expression to the constant that it computes, where
+  /// the data flow finds each variable in it constant.
+  let rec tryEvalConst (state: LowUIRSparseDataFlow.State<_>) e =
+    match e with
+    | SSA.Num bv ->
+      Some bv
+    | SSA.Var v ->
+      match state.TryGetAbsValueOfSSAVar v with
+      | Some(ConstantDomain.Const bv) -> Some bv
+      | _ -> None
+    | SSA.BinOp(BinOpType.ADD, _, lhs, rhs) ->
+      Option.map2 (+) (tryEvalConst state lhs) (tryEvalConst state rhs)
+    | _ ->
+      None
+
+  /// Finds the address that the given variable is loaded from, past the
+  /// copies of what is loaded, if the data flow finds the address constant.
+  let rec tryFindLoadAddr state v =
+    match (state: LowUIRSparseDataFlow.State<_>).TryGetSSADef v with
+    | Some(SSA.Def(_, SSA.Var src)) ->
+      tryFindLoadAddr state src
+    | Some(SSA.Def(_, SSA.Load(_, _, addr))) ->
+      tryEvalConst state addr |> Option.map _.ToUInt64()
+    | _ ->
+      None
+
+  /// Finds the slot that the indirect call ending the given vertex loads its
+  /// target from, if the data flow finds the address of the load constant. It
+  /// runs only if a vertex has changed since it last ran.
+  let tryFindSlotByDataFlow (ctx: CFGBuildingContext<_, _>) caller =
+    let cp = ctx.CP
+    let state = cp.State
+    if Seq.isEmpty state.PendingVertices then ()
+    else (cp :> IDataFlowComputable<_, _, _>).Compute ctx.CFG |> ignore
+    match state.GetTerminatorInSSA(caller: IVertex<LowUIRBasicBlock>) with
+    | SSA.Jmp(SSA.InterJmp(SSA.Var v)) -> tryFindLoadAddr state v
+    | _ -> None
+
+  /// Finds the slot that the indirect call ending the given vertex loads its
+  /// target from: an entry of the GOT that the code reads through gp, or
+  /// through another register that holds gp, as code that clang builds
+  /// without optimization reloads from the stack into at for each call,
+  /// rather than keep it in gp. As the data flow runs over the whole function,
+  /// it tells only where the code reads t9 through another register from an
+  /// offset that would reach into the GOT from gp.
+  let tryFindCalleeSlot (ctx: CFGBuildingContext<_, _>) caller =
+    let hdl = ctx.BinHandle
+    let blk = (caller: IVertex<LowUIRBasicBlock>).VData.Internals
+    if MIPSCode.mayCallThroughGOT hdl blk.Instructions then
+      tryFindSlotByDataFlow ctx caller
+    else
+      MIPSCode.tryFindT9Slot hdl blk.Instructions
+
+  /// Finds the function that the indirect call ending the given vertex reaches
+  /// through the GOT entry that the data flow finds it loads its target from,
+  /// if the entry holds the address of code, as one that holds the stub of an
+  /// import does, like a call that loads the entry through gp.
+  let tryFindSlotCallee (ctx: CFGBuildingContext<_, _>) caller =
+    tryFindCalleeSlot ctx caller
+    |> Option.bind (MIPSCode.tryReadGOTCallee ctx.BinHandle)
 
   /// Judges an indirect call that returns to the entry of another function
   /// never to return, as no code runs into a function from the code before
@@ -80,18 +143,25 @@ module private MIPSCFGRecoveryRules =
 /// the next one, whose offsets from gp read as entries too. A call through t9
 /// reaches what the GOT entry that the code loads into t9 holds, or the
 /// address that the code builds in t9 from two halves, also where each way to
-/// a call that the ways share loads t9 itself, and any other indirect call
-/// right before another function never returns, nor does one past which the
-/// code reads gp before it sets it, where a callee may change gp, as GCC sets
-/// gp again past each call that returns. As a range check ends a
-/// table, a call forgets the stack slots that its callee writes through the
-/// pointers that it gets, lest the check read what a slot held before.
+/// a call that the ways share loads t9 itself, or where the data flow finds
+/// the entry, as the code reads it through another register that holds gp,
+/// which clang reloads from the stack for each call without optimization. A
+/// call through a global entry that holds no address, as no stub binds it
+/// lazily, reaches the import that the entry stands for. Any other indirect
+/// call right before another function never returns, nor does one past which
+/// the code reads gp before it sets it, where a callee may change gp, as GCC
+/// sets gp again past each call that returns. As a range check ends a table,
+/// a call forgets the stack slots that its callee writes through the pointers
+/// that it gets, lest the check read what a slot held before.
 type internal MIPSCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
   override _.TryResolveIndirectCallee(ctx, caller) =
     MIPSCode.tryFindT9Callee ctx.BinHandle caller.VData.Internals.Instructions
     |> Option.orElseWith (fun () -> tryFindSharedCallee ctx caller)
+    |> Option.orElseWith (fun () -> tryFindSlotCallee ctx caller)
+
+  override _.TryFindCalleeSlot(ctx, caller) = tryFindCalleeSlot ctx caller
 
   override _.TryJudgeIndirectReturn(ctx, caller) =
     base.TryJudgeIndirectReturn(ctx, caller)

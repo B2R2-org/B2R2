@@ -131,6 +131,15 @@ type internal ICFGRecoveryRules<'FnCtx, 'GlCtx> =
     * IVertex<LowUIRBasicBlock>
     -> Addr option
 
+  /// Finds the slot that the indirect call ending the given vertex loads its
+  /// callee from, where the loader writes the address of a function that the
+  /// binary names but does not hold, as into a slot of the GOT. Returns None
+  /// when the rules do not tell.
+  abstract TryFindCalleeSlot:
+       CFGBuildingContext<'FnCtx, 'GlCtx>
+    * IVertex<LowUIRBasicBlock>
+    -> Addr option
+
   /// Finds where the indirect jump that ends the given vertex goes, from what
   /// the code and the binary fix, as a jump that goes farther than a branch
   /// can by an offset that the code loads from a literal pool. Returns None

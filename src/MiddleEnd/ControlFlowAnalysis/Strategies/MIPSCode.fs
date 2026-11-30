@@ -710,6 +710,11 @@ module internal MIPSCode =
     | Halves _ ->
       None
 
+  /// Checks if the given target of a call is the address of code, which a GOT
+  /// entry that holds zero until the loader writes into it is not.
+  let private isCodeAddr (hdl: BinHandle) target =
+    target <> 0UL && hdl.File.IsExecutableAddr target
+
   /// Finds the function that the call ending the given instructions reaches,
   /// if it calls through t9 what the code loads from the GOT, the address that
   /// a global entry holds or the page that a local entry holds plus what the
@@ -720,10 +725,69 @@ module internal MIPSCode =
     if last >= 0 && callsThroughT9 instrs[last] then
       tryFindT9Source instrs (getGPHolders instrs[last]) (last - 1) 0UL
       |> Option.bind (tryReadT9Source hdl)
-      |> Option.filter (fun target ->
-        target <> 0UL && hdl.File.IsExecutableAddr target)
+      |> Option.filter (isCodeAddr hdl)
     else
       None
+
+  /// Reads the function that a call through the GOT entry at the given
+  /// address reaches, if the entry holds the address of code: a function of
+  /// the binary, or the stub through which the loader binds an import.
+  let tryReadGOTCallee (hdl: BinHandle) addr =
+    tryFindGOT hdl
+    |> Option.bind (fun got -> tryReadGOTEntry hdl got addr)
+    |> Option.filter (isCodeAddr hdl)
+
+  /// Finds the load that gives t9 its value last in the given instructions,
+  /// going back from the one at idx: whether it loads through one of the given
+  /// holders of gp, and from what offset. Returns None if they write t9 in
+  /// another way last.
+  let rec private tryFindT9Load (instrs: Instruction[]) holders idx =
+    if idx < 0 then
+      None
+    else
+      let ins = instrs[idx]
+      match ins.Opcode, ins.Operands with
+      | (Opcode.LW | Opcode.LD), TwoOperands(OpReg d, OpMem(b, Imm offset, _))
+        when int d = T9 ->
+        Some(Set.contains (int b) holders, uint64 offset)
+      | _ when writesT9 ins ->
+        None
+      | _ ->
+        tryFindT9Load instrs (forgetWritten ins holders) (idx - 1)
+
+  /// Finds the load of t9 that the call through t9 ending the given
+  /// instructions goes through.
+  let private tryFindCallLoad (instrs: IInstruction[]) =
+    let instrs = instrs |> Array.map (fun ins -> ins :?> Instruction)
+    let last = instrs.Length - 1
+    if last >= 0 && callsThroughT9 instrs[last] then
+      tryFindT9Load instrs (getGPHolders instrs[last]) (last - 1)
+    else
+      None
+
+  /// Finds the GOT entry that the given offset from gp reaches.
+  let private tryGetGOTEntryAddr (hdl: BinHandle) offset =
+    tryFindGOT hdl
+    |> Option.bind (fun got ->
+      let addr = (gpOf got + offset) &&& maskOf hdl.File.ISA.WordSize
+      if got.Address <= addr && addr < got.Address + got.Size then Some addr
+      else None)
+
+  /// Finds the GOT entry that the call through t9 ending the given
+  /// instructions loads its target from through gp.
+  let tryFindT9Slot hdl instrs =
+    match tryFindCallLoad instrs with
+    | Some(true, offset) -> tryGetGOTEntryAddr hdl offset
+    | _ -> None
+
+  /// Checks if the call through t9 ending the given instructions may load its
+  /// target from the GOT through a register that they do not show holds gp:
+  /// they load t9 last through it from an offset that would reach into the
+  /// GOT from gp.
+  let mayCallThroughGOT hdl instrs =
+    match tryFindCallLoad instrs with
+    | Some(false, offset) -> tryGetGOTEntryAddr hdl offset |> Option.isSome
+    | _ -> false
 
   /// Lists the given instructions with the delay slot of each branch right
   /// after it, as the branch runs its slot before it transfers.
