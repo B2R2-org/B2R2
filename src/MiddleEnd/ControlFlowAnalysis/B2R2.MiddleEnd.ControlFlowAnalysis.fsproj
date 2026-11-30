@@ -60,6 +60,7 @@
     <Compile Include="Strategies\EVMGlobalContext.fs" />
     <Compile Include="Strategies\EVMFunctionSummarizer.fs" />
     <Compile Include="Strategies\FunctionIdentification.fs" />
+    <Compile Include="Strategies\SymbolFunctionIdentification.fs" />
     <Compile Include="Strategies\ARM32Code.fs" />
     <Compile Include="Strategies\ARM32EntryEvidence.fs" />
     <Compile Include="Strategies\ARM32FunctionIdentification.fs" />
@@ -90,6 +91,7 @@
     <Compile Include="Strategies\AlphaCFGRecoveryRules.fs" />
     <Compile Include="Strategies\PARISCCFGRecoveryRules.fs" />
     <Compile Include="Strategies\SH4CFGRecoveryRules.fs" />
+    <Compile Include="Strategies\KnownEntryRules.fs" />
     <Compile Include="Strategies\CFGRecoveryOptions.fs" />
     <Compile Include="Strategies\CFGRecovery.fs" />
     <Compile Include="Strategies\EVMCFGHelper.fs" />

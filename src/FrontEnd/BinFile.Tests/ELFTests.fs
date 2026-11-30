@@ -949,6 +949,15 @@ type ELFTests() =
     Assert.AreEqual<bool>(false, isStripped (x64ExecFile :> IBinFile))
 
   [<TestMethod>]
+  member _.``[ELF] x64 exec without SHT_SYMTAB IsStripped test``() =
+    (* .symtab keeps its name, but its type at 0x3da4 becomes SHT_NULL, so it
+       holds no symbol that anything reads. *)
+    let bytes = ZIPReader.readBytes ELFBinary "elf_x64_exec.zip" "elf_x64_exec"
+    (Array.zeroCreate<byte> 4).CopyTo(bytes, 0x3da4)
+    let file = ELFBinFile("elf_x64_exec", bytes, None, None)
+    Assert.AreEqual<bool>(true, isStripped (file :> IBinFile))
+
+  [<TestMethod>]
   member _.``[ELF] x64 exec text section address test``() =
     Assert.AreEqual<uint64>(0x401050UL, getTextSectionAddr x64ExecFile)
 

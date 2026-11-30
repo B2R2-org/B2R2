@@ -597,6 +597,68 @@ type S390BinaryBrewTests() =
           0x76c, "07fe" (* br %r14 *) ]
     CollectionAssert.DoesNotContain(entries, 0x760UL)
 
+  (* main jumps over a return to code that saves R14 and R15, as a function
+     does that only a jump leads to. But elf_s390x keeps its symbol table,
+     whose symbols name main, 82 bytes long, and every other function, so the
+     code there is main's own, which the jump stays within. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A jump within a function that a symbol names calls none``() =
+    let fns =
+      recoverPatchedMain
+        [ "c0f400000004" (* 0x810: jg 0x818 *)
+          "07fe" (* br %r14 *)
+          "ebeff0700024" (* 0x818: stmg %r14,%r15,112(%r15) *)
+          "ebeff0700004" (* lmg %r14,%r15,112(%r15) *)
+          "07fe" (* br %r14 *) ]
+    CollectionAssert.DoesNotContain(Seq.toArray fns.Addresses, 0x818UL)
+
+  (* main jumps as above, but main is undefined in .dynsym, at 0x3c6, and in
+     .symtab, at 0x159e, as if a tool had stripped its symbols. The call frame
+     information knows of main, which no symbol names, so the symbols name only
+     some of the functions, and the jump calls a function as its tail, as it
+     does in a stripped binary. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``Symbols that miss a framed function are taken for none``() =
+    let bytes = readZippedBinary "elf_s390x"
+    let code =
+      [ "c0f400000004" (* 0x810: jg 0x818 *)
+        "07fe" (* br %r14 *)
+        "ebeff0700024" (* 0x818: stmg %r14,%r15,112(%r15) *)
+        "ebeff0700004" (* lmg %r14,%r15,112(%r15) *)
+        "07fe" (* br %r14 *) ]
+    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x810)
+    (Array.zeroCreate<byte> 2).CopyTo(bytes, 0x3c6)
+    (Array.zeroCreate<byte> 2).CopyTo(bytes, 0x159e)
+    let isa = ISA(Architecture.S390, Endian.Big, WordSize.Bit64)
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, isa)).Functions
+    CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x818UL)
+
+  (* main calls code of its own, which no symbol of elf_s390x names a function,
+     so the call reads the PC and goes on there within main. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A call within a function that a symbol names stays within``() =
+    let fns =
+      recoverPatchedMain
+        [ "c0e500000004" (* 0x810: brasl %r14,0x818 *)
+          "07fe" (* br %r14 *)
+          "07fe" (* 0x818: br %r14 *) ]
+    CollectionAssert.DoesNotContain(Seq.toArray fns.Addresses, 0x818UL)
+
+  (* main calls into the middle of register_tm_clones, where no symbol of
+     elf_s390x names a function, so the call reaches an unknown function,
+     which the recovery builds nothing for. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A call to where no symbol starts a function builds none``() =
+    let fns =
+      recoverPatchedMain
+        [ "c0e5ffffffab" (* 0x810: brasl %r14,0x766 *)
+          "07fe" (* br %r14 *) ]
+    CollectionAssert.DoesNotContain(Seq.toArray fns.Addresses, 0x766UL)
+
   (* deregister_tm_clones saves R14 and R15 past a return on a condition this
      time, which runs into the saving otherwise, and jumps back there from
      below, as GCC does that saves them only once it has to. *)

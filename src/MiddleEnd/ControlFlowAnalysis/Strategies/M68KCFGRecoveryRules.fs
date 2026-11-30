@@ -119,5 +119,5 @@ type internal M68KCFGRecoveryRules<'FnCtx, 'GlCtx>() =
     || leadsToOddAddress ctx jmptbl idx
     || isInBuiltBlock ctx (jmptbl.TableAddress + uint64 idx * size)
 
-  override this.FindFunctionsToRebuild builders =
+  override this.FindFunctionsMissingTailCalls builders =
     findFunctionsMissingTailCalls this builders

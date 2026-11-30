@@ -41,26 +41,42 @@ type MIPSBinaryBrewTests() =
     let bytes = code |> String.concat "" |> ByteArray.ofHexString
     BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "mips32")).Functions
 
-  /// Recovers the functions of the given fixture once main becomes the given
-  /// code and .rodata starts with the given bytes. The fixture gives its name,
-  /// its ISA, the offset of main in the file, and that of .rodata.
-  static let recoverPatched fixture code rodata =
-    let name, (isa: string), mainOffset, rodataOffset = fixture
+  /// Returns the bytes of the given fixture once main becomes the given code
+  /// and .rodata starts with the given bytes, along with its ISA. The fixture
+  /// gives its name, its ISA, the offset of main in the file, that of .rodata,
+  /// and that of the type of .symtab in its section header.
+  static let patchFixture fixture code rodata =
+    let name, (isa: string), mainOffset, rodataOffset, _ = fixture
     let bytes = readZippedBinary name
     let patch (offset: int) (hex: string) =
       (ByteArray.ofHexString hex).CopyTo(bytes, offset)
     patch mainOffset (String.concat "" code)
     patch rodataOffset rodata
-    BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA isa)).Functions
+    bytes, ISA isa
+
+  /// Recovers the functions of the given fixture once main becomes the given
+  /// code and .rodata starts with the given bytes.
+  static let recoverPatched fixture code rodata =
+    let bytes, isa = patchFixture fixture code rodata
+    BinaryBrew(BinHandle.LoadFileBytes(bytes, isa)).Functions
+
+  /// Recovers the functions of the given fixture as recoverPatched does, with
+  /// its symbol table hidden, whose type becomes SHT_NULL, so that only what a
+  /// stripped binary keeps tells where functions start.
+  static let recoverStrippedPatched fixture code rodata =
+    let bytes, isa = patchFixture fixture code rodata
+    let _, _, _, _, (symtabTypeOffset: int) = fixture
+    (Array.zeroCreate<byte> 4).CopyTo(bytes, symtabTypeOffset)
+    BinaryBrew(BinHandle.LoadFileBytes(bytes, isa)).Functions
 
   /// The fixture whose main is at 0x400520 with room for sixteen
   /// instructions, and whose .rodata is at 0x4006f4 with room for eight bytes.
-  static let mips32 = "elf_mips32", "mips32", 0x520, 0x6f4
+  static let mips32 = "elf_mips32", "mips32", 0x520, 0x6f4, 0x10cec
 
   /// The fixture whose main is at 0x1200008b0 with room for twenty
   /// instructions, and whose .rodata is at 0x120000ac8 with room for sixteen
   /// bytes.
-  static let mips64 = "elf_mips64", "mips64", 0x8b0, 0xac8
+  static let mips64 = "elf_mips64", "mips64", 0x8b0, 0xac8, 0x111d4
 
   /// Returns how many entries each jump table of main has, once main becomes
   /// the given code and .rodata starts with the given bytes.
@@ -291,7 +307,7 @@ type MIPSBinaryBrewTests() =
         "0059e021" (* addu gp, v0, t9 *)
         "03e00008" (* jr ra *)
         "00000000" (* nop *) ]
-    let addrs = (recoverPatched mips32 code "").Addresses |> Set.ofSeq
+    let addrs = (recoverStrippedPatched mips32 code "").Addresses |> Set.ofSeq
     let found =
       [| 0x400528UL; 0x40053cUL; 0x400540UL |]
       |> Array.filter (fun addr -> Set.contains addr addrs)
@@ -310,7 +326,7 @@ type MIPSBinaryBrewTests() =
         "0059e021" (* addu gp, v0, t9 *)
         "03e00008" (* jr ra *)
         "00000000" (* nop *) ]
-    let addrs = (recoverPatched mips32 code "").Addresses |> Set.ofSeq
+    let addrs = (recoverStrippedPatched mips32 code "").Addresses |> Set.ofSeq
     Assert.AreEqual<bool>(true, Set.contains 0x400528UL addrs)
 
   (* A prologue may add t9 in the delay slot of a branch, which runs it
@@ -333,11 +349,27 @@ type MIPSBinaryBrewTests() =
         "0059e021" (* addu gp, v0, t9 *)
         "03e00008" (* jr ra *)
         "00000000" (* nop *) ]
-    let addrs = (recoverPatched mips32 code "").Addresses |> Set.ofSeq
+    let addrs = (recoverStrippedPatched mips32 code "").Addresses |> Set.ofSeq
     let found =
       [| 0x400528UL; 0x400540UL |]
       |> Array.filter (fun addr -> Set.contains addr addrs)
     CollectionAssert.AreEqual([| 0x400528UL |], found)
+
+  (* elf_mips32 keeps its symbol table, whose symbols name main, 60 bytes long,
+     and every other function, so the code within main that finds gp from t9
+     starts no function of its own, as it would in a stripped binary. *)
+  [<TestMethod>]
+  member _.``Code within a function that a symbol names starts none``() =
+    let code =
+      [ "03e00008" (* jr ra *)
+        "00000000" (* nop *)
+        "3c020002" (* lui v0, 0x2 *)
+        "24427ae8" (* addiu v0, v0, 0x7ae8 *)
+        "0059e021" (* addu gp, v0, t9 *)
+        "03e00008" (* jr ra *)
+        "00000000" (* nop *) ]
+    let addrs = (recoverPatched mips32 code "").Addresses
+    CollectionAssert.DoesNotContain(Seq.toArray addrs, 0x400528UL)
 
   (* A call through t9 reaches what the GOT entry that the code loads into t9
      holds: the stub of __libc_start_main here, which never returns, so main
@@ -574,7 +606,7 @@ type MIPSBinaryBrewTests() =
      it, as far as the summary goes, which makes the table address that the
      code spills there unknown once the call returns. The address that the
      code spills before the call still serves for the table, whose entries
-     confirm it. *)
+     confirm it. The symbol table is hidden, as no symbol names the callee. *)
   [<TestMethod>]
   member _.``A table address spilled across a call stays``() =
     let code =
@@ -599,4 +631,6 @@ type MIPSBinaryBrewTests() =
         "03e00008" (* jr ra *)
         "a1800000" (* sb zero, 0(t0) *) ]
     let rodata = "00000001200008ec00000001200008ec"
-    CollectionAssert.AreEqual([| 2 |], countEntriesInPatchedMain64 code rodata)
+    let fns = recoverStrippedPatched mips64 code rodata
+    let counts = fns[0x1200008b0UL].JumpTables |> Array.map _.NumEntries
+    CollectionAssert.AreEqual([| 2 |], counts)

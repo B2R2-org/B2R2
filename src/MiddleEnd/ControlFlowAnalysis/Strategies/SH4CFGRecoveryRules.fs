@@ -299,8 +299,8 @@ type internal SH4CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     || isPast jmptbl.MaskedEntries
     || leadsBelowFunction ctx jmptbl idx
 
-  override this.FindFunctionsToRebuild builders =
-    Array.append
-      (findFunctionsMissingTailCalls this builders)
-      (findFunctionsSharingCode<'FnCtx, 'GlCtx> builders)
-    |> Array.distinct
+  override this.FindFunctionsMissingTailCalls builders =
+    findFunctionsMissingTailCalls this builders
+
+  override _.FindFunctionsSharingCode builders =
+    findFunctionsSharingCode<'FnCtx, 'GlCtx> builders

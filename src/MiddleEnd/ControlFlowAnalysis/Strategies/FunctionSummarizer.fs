@@ -224,12 +224,20 @@ type FunctionSummarizer<'FnCtx, 'GlCtx>() =
     | _ ->
       true
 
+  /// Makes the store that saves the TOC pointer of 64-bit PowerPC code if the
+  /// given call names its callee, which a direct call to code that no symbol
+  /// names reaches through a stub, as one to another module does.
+  let directCallTOCSaveDefs hdl (callIns: IInstruction) =
+    if fst (callIns.DirectBranchTarget()) then tocSaveDefs hdl else [||]
+
   /// Makes the statements of a callee that nothing tells about, called with
   /// the given instruction, which leave unknown every register that the
   /// calling convention lets a callee modify, as an external callee does,
-  /// apart from what every callee leaves, and pop the given number of bytes.
-  /// A callee that the call links to elsewhere than the convention says keeps
-  /// a convention of its own, so its statements only pop the bytes.
+  /// apart from what every callee leaves, and pop the given number of bytes,
+  /// and save the TOC pointer for a direct call, as the stub that it may go
+  /// through does. A callee that the call links to elsewhere than the
+  /// convention says keeps a convention of its own, so its statements only pop
+  /// the bytes.
   let unknownCalleeStmts hdl callIns unwindingBytes =
     let put (dst, src) = AST.put dst src
     if linksByConvention hdl callIns then
@@ -238,6 +246,7 @@ type FunctionSummarizer<'FnCtx, 'GlCtx>() =
          yield! floatReturnValueDef hdl |> Array.map put
          yield! callerSavedValueDefs hdl clobbered |> Array.map put
          yield! stackPointerDef hdl unwindingBytes |> Array.map put
+         yield! directCallTOCSaveDefs hdl callIns
          yield! returnLinkDefs hdl (ReturnAddress.ofCall callIns) |]
     else
       stackPointerDef hdl unwindingBytes |> Array.map put

@@ -52,4 +52,5 @@ module private IntelCFGRecoveryRules =
 type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
-  override _.IsGetPCThunk(ctx, bbl, callee) = isGetPCThunk ctx bbl callee
+  override _.JudgeCallee(ctx, bbl, callee) =
+    if isGetPCThunk ctx bbl callee then StaysWithin else EntersFunction

@@ -187,7 +187,9 @@ type ELFBinFile(path, bytes: byte[], baseAddrOpt, rfOpt) =
   let symbolTableObj =
     { new ISymbolTable with
         member _.IsStripped with get() =
-          shdrs.Value |> Array.exists (fun s -> s.SecName = ".symtab") |> not
+          shdrs.Value
+          |> Array.exists (fun s -> s.SecType = SectionType.SHT_SYMTAB)
+          |> not
 
         member _.Symbols with get() = binSymbols.Value
 

@@ -114,7 +114,9 @@ type TaskManager<'FnCtx, 'GlCtx>
   member _.StartAndWait candidates =
     let candidates = Array.map builders.RegisterEntry candidates
     let targetAddrs = getInitialRecoveryAddrs candidates
-    createBuilders candidates targetAddrs
+    let knownEntries = Array.append candidates targetAddrs |> Array.distinct
+    createBuilders knownEntries targetAddrs
+    builders.CloseEntries()
     startBuildingCFGs targetAddrs
     waitForWorkers ()
     stopScheduler ()

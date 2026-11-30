@@ -139,6 +139,29 @@ type BinaryBrewTests() =
 
   let wrapStrategy onAction contexts = wrapStrategyWith id onAction contexts
 
+  /// Wraps the default strategy so that it asks for the functions at the given
+  /// addresses to be built once every builder is done, the first time only.
+  let askingStrategy (addrs: Addr[]) =
+    let inner = CFGRecovery() :> ICFGBuildingStrategy<_, _>
+    let asked = ref false
+    { new ICFGBuildingStrategy<DummyContext, DummyContext> with
+        member _.CreateFunctionContext() = inner.CreateFunctionContext()
+        member _.ResetFunctionContext ctx = inner.ResetFunctionContext ctx
+        member _.CreateGlobalContext() = inner.CreateGlobalContext()
+        member _.ActionPrioritizer = inner.ActionPrioritizer
+        member _.RecoveryTargets = inner.RecoveryTargets
+        member _.OnAction(ctx, queue, action) =
+          inner.OnAction(ctx, queue, action)
+        member _.OnCreate ctx = inner.OnCreate ctx
+        member _.OnFinish ctx = inner.OnFinish ctx
+        member _.OnCyclicDependency deps = inner.OnCyclicDependency deps
+        member _.FindCandidatesForPostProcessing _ =
+          if asked.Value then
+            [||]
+          else
+            asked.Value <- true
+            addrs }
+
   /// Wraps the default strategy so that every action first runs the given
   /// hook, which lets a test make the recovery fail on purpose.
   let hookStrategy hook =
@@ -1075,3 +1098,19 @@ type BinaryBrewTests() =
       |> Array.sort
       |> Array.toList
     Assert.AreEqual<(bool * bool) list>([ false, true; true, false ], kinds)
+
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``Known functions leave a strategy none other to build``() =
+    (* The identification knows every function up front, of which there is
+       one, at address zero, so the recovery builds none at 0x10 when the
+       strategy asks for it, and ends all the same. *)
+    let code =
+      Array.init 0x11 (fun i -> if i % 0x10 = 0 then 0xc3uy else 0xccuy)
+    let isa = ISA(Architecture.Intel, WordSize.Bit64)
+    let hdl = BinHandle.LoadRawImage(code, isa)
+    let funcId =
+      { new IExhaustiveFunctionIdentifiable with
+          member _.Identify() = [| 0UL |] }
+    let brew = BinaryBrew(hdl, funcId, askingStrategy [| 0x10UL |])
+    CollectionAssert.AreEqual([| 0UL |], Seq.toArray brew.Functions.Addresses)

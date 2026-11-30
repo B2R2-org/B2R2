@@ -31,9 +31,17 @@ open B2R2.FrontEnd.BinFile
 open B2R2.MiddleEnd.ControlFlowAnalysis.ExternalFunctionLoader
 
 type CFGBuilderTable<'FnCtx, 'GlCtx>
-  public(hdl, exnInfo, irBlkOptimizer, strategy) =
+  public(hdl, exnInfo, irBlkOptimizer, strategy, ?knowsAllEntries) =
 
   let builders = SortedList<Addr, IFunctionBuilder>()
+
+  /// Whether the recovery knows every function up front, which none does that
+  /// finds more of them as it goes.
+  let knowsAllEntries = defaultArg knowsAllEntries false
+
+  /// Whether the table makes no more builders of functions that the binary
+  /// defines, as the recovery knows every function, whose builders it holds.
+  let mutable isClosed = false
 
   /// The instruction set a function starts in when nothing says which: the
   /// one the ISA names, or in a raw image the one BinHandle picks, which an odd
@@ -124,6 +132,8 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
     match builders.TryGetValue addr with
     | true, builder ->
       tryAsBuildable builder
+    | false, _ when isClosed ->
+      None
     | false, _ ->
       let mode = entryModeOf addr
       let builder =
@@ -135,6 +145,7 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
                              irBlkOptimizer,
                              strategy) :> ICFGBuildable<'FnCtx, 'GlCtx>
       builder.Context.EntryMode <- mode
+      builder.Context.KnowsAllEntries <- knowsAllEntries
       builders[addr] <- builder
       updateNextFunctionAddrs builder addr
       Some builder
@@ -253,6 +264,10 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
   /// nothing says otherwise.
   member _.Instructions with get() = defaultInstrs
 
+  /// Whether the table makes no more builders of functions that the binary
+  /// defines.
+  member _.IsClosed with get() = isClosed
+
   /// Returns where the function at the given address starts, and notes the
   /// instruction set that the address states for the builder to come.
   member _.RegisterEntry(addr: Addr) =
@@ -280,9 +295,16 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
 
   /// Gets or creates the builder of the function at the given address. This
   /// returns None if an external function sits at the address, as there is
-  /// nothing to build.
+  /// nothing to build, or if the table is closed and no function is known to
+  /// start there.
   member _.TryGetOrCreateBuilder(managerMsgbox, addr) =
     getOrCreateInternalBuilder managerMsgbox addr
+
+  /// Closes the table to functions other than those whose builders it holds,
+  /// if the recovery knows every function up front, so that it makes no
+  /// builder where no function is known to start. The table of a recovery
+  /// that finds functions as it goes stays open.
+  member _.CloseEntries() = if knowsAllEntries then isClosed <- true else ()
 
   /// Gets or creates an external function builder for the given reference.
   member _.GetOrCreateExternalBuilder(reference, name) =
