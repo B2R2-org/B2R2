@@ -49,10 +49,11 @@ type RoundingMode =
   | TowardZero = 3
   /// Round to the nearest representable value, ties AWAY from zero. x86 has no
   /// such direction and MXCSR.RC cannot name it; RISC-V's frm can, as its mode
-  /// 4, and this is why the enumeration runs one past the two bits MXCSR gives
-  /// it. It differs from ToNearestEven only where the exact result falls
+  /// 4. It differs from ToNearestEven only where the exact result falls
   /// precisely halfway between two representable values.
   | ToNearestAway = 4
+  /// Truncate and set the least significant bit if the result was inexact.
+  | ToOdd = 5
 
 /// <summary>
 /// Provides functions to access <see cref='T:B2R2.BinIR.RoundingMode'/>.
@@ -76,6 +77,7 @@ module RoundingMode =
     | RoundingMode.TowardPositive -> "rup"
     | RoundingMode.TowardZero -> "rtz"
     | RoundingMode.ToNearestAway -> "rmm"
+    | RoundingMode.ToOdd -> "rod"
     | _ -> raise IllegalASTTypeException
 
   /// <summary>
@@ -88,4 +90,5 @@ module RoundingMode =
     | "rup" -> RoundingMode.TowardPositive
     | "rtz" -> RoundingMode.TowardZero
     | "rmm" -> RoundingMode.ToNearestAway
+    | "rod" -> RoundingMode.ToOdd
     | _ -> raise IllegalASTTypeException

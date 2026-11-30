@@ -4379,6 +4379,16 @@ type LifterTests() =
 #endif
 
   /// <summary>
+#if EMULATION
+  [<TestMethod>]
+  member _.``[PPC] XSMADDASP uses the mixed precision FMA helper``() =
+    for isa in only64 do
+      let stmts = lifted isa "f0221808"
+      let mixed =
+        stmts |> Array.exists (fun s -> (string s).Contains "FMA64TO32(")
+      Assert.AreEqual<bool>(true, mixed)
+#endif
+
   /// vmaddfp vD, vA, vC, vB writes vA times vC plus vB for each single,
   /// rounded once to nearest; the NaN taken is vA's, then vB's, then vC's.
   /// With VSCR[NJ] set, a denormal operand counts as a zero of its sign and a

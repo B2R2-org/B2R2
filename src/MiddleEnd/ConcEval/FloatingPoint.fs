@@ -102,6 +102,7 @@ let private increment mode negative odd comparison inexact =
   | RoundingMode.TowardNegative -> inexact && negative
   | RoundingMode.TowardZero -> false
   | RoundingMode.ToNearestAway -> comparison >= 0 && inexact
+  | RoundingMode.ToOdd -> inexact && not odd
   | _ -> comparison > 0 || (comparison = 0 && odd)
 
 let private quotient mode negative (n: bigint) (d: bigint) =
@@ -123,7 +124,7 @@ let private overflow mode t negative =
   let f = format t
   let finite =
     match mode with
-    | RoundingMode.TowardZero -> true
+    | RoundingMode.TowardZero | RoundingMode.ToOdd -> true
     | RoundingMode.TowardPositive -> negative
     | RoundingMode.TowardNegative -> not negative
     | _ -> false
