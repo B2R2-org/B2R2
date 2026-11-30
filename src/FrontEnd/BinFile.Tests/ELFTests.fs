@@ -1870,13 +1870,27 @@ type ELFTests() =
        each naming its slot in the low halves of its lui and lw, which a
        big-endian word holds last. *)
     let expected =
-      [ "ext_plt", Some 0x400440UL
+      [ "ext_stub", Some 0x400400UL
+        "ext_plt", Some 0x400440UL
         "ext_plt2", Some 0x400450UL ]
     let entries =
       getLinkageTableEntries mips32PltBeFile
       |> Seq.map (fun i -> i.Name, i.TrampolineAddress)
       |> Seq.toList
     Assert.AreEqual<(string * Addr option) list>(expected, entries)
+
+  [<TestMethod>]
+  member _.``[ELF] mips32 stubs beside a PLT are imports test``() =
+    (* jal calls go through .plt, but a PIC call, as crt1 makes to
+       __libc_start_main, still goes through a stub of .MIPS.stubs. *)
+    let stubOf (file: IBinFile) name =
+      getLinkageTableEntries file
+      |> Seq.tryFind (fun i -> i.Name = name)
+      |> Option.bind _.TrampolineAddress
+    let libcStartMain = stubOf mips32PltFile "__libc_start_main"
+    Assert.AreEqual<Addr option>(Some 0x400770UL, libcStartMain)
+    let extStub = stubOf mips32PltBeFile "ext_stub"
+    Assert.AreEqual<Addr option>(Some 0x400400UL, extStub)
 
   [<TestMethod>]
   member _.``[ELF] aarch64 imports test``() =

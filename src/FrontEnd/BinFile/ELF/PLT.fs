@@ -917,10 +917,11 @@ type MIPSParser(shdrs, relocInfo, symbs: SymbolStore) =
       let sAddr, eAddr = desc.ExtraOffset, sec.SecAddr + sec.SecSize
       parseEntries this sec span reader desc symbs relocInfo map eAddr sAddr
 
+    (* A file whose jal calls go through .plt may still make PIC calls, as crt1
+       does, which go through .MIPS.stubs. *)
     member this.Parse toolBox =
       let pltSections = findPLTSections shdrs
-      if List.isEmpty pltSections then parseMIPSStubs toolBox
-      else parseSections this toolBox NoOverlapIntervalMap.empty pltSections
+      parseSections this toolBox (parseMIPSStubs toolBox) pltSections
 
 /// PPC PLT parser.
 type PPCParser(shdrs, relocInfo: RelocationInfo, symbs) =
