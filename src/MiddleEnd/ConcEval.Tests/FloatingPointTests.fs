@@ -75,6 +75,17 @@ type FloatingPointTests() =
       |> check st (BitVector(int64 output, 64<rt>))
 
   [<TestMethod>]
+  member _.``Rounding to odd sets the low bit only for inexact results``() =
+    let st = ConcState()
+    let a = operand st 0 (fp 1.0)
+    let b = operand st 1 (fp (System.Math.ScaleB(1.0, -54)))
+    let mode = RoundingMode.ToOdd
+    AST.fadd a b |> inMode mode
+    |> check st (BitVector(0x3ff0000000000001UL, 64<rt>))
+    st.SetTmp(1, fp 0.0)
+    AST.fadd a b |> inMode mode |> check st (fp 1.0)
+
+  [<TestMethod>]
   member _.``Runtime modes cover a whole expression and nest lexically``() =
     let st = ConcState()
     let x = operand st 0 (fp 2.75)

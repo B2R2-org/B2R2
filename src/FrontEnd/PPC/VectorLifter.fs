@@ -879,8 +879,8 @@ let vsxScalarUnary ins bld fnOp setsFPRF =
 /// The static lift rounds the exact sum of double operands to single.
 let private vsxFusedSingle bld subtract (x, y, z) =
 #if EMULATION
-  let single v = AST.cast CastKind.FloatCast 32<rt> v
-  let res = fpFusedValue bld None subtract (single x, single y, single z)
+  let flags = numU64 (if subtract then 2UL else 0UL) 8<rt>
+  let res = AST.app "FMA64TO32" [ x; y; z; flags ] 32<rt>
 #else
   let mode = fpMode bld
   let signs = false, subtract
