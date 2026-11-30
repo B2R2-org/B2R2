@@ -434,6 +434,13 @@ type ELFTests() =
     stripBigEndian bytes
     ELFBinFile(fileName, bytes, None, None)
 
+  /// Renames the section of the given name, as if the file had none, by
+  /// changing the first letter of its name in the section name table.
+  static let hideSection (bytes: byte[]) (name: string) =
+    let key = System.Text.Encoding.ASCII.GetBytes(name + "\000")
+    let at = Seq.windowed key.Length bytes |> Seq.findIndex ((=) key)
+    bytes[at + 1] <- byte '_'
+
   /// Writes the big-endian 32-bit unsigned integer at the given offset.
   static let writeBigEndian32 (bytes: byte[]) offset (v: uint32) =
     for i in 0 .. 3 do bytes[offset + i] <- byte (v >>> (24 - 8 * i))
@@ -1390,6 +1397,31 @@ type ELFTests() =
     Assert.AreEqual<bool>(true, hasEntry "elf_parisc" 0x105a0UL)
     Assert.AreEqual<bool>(true, hasEntry "elf_parisc" 0x105f8UL)
     Assert.AreEqual<bool>(true, hasEntry "elf_parisc_so" 0x644UL)
+
+  [<TestMethod>]
+  member _.``[ELF] PA-RISC init and fini array plabels test``() =
+    (* The arrays hold plabels, each the address of a function descriptor in
+       .plt plus two, whose first word is the code: the plain image holds it
+       in the file, and an IPLT relocation computes it in the shared one, whose
+       descriptors the file leaves zero. With .symtab and the unwind table out
+       of the way, only the arrays name gmon_initializer, frame_dummy and
+       __do_global_dtors_aux. *)
+    let check fileName baseAddr plabels code =
+      let bytes = ZIPReader.readBytes ELFBinary (fileName + ".zip") fileName
+      stripBigEndian bytes
+      hideSection bytes ".PARISC.unwind"
+      let file = ELFBinFile(fileName, bytes, baseAddr, None) :> IBinFile
+      let addrs = Set.ofSeq file.Structure.Value.FunctionAddresses
+      let named = Set.intersect addrs (set (plabels @ code))
+      Assert.AreEqual<Set<Addr>>(set code, named)
+    let plabels = [ 0x1200aUL; 0x1201aUL; 0x12012UL ]
+    check "elf_parisc" None plabels [ 0x1046cUL; 0x1058cUL; 0x10558UL ]
+    let soPlabels = [ 0x2012UL; 0x2022UL; 0x201aUL ]
+    let soCode = [ 0x460UL; 0x5c4UL; 0x55cUL ]
+    check "elf_parisc_so" None soPlabels soCode
+    let shift = List.map ((+) 0x10000UL)
+    let loaded = Some 0x10000UL
+    check "elf_parisc_so" loaded (soPlabels @ shift soPlabels) (shift soCode)
 
   [<TestMethod>]
   member _.``[ELF] x64 relr rebased test``() =

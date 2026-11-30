@@ -131,13 +131,47 @@ let getFuncAddrsFromLibcArr span toolBox relocInfo section =
       lst.Add fnAddr
   lst.ToArray()
 
+/// Reads the address of the code of the function whose PA-RISC descriptor
+/// lies at the given address in .plt. The descriptor is two words, the address
+/// of the code and the GP, and the file holds the first there, or the IPLT
+/// relocation of the descriptor computes it where the file holds zero, as in
+/// a position-independent image.
+let private tryReadPLTDescriptor toolBox shdrs relocInfo addr =
+  let holds (s: SectionHeader) =
+    s.SecName = Section.PLT
+    && s.SecAddr <= addr && addr + 4UL <= s.SecAddr + s.SecSize
+  match Array.tryFind holds shdrs with
+  | Some plt ->
+    let ofs = int (plt.SecOffset + addr - plt.SecAddr)
+    match toolBox.Reader.ReadUInt32(toolBox.Bytes, ofs) with
+    | 0u -> computeRelocationValue toolBox relocInfo addr |> Result.toOption
+    | code -> Some(uint64 code + toolBox.BaseAddress)
+  | None ->
+    None
+
+/// Returns the address of the code that the given PA-RISC function pointer
+/// names. A pointer with bit 1 set is a plabel, the address of a function
+/// descriptor plus two, as the file holds it before the loader shifts it by
+/// the load base. Any other pointer names the code itself.
+let private tryResolvePlabel toolBox shdrs relocInfo (ptr: Addr) =
+  if ptr &&& 2UL = 0UL then
+    Some ptr
+  else
+    let addr = toolBox.BaseAddress + (ptr &&& ~~~3UL)
+    tryReadPLTDescriptor toolBox shdrs relocInfo addr
+
 /// Returns the function addresses the named array section holds. The three
-/// libc constructor tables are laid out alike, each an array of pointers.
+/// libc constructor tables are laid out alike, each an array of pointers,
+/// which on PA-RISC may be plabels rather than addresses of code.
 let private getAddrsFromFuncArray toolBox shdrs relocInfo secName =
   match Array.tryFind (fun s -> s.SecName = secName) shdrs with
   | Some s ->
     let span = ReadOnlySpan(toolBox.Bytes, int s.SecOffset, int s.SecSize)
-    getFuncAddrsFromLibcArr span toolBox relocInfo s
+    let ptrs = getFuncAddrsFromLibcArr span toolBox relocInfo s
+    if toolBox.Header.MachineType = MachineType.EM_PARISC then
+      Array.choose (tryResolvePlabel toolBox shdrs relocInfo) ptrs
+    else
+      ptrs
   | None ->
     [||]
 
