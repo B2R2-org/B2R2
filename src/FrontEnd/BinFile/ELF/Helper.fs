@@ -115,6 +115,9 @@ let tryGetInternalFuncAddr toolBox (reloc: RelocationEntry) =
     | _ ->
       Error ErrorCase.SymbolNotFound
 
+/// Reads the pointers that the given array section holds. A slot holds its
+/// pointer as linked, which the loader shifts by the load base, or zero where
+/// only its relocation computes the pointer.
 let getFuncAddrsFromLibcArr span toolBox relocInfo section =
   let readType = toolBox.Header.Class
   let entrySize = WordSize.toByteWidth readType
@@ -128,7 +131,7 @@ let getFuncAddrsFromLibcArr span toolBox relocInfo section =
       | Ok value -> lst.Add value
       | Error _ -> ()
     else
-      lst.Add fnAddr
+      lst.Add(fnAddr + toolBox.BaseAddress)
   lst.ToArray()
 
 /// Reads the address of the code of the function whose PA-RISC descriptor
@@ -151,14 +154,12 @@ let private tryReadPLTDescriptor toolBox shdrs relocInfo addr =
 
 /// Returns the address of the code that the given PA-RISC function pointer
 /// names. A pointer with bit 1 set is a plabel, the address of a function
-/// descriptor plus two, as the file holds it before the loader shifts it by
-/// the load base. Any other pointer names the code itself.
+/// descriptor plus two. Any other pointer names the code itself.
 let private tryResolvePlabel toolBox shdrs relocInfo (ptr: Addr) =
   if ptr &&& 2UL = 0UL then
     Some ptr
   else
-    let addr = toolBox.BaseAddress + (ptr &&& ~~~3UL)
-    tryReadPLTDescriptor toolBox shdrs relocInfo addr
+    tryReadPLTDescriptor toolBox shdrs relocInfo (ptr &&& ~~~3UL)
 
 /// Returns the function addresses the named array section holds. The three
 /// libc constructor tables are laid out alike, each an array of pointers,

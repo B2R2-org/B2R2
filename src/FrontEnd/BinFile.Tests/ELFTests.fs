@@ -1796,6 +1796,20 @@ type ELFTests() =
     Assert.AreEqual(true, addrs.Contains 0x672UL)
 
   [<TestMethod>]
+  member _.``[ELF] alpha init and fini arrays follow the load base test``() =
+    (* Each slot holds its function as linked, which a RELATIVE relocation
+       shifts by the load base. The symbols of frame_dummy and
+       __do_global_dtors_aux are NOTYPE, so only the arrays name them. *)
+    let fileName = "elf_alpha_so"
+    let bytes = ZIPReader.readBytes ELFBinary (fileName + ".zip") fileName
+    let file = ELFBinFile(fileName, bytes, Some 0x10000000UL, None) :> IBinFile
+    let addrs = Set.ofSeq file.Structure.Value.FunctionAddresses
+    let linked = [ 0x5e0UL; 0x570UL ]
+    let loaded = List.map ((+) 0x10000000UL) linked
+    let named = Set.intersect addrs (set (linked @ loaded))
+    Assert.AreEqual<Set<Addr>>(set loaded, named)
+
+  [<TestMethod>]
   member _.``[ELF] riscv64 imports test``() =
     (* .plt is 0x50 from 0x600, a 32-byte header and three 16-byte stubs. *)
     let expected =
