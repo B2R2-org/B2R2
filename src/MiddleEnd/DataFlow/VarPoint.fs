@@ -28,8 +28,10 @@ open B2R2
 open B2R2.BinIR
 
 /// <summary>
-/// Represents a variable at a specific program point.
+/// Represents a variable at a specific program point. This is a value, since
+/// the data flow keeps one for every definition and use in a function.
 /// </summary>
+[<Struct>]
 type VarPoint =
   { /// Program point of the variable.
     ProgramPoint: ProgramPoint

@@ -58,3 +58,10 @@ type VarPointTests() =
     let kinds = readKinds (AST.add eax t)
     Assert.AreSame(VarKind.ofIRExpr eax, kinds[0])
     Assert.AreSame(VarKind.ofIRExpr t, kinds[1])
+
+  (* The data flow keeps a point for every definition and use in a function,
+     so a point lives inside the tables that hold it rather than as an object
+     of its own. *)
+  [<TestMethod>]
+  member _.``Points are values``() =
+    Assert.AreEqual<bool>(true, typeof<VarPoint>.IsValueType)
