@@ -54,18 +54,51 @@ and VarKind =
 
 /// Provides utility functions for VarKind.
 module VarKind =
+  /// Holds the kind of every register numbered below its length. The data flow
+  /// keeps a kind for every variable that a statement reads or defines, so the
+  /// reads and definitions of one register share this one kind.
+  let private regulars: VarKind[] = Array.zeroCreate 1024
+
+  /// Holds the kind of every temporary numbered below its length.
+  let private temporaries: VarKind[] = Array.zeroCreate 1024
+
+  /// Gets the kind of the given register, the same one on every call. Threads
+  /// that find its slot empty at once each store an equal kind, and any of
+  /// them may stay.
+  let private ofRegister (rid: RegisterID) =
+    let i = int rid
+    if i < 0 || i >= regulars.Length then
+      Regular rid
+    elif isNull (box regulars[i]) then
+      let kind = Regular rid
+      regulars[i] <- kind
+      kind
+    else
+      regulars[i]
+
+  /// Gets the kind of the given temporary, the same one on every call.
+  let private ofTemporary n =
+    if n < 0 || n >= temporaries.Length then
+      Temporary n
+    elif isNull (box temporaries[n]) then
+      let kind = Temporary n
+      temporaries[n] <- kind
+      kind
+    else
+      temporaries[n]
+
   /// Converts a LowUIR expression to a VarKind.
   let ofIRExpr (e: LowUIR.Expr) =
     match e with
-    | LowUIR.Var(RegisterID = rid) -> Regular rid
-    | LowUIR.TempVar(Index = n) -> Temporary n
+    | LowUIR.Var(RegisterID = rid) -> ofRegister rid
+    | LowUIR.TempVar(Index = n) -> ofTemporary n
     | _ -> Terminator.impossible ()
 
   /// Converts an SSA variable kind to a VarKind.
   let ofSSAVarKind (kind: SSA.VariableKind) =
     match kind with
-    | SSA.RegVar(_, rid, _) -> Regular rid
-    | SSA.TempVar(_, n) -> Temporary n
+    | SSA.RegVar(_, rid, _) -> ofRegister rid
+    | SSA.TempVar(_, n) -> ofTemporary n
     | SSA.StackVar(_, offset) -> StackLocal offset
     | SSA.GlobalVar(_, addr) -> Global addr
     | _ -> Terminator.impossible ()
@@ -82,9 +115,9 @@ module VarKind =
   let rec iterUses onVarRead tryMemoryVarKind (e: LowUIR.Expr) =
     match e with
     | LowUIR.Var(RegisterID = rid) ->
-      onVarRead (Regular rid)
+      onVarRead (ofRegister rid)
     | LowUIR.TempVar(Index = n) ->
-      onVarRead (Temporary n)
+      onVarRead (ofTemporary n)
     | LowUIR.ExprList(Elements = exprs) ->
       for e in exprs do iterUses onVarRead tryMemoryVarKind e
     | LowUIR.Load(Addr = addr) ->
