@@ -25,6 +25,7 @@
     <Compile Include="ISATests.fs" />
     <Compile Include="AddrTests.fs" />
     <Compile Include="AgentTests.fs" />
+    <Compile Include="ProgramPointTests.fs" />
   </ItemGroup>
 
   <ItemGroup>

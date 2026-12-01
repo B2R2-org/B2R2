@@ -40,8 +40,9 @@ type ProgramPoint private(addr, pos, callsite) =
 
   /// Returns a fake program point to represent a fake vertex, which does not
   /// exist in a CFG. Fake vertices are useful for representing external
-  /// function calls and their nodes in the SCFG.
-  static member Fake = ProgramPoint(0UL, -1)
+  /// function calls and their nodes in the SCFG. Every call returns the same
+  /// point, as the data flow asks for it wherever no definition reaches a use.
+  static member val Fake = ProgramPoint(0UL, -1)
 
   /// Gets the address of the instruction.
   member _.Address with get(): Addr = addr
