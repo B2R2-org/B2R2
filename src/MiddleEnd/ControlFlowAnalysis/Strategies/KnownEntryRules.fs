@@ -79,6 +79,9 @@ type internal KnownEntryRules<'FnCtx, 'GlCtx>(archRules) =
     member _.TryResolveIndirectCallee(ctx, caller) =
       rules.TryResolveIndirectCallee(ctx, caller)
 
+    member _.TryFindCalleeSlot(ctx, caller) =
+      rules.TryFindCalleeSlot(ctx, caller)
+
     member _.TryResolveIndirectJump(ctx, v) =
       rules.TryResolveIndirectJump(ctx, v)
 

@@ -194,6 +194,13 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     * IVertex<LowUIRBasicBlock>
     -> Addr option
 
+  /// Finds the slot that the indirect call ending the given vertex loads its
+  /// callee from.
+  abstract TryFindCalleeSlot:
+       CFGBuildingContext<'FnCtx, 'GlCtx>
+    * IVertex<LowUIRBasicBlock>
+    -> Addr option
+
   /// Finds where the indirect jump that ends the given vertex goes.
   abstract TryResolveIndirectJump:
        CFGBuildingContext<'FnCtx, 'GlCtx>
@@ -303,6 +310,10 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   /// Leaves every indirect call to the data flow.
   default _.TryResolveIndirectCallee(_, _) = None
 
+  /// Finds no slot beyond the one that a call loads relative to the PC, which
+  /// every architecture reads the same way.
+  default _.TryFindCalleeSlot(_, _) = None
+
   /// Leaves every indirect jump to the analysis of jump tables.
   default _.TryResolveIndirectJump(_, _) = None
 
@@ -373,6 +384,9 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
     member this.TryResolveIndirectCallee(ctx, caller) =
       this.TryResolveIndirectCallee(ctx, caller)
+
+    member this.TryFindCalleeSlot(ctx, caller) =
+      this.TryFindCalleeSlot(ctx, caller)
 
     member this.TryResolveIndirectJump(ctx, v) =
       this.TryResolveIndirectJump(ctx, v)

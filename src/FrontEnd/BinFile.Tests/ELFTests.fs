@@ -258,6 +258,10 @@ type ELFTests() =
   /// .MIPS.stubs and GOT scheme that the other MIPS fixtures use.
   static let mips32PltFile = parseFile "elf_mips32_plt"
 
+  /// A big-endian MIPS32 executable linked as clang's non-PIE code is: its
+  /// jal calls go through .plt, and a PIC call goes through .MIPS.stubs.
+  static let mips32PltBeFile = parseFile "elf_mips32_plt_be"
+
   /// A MIPS32 shared library, whose .rel.dyn holds local R_MIPS_REL32 entries.
   /// Being REL rather than RELA, each addend lives in the slot it relocates.
   static let mips32SoFile = parseFile "elf_mips32_so"
@@ -433,6 +437,13 @@ type ELFTests() =
     let bytes = ZIPReader.readBytes ELFBinary (fileName + ".zip") fileName
     stripBigEndian bytes
     ELFBinFile(fileName, bytes, None, None)
+
+  /// Renames the section of the given name, as if the file had none, by
+  /// changing the first letter of its name in the section name table.
+  static let hideSection (bytes: byte[]) (name: string) =
+    let key = System.Text.Encoding.ASCII.GetBytes(name + "\000")
+    let at = Seq.windowed key.Length bytes |> Seq.findIndex ((=) key)
+    bytes[at + 1] <- byte '_'
 
   /// Writes the big-endian 32-bit unsigned integer at the given offset.
   static let writeBigEndian32 (bytes: byte[]) offset (v: uint32) =
@@ -1339,6 +1350,39 @@ type ELFTests() =
     Assert.AreEqual<bool>(false, isLoaderOnly mips64File 0x120020068UL)
 
   [<TestMethod>]
+  member _.``[ELF] MIPS global GOT entries bound to symbols test``() =
+    (* The global entries of a MIPS GOT follow its local ones, one for each
+       dynamic symbol from DT_MIPS_GOTSYM on. No relocation names them, but
+       the loader writes into each the address of its symbol, also into one
+       that holds zero, as no stub binds it lazily. *)
+    let resolve (file: ELFBinFile) addr =
+      (file :> IBinFile).Relocations.Value.TryResolveRelocationValue addr
+    assertRelocationValue (Ok(BinRelocationValue.Bound "__gmon_start__"))
+                          (resolve mips32File 0x420034UL)
+    assertRelocationValue (Ok(BinRelocationValue.Bound "__libc_start_main"))
+                          (resolve mips32File 0x42003cUL)
+    assertRelocationValue (Ok(BinRelocationValue.Bound "__cxa_finalize"))
+                          (resolve mips64SoFile 0x20070UL)
+    (* A local entry stands for no symbol, nor does the word past the last
+       global entry. *)
+    assertRelocationValue (Error ErrorCase.ItemNotFound)
+                          (resolve mips32File 0x420028UL)
+    assertRelocationValue (Error ErrorCase.ItemNotFound)
+                          (resolve mips32File 0x420040UL)
+
+  [<TestMethod>]
+  member _.``[ELF] MIPS GOT follows the load base test``() =
+    (* DT_PLTGOT gives the GOT as linked, which the loader shifts by the load
+       base along with the rest of the library. *)
+    let fileName = "elf_mips32_so"
+    let bytes = ZIPReader.readBytes ELFBinary (fileName + ".zip") fileName
+    let file = ELFBinFile(fileName, bytes, Some 0x10000000UL, None)
+    Assert.AreEqual<bool>(true, file.IsReadOnlyAfterLoading 0x10020018UL)
+    let relocs = (file :> IBinFile).Relocations.Value
+    assertRelocationValue (Ok(BinRelocationValue.Bound "__cxa_finalize"))
+                          (relocs.TryResolveRelocationValue 0x10020040UL)
+
+  [<TestMethod>]
   member _.``[ELF] m68k GOT read-only after loading test``() =
     (* An m68k GOT holds the slots of the PLT too, which lazy binding writes
        as the program runs, so GNU_RELRO stops short of it. Only the loader
@@ -1390,6 +1434,31 @@ type ELFTests() =
     Assert.AreEqual<bool>(true, hasEntry "elf_parisc" 0x105a0UL)
     Assert.AreEqual<bool>(true, hasEntry "elf_parisc" 0x105f8UL)
     Assert.AreEqual<bool>(true, hasEntry "elf_parisc_so" 0x644UL)
+
+  [<TestMethod>]
+  member _.``[ELF] PA-RISC init and fini array plabels test``() =
+    (* The arrays hold plabels, each the address of a function descriptor in
+       .plt plus two, whose first word is the code: the plain image holds it
+       in the file, and an IPLT relocation computes it in the shared one, whose
+       descriptors the file leaves zero. With .symtab and the unwind table out
+       of the way, only the arrays name gmon_initializer, frame_dummy and
+       __do_global_dtors_aux. *)
+    let check fileName baseAddr plabels code =
+      let bytes = ZIPReader.readBytes ELFBinary (fileName + ".zip") fileName
+      stripBigEndian bytes
+      hideSection bytes ".PARISC.unwind"
+      let file = ELFBinFile(fileName, bytes, baseAddr, None) :> IBinFile
+      let addrs = Set.ofSeq file.Structure.Value.FunctionAddresses
+      let named = Set.intersect addrs (set (plabels @ code))
+      Assert.AreEqual<Set<Addr>>(set code, named)
+    let plabels = [ 0x1200aUL; 0x1201aUL; 0x12012UL ]
+    check "elf_parisc" None plabels [ 0x1046cUL; 0x1058cUL; 0x10558UL ]
+    let soPlabels = [ 0x2012UL; 0x2022UL; 0x201aUL ]
+    let soCode = [ 0x460UL; 0x5c4UL; 0x55cUL ]
+    check "elf_parisc_so" None soPlabels soCode
+    let shift = List.map ((+) 0x10000UL)
+    let loaded = Some 0x10000UL
+    check "elf_parisc_so" loaded (soPlabels @ shift soPlabels) (shift soCode)
 
   [<TestMethod>]
   member _.``[ELF] x64 relr rebased test``() =
@@ -1764,6 +1833,20 @@ type ELFTests() =
     Assert.AreEqual(true, addrs.Contains 0x672UL)
 
   [<TestMethod>]
+  member _.``[ELF] alpha init and fini arrays follow the load base test``() =
+    (* Each slot holds its function as linked, which a RELATIVE relocation
+       shifts by the load base. The symbols of frame_dummy and
+       __do_global_dtors_aux are NOTYPE, so only the arrays name them. *)
+    let fileName = "elf_alpha_so"
+    let bytes = ZIPReader.readBytes ELFBinary (fileName + ".zip") fileName
+    let file = ELFBinFile(fileName, bytes, Some 0x10000000UL, None) :> IBinFile
+    let addrs = Set.ofSeq file.Structure.Value.FunctionAddresses
+    let linked = [ 0x5e0UL; 0x570UL ]
+    let loaded = List.map ((+) 0x10000000UL) linked
+    let named = Set.intersect addrs (set (linked @ loaded))
+    Assert.AreEqual<Set<Addr>>(set loaded, named)
+
+  [<TestMethod>]
   member _.``[ELF] riscv64 imports test``() =
     (* .plt is 0x50 from 0x600, a 32-byte header and three 16-byte stubs. *)
     let expected =
@@ -1813,6 +1896,34 @@ type ELFTests() =
       |> Seq.map (fun i -> i.Name, i.TrampolineAddress)
       |> Seq.toList
     Assert.AreEqual<(string * Addr option) list>(expected, entries)
+
+  [<TestMethod>]
+  member _.``[ELF] mips32 big-endian PLT imports test``() =
+    (* .plt is 0x40 from 0x400420, a 32-byte header and two 16-byte stubs,
+       each naming its slot in the low halves of its lui and lw, which a
+       big-endian word holds last. *)
+    let expected =
+      [ "ext_stub", Some 0x400400UL
+        "ext_plt", Some 0x400440UL
+        "ext_plt2", Some 0x400450UL ]
+    let entries =
+      getLinkageTableEntries mips32PltBeFile
+      |> Seq.map (fun i -> i.Name, i.TrampolineAddress)
+      |> Seq.toList
+    Assert.AreEqual<(string * Addr option) list>(expected, entries)
+
+  [<TestMethod>]
+  member _.``[ELF] mips32 stubs beside a PLT are imports test``() =
+    (* jal calls go through .plt, but a PIC call, as crt1 makes to
+       __libc_start_main, still goes through a stub of .MIPS.stubs. *)
+    let stubOf (file: IBinFile) name =
+      getLinkageTableEntries file
+      |> Seq.tryFind (fun i -> i.Name = name)
+      |> Option.bind _.TrampolineAddress
+    let libcStartMain = stubOf mips32PltFile "__libc_start_main"
+    Assert.AreEqual<Addr option>(Some 0x400770UL, libcStartMain)
+    let extStub = stubOf mips32PltBeFile "ext_stub"
+    Assert.AreEqual<Addr option>(Some 0x400400UL, extStub)
 
   [<TestMethod>]
   member _.``[ELF] aarch64 imports test``() =

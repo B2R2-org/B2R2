@@ -902,9 +902,9 @@ type MIPSParser(shdrs, relocInfo, symbs: SymbolStore) =
         let entryAddr =
           (((hi ^^^ 0x8000u) - 0x8000u) <<< 16) + ((lo ^^^ 0x8000u) - 0x8000u)
         { EntryRelocAddr = uint64 entryAddr; NextEntryAddr = addr + 16UL }
-      | _ -> (* Regular cases. *)
-        let hi = reader.ReadUInt16(span, offset) |> uint64
-        let lo = reader.ReadInt16(span, offset + 4) |> uint64
+      | _ -> (* Regular cases: the low halves of lui and lw name the slot. *)
+        let hi = reader.ReadUInt32(span, offset) &&& 0xffffu |> uint64
+        let lo = reader.ReadUInt32(span, offset + 4) |> int16 |> uint64
         let entryAddr = (hi <<< 16) + lo
         { EntryRelocAddr = uint64 entryAddr; NextEntryAddr = addr + 16UL }
 
@@ -917,10 +917,11 @@ type MIPSParser(shdrs, relocInfo, symbs: SymbolStore) =
       let sAddr, eAddr = desc.ExtraOffset, sec.SecAddr + sec.SecSize
       parseEntries this sec span reader desc symbs relocInfo map eAddr sAddr
 
+    (* A file whose jal calls go through .plt may still make PIC calls, as crt1
+       does, which go through .MIPS.stubs. *)
     member this.Parse toolBox =
       let pltSections = findPLTSections shdrs
-      if List.isEmpty pltSections then parseMIPSStubs toolBox
-      else parseSections this toolBox NoOverlapIntervalMap.empty pltSections
+      parseSections this toolBox (parseMIPSStubs toolBox) pltSections
 
 /// PPC PLT parser.
 type PPCParser(shdrs, relocInfo: RelocationInfo, symbs) =

@@ -9,6 +9,7 @@
     <Compile Include="DomainTests.fs" />
     <Compile Include="DataFlowTests.fs" />
     <Compile Include="SSAExprEvaluatorTests.fs" />
+    <Compile Include="VarPointTests.fs" />
   </ItemGroup>
 
   <ItemGroup>

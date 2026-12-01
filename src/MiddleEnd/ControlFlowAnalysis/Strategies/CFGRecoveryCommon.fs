@@ -435,46 +435,47 @@ module internal CFGRecoveryCommon =
       | EntersFunction ->
         FailStop ErrorCase.FailedToRecoverCFG
 
+  /// Resolves the call that ends the given block, which is a real one, whose
+  /// target is loaded from the given relocation slot.
+  let tryHandleSlotCall ctx cfgRec rules srcVertex isTailCall slot =
+    let srcBBL: ILowUIRBasicBlock = (srcVertex: IVertex<_>).VData
+    let ppoint = srcBBL.PPoint
+    let callsite = LeafCallSite srcBBL.LastInstruction.Address
+    let file = (ctx: CFGBuildingContext<_, _>).BinHandle.File
+    match BinFileOps.tryResolveRelocationValue file slot with
+    | Ok(BinFile.BinRelocationValue.Bound name) ->
+      let ch = ctx.ManagerChannel
+      let reference = RelocationSlot slot
+      match ch.GetExternalCalleeStatus(reference, name) with
+      | Built calleeInfo ->
+        let action =
+          if isTailCall then MakeTlCall(callsite, slot, calleeInfo)
+          else MakeCall(callsite, slot, calleeInfo)
+        action
+        |> handleResolvedCall ctx cfgRec ppoint callsite slot
+        |> Some
+      | _ ->
+        Terminator.impossible ()
+    | Ok(BinFile.BinRelocationValue.Rebased target) ->
+      let action =
+        if isTailCall then MakeTlCall(callsite, target, CalleeInfo.Unknown)
+        else MakeCall(callsite, target, CalleeInfo.Unknown)
+      Some(handleCall ctx cfgRec rules srcVertex callsite target action)
+    | Error _ ->
+      None
+
   /// Resolves a call whose target is loaded from a PC-relative relocation
   /// slot.
   let tryHandleRelocationBackedCall ctx cfgRec rules srcVertex isTailCall e =
-    let srcBBL: ILowUIRBasicBlock = (srcVertex: IVertex<_>).VData
-    let ppoint = srcBBL.PPoint
     match e with
     | Load(Addr = BinOp(Op = BinOpType.ADD
                         Left = PCVar _
                         Right = Num(Value = bv))) ->
       (* Only a real block loads through the PC; an abstract vertex, which
          summarizes a callee, has no instruction to take the address of. *)
-      let callsiteAddr = srcBBL.LastInstruction.Address
-      let callsite = LeafCallSite callsiteAddr
-      let relocationSlotAddr = callsiteAddr + bv.ToUInt64()
-      let file = (ctx: CFGBuildingContext<_, _>).BinHandle.File
-      match BinFileOps.tryResolveRelocationValue file relocationSlotAddr with
-      | Ok(BinFile.BinRelocationValue.Bound name) ->
-        let ch = ctx.ManagerChannel
-        let reference = RelocationSlot relocationSlotAddr
-        match ch.GetExternalCalleeStatus(reference, name) with
-        | Built calleeInfo ->
-          let action =
-            if isTailCall then
-              MakeTlCall(callsite, relocationSlotAddr, calleeInfo)
-            else
-              MakeCall(callsite, relocationSlotAddr, calleeInfo)
-          action
-          |> handleResolvedCall ctx cfgRec ppoint callsite relocationSlotAddr
-          |> Some
-        | _ ->
-          Terminator.impossible ()
-      | Ok(BinFile.BinRelocationValue.Rebased target) ->
-        let action =
-          if isTailCall then
-            MakeTlCall(callsite, target, CalleeInfo.Unknown)
-          else
-            MakeCall(callsite, target, CalleeInfo.Unknown)
-        Some(handleCall ctx cfgRec rules srcVertex callsite target action)
-      | Error _ ->
-        None
+      let srcBBL: ILowUIRBasicBlock = (srcVertex: IVertex<_>).VData
+      let slot = srcBBL.LastInstruction.Address + bv.ToUInt64()
+      tryHandleSlotCall ctx cfgRec rules srcVertex isTailCall slot
     | _ ->
       None
 
@@ -647,13 +648,17 @@ module internal CFGRecoveryCommon =
     | _ -> ValueNone
 
   /// Resolves the indirect call that ends the given vertex, which calls the
-  /// target that e computes: from the relocation slot that e loads, or from
-  /// what the rules of the architecture find. Returns None when neither tells.
+  /// target that e computes: from the relocation slot that e loads, from what
+  /// the rules of the architecture find, or from the slot that they find the
+  /// call loads its target from. Returns None when none tells.
   let tryResolveIndirectCall ctx cfgRec rules srcVertex e =
     tryHandleRelocationBackedCall ctx cfgRec rules srcVertex false e
     |> Option.orElseWith (fun () ->
       (rules: ICFGRecoveryRules<_, _>).TryResolveIndirectCallee(ctx, srcVertex)
       |> Option.map (handleDirectCall ctx cfgRec rules srcVertex))
+    |> Option.orElseWith (fun () ->
+      rules.TryFindCalleeSlot(ctx, srcVertex)
+      |> Option.bind (tryHandleSlotCall ctx cfgRec rules srcVertex false))
 
   /// Jumps from the given vertex to the target that the rules resolve its
   /// indirect jump to, as a direct jump to it would, but scanning the code

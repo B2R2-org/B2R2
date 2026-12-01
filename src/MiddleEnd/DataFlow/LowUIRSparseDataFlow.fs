@@ -1073,62 +1073,108 @@ module internal AnalysisCore = begin
   /// arguments).
   let getFakeVarPoint vk = { ProgramPoint = ProgramPoint.Fake; VarKind = vk }
 
-  let updateChains state vk defs pp =
-    let defVp = Map.tryFind vk defs |> Option.defaultValue (getFakeVarPoint vk)
+  /// Finds the definition of the given variable kind among the given
+  /// definitions, or a fake one if none defines it, which it builds only then.
+  let findDef (defs: Map<VarKind, VarPoint>) vk =
+    match defs.TryGetValue vk with
+    | true, vp -> vp
+    | false, _ -> getFakeVarPoint vk
+
+  /// Represents the definitions that reach the statements of a vertex as the
+  /// chains walk through it: those that its statements have made so far, over
+  /// those that reach the vertex. A temporary that a statement defines leaves
+  /// with its instruction, while one that reaches the vertex stays. The walk
+  /// reuses one of these for every vertex, and builds a map of what reaches
+  /// past a vertex only once it is through, rather than a map per definition.
+  type internal BlockDefs() =
+    let locals = Dictionary<VarKind, VarPoint>()
+    let temps = Dictionary<VarKind, VarPoint>()
+    let mutable ins = Map.empty
+
+    /// Starts a vertex that the given definitions reach.
+    member _.Start(defs) =
+      ins <- defs
+      locals.Clear()
+      temps.Clear()
+
+    /// Ends an instruction, along with the temporaries that it has defined.
+    member _.EndInstruction() = temps.Clear()
+
+    /// Notes the definition at the given variable point.
+    member _.Define(vp: VarPoint) =
+      if VarKind.isTemporary vp.VarKind then temps[vp.VarKind] <- vp
+      else locals[vp.VarKind] <- vp
+
+    /// Finds the definition of the given variable kind that reaches the
+    /// statement at hand.
+    member _.Find(vk) =
+      match temps.TryGetValue vk with
+      | true, vp ->
+        vp
+      | false, _ ->
+        match locals.TryGetValue vk with
+        | true, vp -> vp
+        | false, _ -> findDef ins vk
+
+    /// Gets the definitions that reach past the vertex, but the temporaries
+    /// that its statements define.
+    member _.GetOutgoing() =
+      let mutable defs = ins
+      for KeyValue(vk, vp) in locals do defs <- Map.add vk vp defs
+      defs
+
+    /// Gets every definition that reaches past the vertex, as one that ends
+    /// amid an instruction hands its temporaries on.
+    member this.GetAll() =
+      let mutable defs = this.GetOutgoing()
+      for KeyValue(vk, vp) in temps do defs <- Map.add vk vp defs
+      defs
+
+  let updateChains state vk (blk: BlockDefs) pp =
+    let defVp = blk.Find(vk)
     let useVp = { ProgramPoint = pp; VarKind = vk }
     removeOldChains state useVp defVp
     updateDefUseChain state useVp defVp
     updateUseDefChain state useVp defVp
 
-  let updateWithExpr state defs (pp: ProgramPoint) expr =
-    let onVarRead vk = updateChains state vk defs pp
+  let updateWithExpr state blk (pp: ProgramPoint) expr =
+    let onVarRead vk = updateChains state vk blk pp
     VarKind.iterUses onVarRead (tryGetMemoryVarKind state pp) expr
 
-  let updateWithJmp state defs pp = function
+  let updateWithJmp state blk pp = function
     | Jmp(Target = expr) ->
-      updateWithExpr state defs pp expr
+      updateWithExpr state blk pp expr
     | CJmp(Cond = expr; TrueTarget = target1; FalseTarget = target2) ->
-      updateWithExpr state defs pp expr
-      updateWithExpr state defs pp target1
-      updateWithExpr state defs pp target2
+      updateWithExpr state blk pp expr
+      updateWithExpr state blk pp target1
+      updateWithExpr state blk pp target2
     | InterJmp(Target = expr; Kind = _jmpKind) ->
-      updateWithExpr state defs pp expr
+      updateWithExpr state blk pp expr
     | InterCJmp(Cond = cond; TrueTarget = target1; FalseTarget = target2) ->
-      updateWithExpr state defs pp cond
-      updateWithExpr state defs pp target1
-      updateWithExpr state defs pp target2
+      updateWithExpr state blk pp cond
+      updateWithExpr state blk pp target1
+      updateWithExpr state blk pp target2
     | _ ->
       Terminator.impossible ()
 
-  /// Updates DU/UD chains stored in the state as well as the out variables by
-  /// executing the given statement. The `defs` stores every definition
-  /// including temporary variables, but the `outs` only stores the
-  /// non-temporary variables.
-  let updateWithStmt state (outs: byref<_>) (defs: byref<_>) stmt pp =
+  /// Updates DU/UD chains stored in the state as well as the definitions of
+  /// the vertex at hand by executing the given statement.
+  let updateWithStmt state (blk: BlockDefs) stmt pp =
     match stmt with
     | Put(Dst = dst; Src = src) ->
-      updateWithExpr state defs pp src
-      let kind = VarKind.ofIRExpr dst
-      let vp = { ProgramPoint = pp; VarKind = kind }
-      defs <- Map.add kind vp defs
-      if not (VarKind.isTemporary kind) then outs <- Map.add kind vp outs
-      else ()
+      updateWithExpr state blk pp src
+      blk.Define({ ProgramPoint = pp; VarKind = VarKind.ofIRExpr dst })
     | Store(Addr = addr; Value = value) ->
-      updateWithExpr state defs pp addr
-      updateWithExpr state defs pp value
+      updateWithExpr state blk pp addr
+      updateWithExpr state blk pp value
       match tryGetMemoryVarKind state pp addr with
-      | Some kind ->
-        let vp = { ProgramPoint = pp; VarKind = kind }
-        defs <- Map.add kind vp defs
-        if not (VarKind.isTemporary kind) then outs <- Map.add kind vp outs
-        else ()
-      | None ->
-        ()
+      | Some kind -> blk.Define({ ProgramPoint = pp; VarKind = kind })
+      | None -> ()
     | Jmp _
     | CJmp _
     | InterJmp _
     | InterCJmp _ ->
-      updateWithJmp state defs pp stmt
+      updateWithJmp state blk pp stmt
     | _ ->
       ()
 
@@ -1154,30 +1200,30 @@ module internal AnalysisCore = begin
 
   /// Updates the DU/UD chains for the given basic block and return the defined
   /// variables in the block.
-  let updateChainsWithBBLStmts g (state: State<_>) v defs =
+  let updateChainsWithBBLStmts g (state: State<_>) (blk: BlockDefs) v defs =
     let blkAddr = (v: IVertex<LowUIRBasicBlock>).VData.Internals.PPoint.Address
     let intraBlockContinues =
       (g: IDiGraph<_, _>).GetSuccEdges v
       |> Array.exists (fun e -> isIntraEdge e.Label)
     let stmtInfos = state.GetStmtInfos v
-    let mutable outs = defs
-    let mutable defs = defs
     let mutable prevAddr = blkAddr
+    blk.Start(defs)
     for i = 0 to stmtInfos.Length - 1 do
       let stmt, pp = stmtInfos[i]
-      if pp.Address <> prevAddr then defs <- outs else ()
-      updateWithStmt state &outs &defs stmt pp
+      if pp.Address <> prevAddr then blk.EndInstruction() else ()
+      updateWithStmt state blk stmt pp
       prevAddr <- pp.Address
-    if intraBlockContinues then defs else addClobberDefs state v outs
+    if intraBlockContinues then blk.GetAll()
+    else addClobberDefs state v (blk.GetOutgoing())
 
   /// Updates the def-use/use-def chains for the vertices in the dominator tree.
-  let rec update g state domTree (visited: HashSet<_>) v ins =
+  let rec update g state domTree (visited: HashSet<_>) blk v ins =
     assert (not <| visited.Contains v)
     visited.Add v |> ignore
     let ins = updateIncomingDefsWithPhis state v ins
-    let outs = updateChainsWithBBLStmts g state v ins
+    let outs = updateChainsWithBBLStmts g state blk v ins
     for child in (domTree: DominatorTree<_>).GetChildren v do
-      update g state domTree visited child outs
+      update g state domTree visited blk child outs
     state.MutablePerVertexIncomingDefs[v] <- ins
     state.MutablePerVertexOutgoingDefs[v] <- outs
 
@@ -1188,17 +1234,17 @@ module internal AnalysisCore = begin
 
   /// Updates the data-flow chains, visiting only the vertices that have
   /// changed.
-  let rec incrementalUpdate g state visited (dom: IForwardDominance<_>) v =
+  let rec incrementalUpdate g state visited blk (dom: IForwardDominance<_>) v =
     if (visited: HashSet<_>).Contains v then
       ()
     elif (state: State<_>).IsVertexPending v
          && (g: IDiGraph<_, _>).Contains v then
       let idom = dom.ImmediateDominator v
       let defs = if isNull idom then Map.empty else getOutgoingDefs state idom
-      update g state dom.DominatorTree visited v defs
+      update g state dom.DominatorTree visited blk v defs
     else
       for child in dom.DominatorTree.GetChildren v do
-        incrementalUpdate g state visited dom child
+        incrementalUpdate g state visited blk dom child
 
   #if DEBUG
   let hasProperPhiOperandNumbers state g v =
@@ -1257,8 +1303,7 @@ module internal AnalysisCore = begin
         for pred in (g: IDiGraph<_, _>).GetPreds v do
           let outDefs = getOutgoingDefs state pred
           for (KeyValue(vk, inDefs)) in phiInfo do
-            let def =
-              Map.tryFind vk outDefs |> Option.defaultValue (getFakeVarPoint vk)
+            let def = findDef outDefs vk
             { ProgramPoint = v.VData.Internals.PPoint; VarKind = vk }
             |> updatePhiWithPredecessor state inDefs pred def
       | false, _ ->
@@ -1275,11 +1320,12 @@ module internal AnalysisCore = begin
   /// reduced to the affected vertices that are possibly updated.
   let calculateChains g state dom =
     let visited = HashSet<IVertex<LowUIRBasicBlock>>()
+    let blk = BlockDefs()
     placePhis g state dom
     (* A vertex that two roots of the graph share has no dominator, so the
        walk starts from it as well. *)
     for root in dom.DominatorTree.Roots do
-      incrementalUpdate g state visited dom root
+      incrementalUpdate g state visited blk dom root
     updatePhis g state visited
 
   let isStackRelatedRegister (hdl: BinHandle) rid =

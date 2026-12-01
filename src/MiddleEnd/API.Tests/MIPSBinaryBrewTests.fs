@@ -403,6 +403,51 @@ type MIPSBinaryBrewTests() =
     let fns = recoverPatched mips32 code ""
     CollectionAssert.AreEqual([| 0x400520UL |], blocksOf fns[0x400520UL])
 
+  (* A global GOT entry that no stub binds lazily holds zero until the loader
+     writes into it the address of its symbol, __gmon_start__ here, so the
+     call reaches the import through the entry. *)
+  [<TestMethod>]
+  member _.``A call through a global GOT entry of zero reaches its import``() =
+    let code =
+      [ "3c1c0043" (* lui gp, 0x43 *)
+        "279c8010" (* addiu gp, gp, -0x7ff0 *)
+        "8f998024" (* lw t9, -0x7fdc(gp) *)
+        "0320f809" (* jalr t9 *)
+        "00000000" (* nop *)
+        "03e00008" (* jr ra *)
+        "00000000" (* nop *) ]
+    let fns = recoverPatched mips32 code ""
+    let import = fns[0x420034UL]
+    let callee = fns[0x400520UL].Callees[LeafCallSite 0x40052cUL]
+    let actual = import.Name, import.IsExternal, callee
+    let expected = "__gmon_start__", true, RegularCallee 0x420034UL
+    Assert.AreEqual<string * bool * CalleeKind>(expected, actual)
+
+  (* Code that clang builds without optimization computes gp from t9 into at
+     and keeps it on the stack, which it reloads into at for each call to read
+     the GOT through, rather than set gp. The entry holds the stub of
+     __libc_start_main, which never returns, so main ends with the call. *)
+  [<TestMethod>]
+  member _.``A call reads the GOT through gp that the code keeps on stack``() =
+    let code =
+      [ "3c020002" (* lui v0, 0x2 *)
+        "24427af0" (* addiu v0, v0, 0x7af0 *)
+        "27bdffe0" (* addiu sp, sp, -32 *)
+        "00590821" (* addu at, v0, t9 *)
+        "afa10010" (* sw at, 16(sp) *)
+        "8fa10010" (* lw at, 16(sp) *)
+        "8c39802c" (* lw t9, -0x7fd4(at) *)
+        "0320f809" (* jalr t9 *)
+        "00000000" (* nop *)
+        "27bd0020" (* addiu sp, sp, 32 *)
+        "03e00008" (* jr ra *)
+        "00000000" (* nop *) ]
+    let main = (recoverPatched mips32 code "")[0x400520UL]
+    let callee = main.Callees[LeafCallSite 0x40053cUL]
+    let actual = List.ofArray (blocksOf main), callee
+    let expected = [ 0x400520UL ], RegularCallee 0x4006a0UL
+    Assert.AreEqual<Addr list * CalleeKind>(expected, actual)
+
   (* A local GOT entry holds a page, to which the code adds the low half of
      the address of the function that it calls through t9. *)
   [<TestMethod>]
