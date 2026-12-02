@@ -117,3 +117,35 @@ module internal ELF = begin
     | true, idxs -> idxs
     | false, _ -> []
 end
+
+[<RequireQualifiedAccess>]
+module internal PE = begin
+  /// Known non-returning functions that a Windows image imports, from the C
+  /// runtime (UCRT and VCRUNTIME) and from the system libraries. None of them
+  /// decides by an argument whether it returns.
+  let private knownNoReturnFuncs =
+    HashSet [| "abort"
+               "exit"
+               "_exit"
+               "_Exit"
+               "quick_exit"
+               "longjmp"
+               "terminate"
+               "__std_terminate"
+               "_invalid_parameter_noinfo_noreturn"
+               "_invoke_watson"
+               "_CxxThrowException"
+               "ExitProcess"
+               "ExitThread"
+               "FreeLibraryAndExitThread"
+               "FatalExit"
+               "FatalAppExitA"
+               "FatalAppExitW"
+               "RaiseFailFastException"
+               "RtlExitUserProcess"
+               "RtlExitUserThread" |]
+
+  /// Gets the status of the known function of the given name.
+  let getNoReturnStatusFromKnownFunc name =
+    if knownNoReturnFuncs.Contains name then NoRet else NotNoRet
+end

@@ -153,9 +153,15 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
   let isOwnFunctionSlot slot =
     BinFileOps.tryGetInternalFunctionAddr hdl.File slot |> Result.isOk
 
+  /// Gets the status of the known function of the given name, by what the
+  /// libraries of the format of the binary export.
+  let getNoReturnStatusFromKnownFunc symbol =
+    match hdl.File.Format with
+    | FileFormat.PEBinary -> PE.getNoReturnStatusFromKnownFunc symbol
+    | _ -> ELF.getNoReturnStatusFromKnownFunc hdl.Conventions.Calling symbol
+
   let addExternalBuilder (reference: ExternalFunctionReference) symbol name =
-    let cc = hdl.Conventions.Calling
-    let isNoRet = ELF.getNoReturnStatusFromKnownFunc cc symbol
+    let isNoRet = getNoReturnStatusFromKnownFunc symbol
     let builder = ExternalFnCFGBuilder(hdl, reference, name, isNoRet)
     builders[reference.ReferenceAddress] <- builder
     builder :> IFunctionBuilder

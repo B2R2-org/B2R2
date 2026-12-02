@@ -45,3 +45,9 @@ type PEBinaryBrewTests() =
        the code does not declare an import. *)
     let fns = recover "pe_x64" "x64"
     Assert.AreEqual<NonReturningStatus>(NoRet, fns[0x140001b42UL].NoRet)
+
+  [<TestMethod>]
+  member _.``A thunk through the IAT to terminate never returns``() =
+    (* UCRT exports terminate, which no ELF library names so. *)
+    let fns = recover "pe_x64" "x64"
+    Assert.AreEqual<NonReturningStatus>(NoRet, fns[0x140001b96UL].NoRet)
