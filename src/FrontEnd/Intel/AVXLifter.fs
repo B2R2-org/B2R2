@@ -164,9 +164,12 @@ let private piecesOf ins bld oprSz opr =
     raise InvalidOperandSizeException
 
 /// Reads the 128-bit lanes of a vector operand of the given width, low lane
-/// first.
-let private lanesOf ins bld oprSz opr =
-  let p = piecesOf ins bld oprSz opr
+/// first. An embedded broadcast reads one quadword, and every piece is it.
+let private lanesOf (ins: Instruction) bld oprSz opr =
+  let p =
+    match opr, ins.BroadcastElemSize with
+    | OprMem _, ValueSome _ -> transOprToArr ins bld false 64<rt> 1 oprSz opr
+    | _ -> piecesOf ins bld oprSz opr
   Array.init (p.Length / 2) (fun i -> AST.concat p[2 * i + 1] p[2 * i])
 
 /// Lifts a form whose operation a host call answers per 128-bit lane: each

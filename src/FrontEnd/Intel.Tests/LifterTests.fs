@@ -641,6 +641,23 @@ type LifterTests() =
           "ZMM0H := (T_4:I128[127:64])"
           "} // 7" |]
 
+  [<TestMethod>]
+  member _.``[X64] EVEX GFNI affine broadcasts one matrix (1)``() =
+    testX64 "62f3f518ce0211" (* vgf2p8affineqb XMM0, XMM1, [RDX]{1to2}, 0x11 *)
+    <| [| "(7) {"
+          "T_1:I64 := [RDX]:I64"
+          "T_2:I128 := GF2P8AFFINEQB((ZMM1B ++ ZMM1A), (T_1:I64 ++ T_1:I64), \
+                       0x11:I8):I128"
+          "ZMM0A := (T_2:I128[63:0])"
+          "ZMM0B := (T_2:I128[127:64])"
+          "ZMM0C := 0x0:I64"
+          "ZMM0D := 0x0:I64"
+          "ZMM0E := 0x0:I64"
+          "ZMM0F := 0x0:I64"
+          "ZMM0G := 0x0:I64"
+          "ZMM0H := 0x0:I64"
+          "} // 7" |]
+
 #endif
 
 /// The lifter reads the EVEX decorations off the instruction rather than off
