@@ -115,6 +115,22 @@ type BinaryBrewTests() =
     |> Array.sort
     |> Array.toList
 
+  /// Brews the given 32-bit x86 code at address zero, which calls the given
+  /// helper laid at 0x20, past int3 padding.
+  let brewX86WithHelper (code: byte[]) (helper: byte[]) =
+    let pad = Array.create (0x20 - code.Length) 0xccuy
+    let image = Array.concat [ code; pad; helper ]
+    BinaryBrew(BinHandle.LoadRawImage(image, ISA "x86")).Functions
+
+  /// _chkstk of MSVC, which moves the stack pointer down by EAX, touching
+  /// each page on the way, and returns with the stack pointer there.
+  let chkstk =
+    [ "518d4c24042bc81bc0f7d023c88bc42500f0ffff"
+      "3bc8720a8bc159948b00890424c32d0010000085"
+      "00ebe9" ]
+    |> String.concat ""
+    |> ByteArray.ofHexString
+
   /// Makes the status of an x86 function that does not return when its
   /// argument at the given offset on the stack is non-zero.
   let condNoRetOnStack offset =
@@ -790,6 +806,17 @@ type BinaryBrewTests() =
     let code = [| 0xccuy; 0x90uy; 0xc3uy |]
     let fns = BinaryBrew(BinHandle.LoadRawImage(code, ISA "x86")).Functions
     Assert.AreEqual<CFGEdgeKind list>([], edgesFrom fns[0UL] 0UL)
+
+  [<TestMethod>]
+  member _.``BinaryBrew goes on past _chkstk``() =
+    (* mov eax, 0x1000; call _chkstk; add esp, 0x1000; ret. The return of
+       _chkstk pops the address that the call pushed, though from as far down
+       the stack as EAX says. *)
+    let code = ByteArray.ofHexString "b800100000e81600000081c400100000c3"
+    let fns = brewX86WithHelper code chkstk
+    let expected = NotNoRet, 0, true
+    Assert.AreEqual<NonReturningStatus * int * bool>(expected,
+                                                     summarizeCall fns[0UL] 5UL)
 
   [<TestMethod>]
   member _.``BinaryBrew passes the condition of error on to a wrapper``() =
