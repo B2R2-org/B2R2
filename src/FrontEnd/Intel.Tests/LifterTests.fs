@@ -512,6 +512,46 @@ type LifterTests() =
           "BND0A := BND1A"
           "} // 4" |]
 
+  [<TestMethod>]
+  member _.``[X64] EVEX zeroes the upper lanes of XMM16-31 too (1)``() =
+    testX64 "62017c0810c1" (* vmovups XMM24, XMM25 *)
+    <| [| "(6) {"
+          "T_1:I32 := (ZMM25A[31:0])"
+          "T_2:I32 := (ZMM25A[63:32])"
+          "T_3:I32 := (ZMM25B[31:0])"
+          "T_4:I32 := (ZMM25B[63:32])"
+          "ZMM24A := (T_2:I32 ++ T_1:I32)"
+          "ZMM24B := (T_4:I32 ++ T_3:I32)"
+          "ZMM24C := 0x0:I64"
+          "ZMM24D := 0x0:I64"
+          "ZMM24E := 0x0:I64"
+          "ZMM24F := 0x0:I64"
+          "ZMM24G := 0x0:I64"
+          "ZMM24H := 0x0:I64"
+          "} // 6" |]
+
+  [<TestMethod>]
+  member _.``[X64] EVEX zeroes the upper lanes of YMM16-31 too (1)``() =
+    testX64 "62017c2810c1" (* vmovups YMM24, YMM25 *)
+    <| [| "(6) {"
+          "T_1:I32 := (ZMM25A[31:0])"
+          "T_2:I32 := (ZMM25A[63:32])"
+          "T_3:I32 := (ZMM25B[31:0])"
+          "T_4:I32 := (ZMM25B[63:32])"
+          "T_5:I32 := (ZMM25C[31:0])"
+          "T_6:I32 := (ZMM25C[63:32])"
+          "T_7:I32 := (ZMM25D[31:0])"
+          "T_8:I32 := (ZMM25D[63:32])"
+          "ZMM24A := (T_2:I32 ++ T_1:I32)"
+          "ZMM24B := (T_4:I32 ++ T_3:I32)"
+          "ZMM24C := (T_6:I32 ++ T_5:I32)"
+          "ZMM24D := (T_8:I32 ++ T_7:I32)"
+          "ZMM24E := 0x0:I64"
+          "ZMM24F := 0x0:I64"
+          "ZMM24G := 0x0:I64"
+          "ZMM24H := 0x0:I64"
+          "} // 6" |]
+
 #endif
 
 /// The lifter reads the EVEX decorations off the instruction rather than off
