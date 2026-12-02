@@ -552,6 +552,39 @@ type LifterTests() =
           "ZMM24H := 0x0:I64"
           "} // 6" |]
 
+  [<TestMethod>]
+  member _.``[X64] XMM16-31 count as vector registers (1)``() =
+    testX64 "6201fd086ec1" (* vmovq XMM24, R9 *)
+    <| [| "(6) {"
+          "ZMM24A := R9"
+          "ZMM24B := 0x0:I64"
+          "ZMM24C := 0x0:I64"
+          "ZMM24D := 0x0:I64"
+          "ZMM24E := 0x0:I64"
+          "ZMM24F := 0x0:I64"
+          "ZMM24G := 0x0:I64"
+          "ZMM24H := 0x0:I64"
+          "} // 6" |]
+
+  [<TestMethod>]
+  member _.``[X64] XMM16-31 count as vector registers (2)``() =
+    testX64 "62027d0858c1" (* vpbroadcastd XMM24, XMM25 *)
+    <| [| "(6) {"
+          "T_1:I32 := (ZMM25A[31:0])"
+          "T_2:I32 := T_1:I32"
+          "T_3:I32 := T_1:I32"
+          "T_4:I32 := T_1:I32"
+          "T_5:I32 := T_1:I32"
+          "ZMM24A := (T_3:I32 ++ T_2:I32)"
+          "ZMM24B := (T_5:I32 ++ T_4:I32)"
+          "ZMM24C := 0x0:I64"
+          "ZMM24D := 0x0:I64"
+          "ZMM24E := 0x0:I64"
+          "ZMM24F := 0x0:I64"
+          "ZMM24G := 0x0:I64"
+          "ZMM24H := 0x0:I64"
+          "} // 6" |]
+
 #endif
 
 /// The lifter reads the EVEX decorations off the instruction rather than off

@@ -93,6 +93,11 @@ module internal RegisterHelper = begin
     elif regNum <= 0xc1 then Kind.Unclassified
     elif regNum <= 0x159 then Kind.PseudoRegister
     elif regNum <= 0x161 then Kind.OpMaskRegister
+    elif regNum < 0x170 then Kind.Unclassified
+    elif regNum <= 0x17f then Kind.XMM
+    elif regNum <= 0x18f then Kind.YMM
+    elif regNum <= 0x19f then Kind.ZMM
+    elif regNum <= 0x21f then Kind.PseudoRegister
     elif regNum >= 0x22D && regNum <= 0x26C then Kind.GP
     else Kind.Unclassified
 
