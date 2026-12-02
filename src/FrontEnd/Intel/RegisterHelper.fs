@@ -241,7 +241,6 @@ module internal RegisterHelper = begin
     | R.R20D | R.R21D | R.R22D | R.R23D
     | R.R24D | R.R25D | R.R26D | R.R27D
     | R.R28D | R.R29D | R.R30D | R.R31D
-    | R.DR0 | R.DR1 | R.DR2 | R.DR3 | R.DR6 | R.DR7
     | R.EAX | R.EBX | R.ECX | R.EDX
     | R.ESP | R.EBP | R.ESI | R.EDI | R.EIP | R.PKRU
 #if EMULATION
@@ -317,6 +316,7 @@ module internal RegisterHelper = begin
     | R.IDTRLimit | R.GDTRLimit -> 16<rt>
     | R.ESBase | R.CSBase | R.SSBase | R.DSBase | R.FSBase | R.GSBase
     | R.CR0 | R.CR2 | R.CR3 | R.CR4 | R.CR8
+    | R.DR0 | R.DR1 | R.DR2 | R.DR3 | R.DR6 | R.DR7
 #if EMULATION
     (* The operands a lazy flag is remembered with, at the width the
        operation that owes it ran at. *)

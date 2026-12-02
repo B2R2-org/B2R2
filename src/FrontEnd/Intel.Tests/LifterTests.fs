@@ -490,6 +490,20 @@ type LifterTests() =
           ":Exit"
           "ijmp (EIP + 0x2:I32)" |]
 
+  [<TestMethod>]
+  member _.``[X64] Debug registers take all 64 bits (1)``() =
+    testX64 "0f23c0" (* mov DR0, RAX *)
+    <| [| "(3) {"
+          "DR0 := RAX"
+          "} // 3" |]
+
+  [<TestMethod>]
+  member _.``[X64] Debug registers take all 64 bits (2)``() =
+    testX64 "0f21f8" (* mov RAX, DR7 *)
+    <| [| "(3) {"
+          "RAX := DR7"
+          "} // 3" |]
+
 #endif
 
 /// The lifter reads the EVEX decorations off the instruction rather than off

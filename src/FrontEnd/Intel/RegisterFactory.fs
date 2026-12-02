@@ -649,12 +649,12 @@ type RegisterFactory(isa: ISA) =
   let k5 = AST.var 64<rt> (Register.toRegID K5) "K5"
   let k6 = AST.var 64<rt> (Register.toRegID K6) "K6"
   let k7 = AST.var 64<rt> (Register.toRegID K7) "K7"
-  let dr0 = AST.var 32<rt> (Register.toRegID DR0) "DR0"
-  let dr1 = AST.var 32<rt> (Register.toRegID DR1) "DR1"
-  let dr2 = AST.var 32<rt> (Register.toRegID DR2) "DR2"
-  let dr3 = AST.var 32<rt> (Register.toRegID DR3) "DR3"
-  let dr6 = AST.var 32<rt> (Register.toRegID DR6) "DR6"
-  let dr7 = AST.var 32<rt> (Register.toRegID DR7) "DR7"
+  let dr0 = regBasic (Register.toRegID DR0) "DR0"
+  let dr1 = regBasic (Register.toRegID DR1) "DR1"
+  let dr2 = regBasic (Register.toRegID DR2) "DR2"
+  let dr3 = regBasic (Register.toRegID DR3) "DR3"
+  let dr6 = regBasic (Register.toRegID DR6) "DR6"
+  let dr7 = regBasic (Register.toRegID DR7) "DR7"
 
 #if EMULATION
   let ccOp = AST.var 8<rt> (Register.toRegID CCOP) "CCOP"
