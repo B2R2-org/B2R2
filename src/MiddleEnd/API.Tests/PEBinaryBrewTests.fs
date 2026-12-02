@@ -29,6 +29,8 @@ open B2R2
 open B2R2.FrontEnd
 open B2R2.MiddleEnd
 open B2R2.MiddleEnd.ControlFlowGraph
+open B2R2.MiddleEnd.ControlFlowAnalysis
+open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
 /// Tests the CFG recovery of PE images, which MSVC builds.
 [<TestClass>]
@@ -57,3 +59,18 @@ type PEBinaryBrewTests() =
     (* jmp [__imp_exit], which names its slot by an absolute address. *)
     let fns = recover "pe_x86" "x86"
     Assert.AreEqual<NonReturningStatus>(NoRet, fns[0x401cbaUL].NoRet)
+
+  [<TestMethod>]
+  member _.``A PE image takes the identification that finds more``() =
+    let hdl = load "pe_x64" "x64"
+    Assert.AreEqual<bool>(true, IntelFunctionIdentification.IsNeededFor hdl)
+
+  [<TestMethod>]
+  member _.``A function that only data points to starts there``() =
+    (* .rdata of the 32-bit image points to 0x401020, which nothing calls,
+       and a relocation writes the pointer. *)
+    let hdl = load "pe_x86" "x86"
+    let funcId =
+      IntelFunctionIdentification(hdl, ExceptionInfo hdl)
+      :> IFunctionIdentifiable
+    Assert.AreEqual<bool>(true, Array.contains 0x401020UL (funcId.Identify()))

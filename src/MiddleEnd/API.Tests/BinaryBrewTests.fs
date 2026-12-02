@@ -832,6 +832,12 @@ type BinaryBrewTests() =
     Assert.AreEqual<CFGEdgeKind list>([], edgesFrom fns[0UL] 0UL)
 
   [<TestMethod>]
+  member _.``An ELF image whose frames cover its code keeps its own``() =
+    let hdl = BinHandle.LoadFileBytes(readZippedBinary "elf_x64_exec",
+                                      ISA "x64")
+    Assert.AreEqual<bool>(false, IntelFunctionIdentification.IsNeededFor hdl)
+
+  [<TestMethod>]
   member _.``BinaryBrew goes on past _chkstk``() =
     (* mov eax, 0x1000; call _chkstk; add esp, 0x1000; ret. The return of
        _chkstk pops the address that the call pushed, though from as far down
