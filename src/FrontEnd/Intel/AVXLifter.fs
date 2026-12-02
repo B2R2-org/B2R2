@@ -2059,34 +2059,44 @@ let vpminsb ins bld =
 let vpminsd ins bld =
   buildPackedInstr ins bld true 32<rt> SSELifter.opPmins
 
-/// The source lanes a VPMOV extension reads, which follow from where the
-/// operand lives and from how far the extension widens each lane.
+/// Reads the low lanes of a register source from as many of its 64-bit pieces
+/// as they fill. The register is only as wide as those lanes need, which
+/// leaves a ZMM destination with an XMM source wherever a lane more than
+/// doubles.
+let private vpmovRegLanes ins bld srcSz num src =
+  let per = 64<rt> / srcSz
+  let pieces =
+    if num * srcSz <= 128<rt> then
+      let struct (srcB, srcA) = transOpr128 ins bld false src
+      [| srcA; srcB |]
+    else
+      let struct (srcD, srcC, srcB, srcA) = transOpr256 ins bld false src
+      [| srcA; srcB; srcC; srcD |]
+  Array.init num (fun i ->
+    AST.extract pieces[i / per] srcSz (i % per * int srcSz))
+
+/// Reads the source lanes a VPMOV extension widens, one per destination lane.
+/// A memory source is exactly as wide as those lanes; only a doubling one
+/// reads more than a quadword, and it reads it in pieces.
 let private vpmovSrcLanes bld ins srcSz dstSz oprSize src =
   let inline extSrc num s =
     Array.init num (fun i -> AST.extract s srcSz (i * (int srcSz)))
   match src, oprSize with
-  | OprMem(_, _, _, 128<rt>), 128<rt> | OprReg _, 128<rt> ->
-    let struct (_, srcA) = transOpr128 ins bld false src
-    extSrc (oprSize / dstSz) srcA
-  | OprMem(_, _, _, 128<rt>), 256<rt> | OprReg _, 256<rt> ->
+  | OprReg _, _ ->
+    vpmovRegLanes ins bld srcSz (oprSize / dstSz) src
+  | OprMem(_, _, _, 128<rt>), 256<rt> ->
     let sNum = (oprSize / 2) / dstSz
     let struct (srcB, srcA) = transOpr128 ins bld false src
-    if (dstSz / srcSz) = 2 then
-      Array.append (extSrc sNum srcA) (extSrc sNum srcB)
-    else
-      extSrc (sNum * 2) srcA
-  | OprMem(_, _, _, 256<rt>), 512<rt> | OprReg _, 512<rt> ->
+    Array.append (extSrc sNum srcA) (extSrc sNum srcB)
+  | OprMem(_, _, _, 256<rt>), 512<rt> ->
     let sNum = (oprSize / 4) / dstSz
     let struct (srcD, srcC, srcB, srcA) =
       transOpr256 ins bld false src
-    if (dstSz / srcSz) = 2 then
-      Array.concat
-        [| (extSrc sNum srcA)
-           (extSrc sNum srcB)
-           (extSrc sNum srcC)
-           (extSrc sNum srcD) |]
-    else
-      extSrc (sNum * 2) srcA
+    Array.concat
+      [| (extSrc sNum srcA)
+         (extSrc sNum srcB)
+         (extSrc sNum srcC)
+         (extSrc sNum srcD) |]
   | OprMem(_, _, _, memSz), _ ->
     let srcExpr = transOpr ins bld false src
     extSrc (memSz / srcSz) srcExpr

@@ -658,6 +658,20 @@ type LifterTests() =
           "ZMM0H := 0x0:I64"
           "} // 7" |]
 
+  [<TestMethod>]
+  member _.``[X64] EVEX.512 VPMOVZXWQ reads both halves of an XMM (1)``() =
+    testX64 "62f27d4834c1" (* vpmovzxwq ZMM0, XMM1 *)
+    <| [| "(6) {"
+          "ZMM0A := zext:I64((ZMM1A[15:0]))"
+          "ZMM0B := zext:I64((ZMM1A[31:16]))"
+          "ZMM0C := zext:I64((ZMM1A[47:32]))"
+          "ZMM0D := zext:I64((ZMM1A[63:48]))"
+          "ZMM0E := zext:I64((ZMM1B[15:0]))"
+          "ZMM0F := zext:I64((ZMM1B[31:16]))"
+          "ZMM0G := zext:I64((ZMM1B[47:32]))"
+          "ZMM0H := zext:I64((ZMM1B[63:48]))"
+          "} // 6" |]
+
 #endif
 
 /// The lifter reads the EVEX decorations off the instruction rather than off
