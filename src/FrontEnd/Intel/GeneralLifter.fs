@@ -2901,8 +2901,11 @@ let ret (ins: Instruction) bld =
       bld.ConditionCodeOp <- ConditionCodeOp.TraceStart
 #endif
       auxPop oprSize bld t
-      direct sp := sp .+ (AST.zext oprSize src)
-    AST.interjmp t InterJmpKind.IsRet
+      direct sp := sp .+ (AST.zext bld.RegType src)
+    (* An operand-size prefix pops a 16-bit return address, which the jump
+       takes for an address of the word size. *)
+    if oprSize = bld.RegType then AST.interjmp t InterJmpKind.IsRet
+    else AST.interjmp (AST.zext bld.RegType t) InterJmpKind.IsRet
     return NoEndMark
   }
 
