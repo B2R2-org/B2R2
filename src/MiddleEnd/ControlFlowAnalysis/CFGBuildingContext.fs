@@ -94,6 +94,8 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
 
   let mutable unwindingBytes = 0
 
+  let mutable exitDefs: (BinIR.LowUIR.Expr * BinIR.LowUIR.Expr)[] = [||]
+
   let clobberedRegs = HashSet(ClobberedRegisters.ofCallingConvention hdl)
 
   let mutable pointerWrites = lazy UnknownPointerWrites
@@ -279,6 +281,13 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     with get() = unwindingBytes
      and internal set v = unwindingBytes <- v
 
+  /// What this function leaves in the stack pointer and in the registers that
+  /// its callers keep, where the convention and its return instructions do
+  /// not tell, each defined by what it read as it was entered.
+  member _.ExitDefs
+    with get() = exitDefs
+     and internal set v = exitDefs <- v
+
   /// The caller-saved registers that this function may modify. It starts
   /// with every register that the calling convention lets a callee modify,
   /// which is the safe assumption, and the analysis at the end of the
@@ -361,6 +370,7 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     { Status = this.NonReturningStatus
       Unwinding = this.UnwindingBytes
       Clobbered = Set.ofSeq this.ClobberedRegs
+      ExitDefs = this.ExitDefs
       IsExternal = false
       PointerWrites = this.PointerWrites }
 
@@ -390,6 +400,7 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     this.JumpReturns.Clear()
     this.BlocksPastBoundary.Clear()
     this.UnwindingBytes <- 0
+    this.ExitDefs <- [||]
 
   /// Scans basic blocks starting from the given entry points. By discovering
   /// new basic blocks, existing blocks can be divided into multiple blocks, in

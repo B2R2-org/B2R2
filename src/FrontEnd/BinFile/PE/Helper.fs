@@ -128,13 +128,20 @@ let inline isSectionExecutableByIndex pe idx =
   pe.SectionHeaders[idx].SectionCharacteristics.HasFlag
   <| SectionCharacteristics.MemExecute
 
+/// Returns the name that an import goes under: its own, or its ordinal for
+/// one that the library exports by ordinal alone.
+let private importName info =
+  match info with
+  | ByOrdinal(ord, _) -> $"[{ord.ToString()}]"
+  | ByName(_, fname, _) -> fname
+
 let getImportTable pe =
   [| for KeyValue(addr, info) in pe.ImportedSymbols.Value do
-       let name, dllname =
+       let dllname =
          match info with
-         | ByOrdinal(ord, dll) -> $"[{ord.ToString()}]", dll
-         | ByName(_, fname, dll) -> fname, dll
-       { Name = name
+         | ByOrdinal(_, dll) -> dll
+         | ByName(_, _, dll) -> dll
+       { Name = importName info
          LibraryName = dllname
          TrampolineAddress = None
          TableAddress = addrFromRVA pe.BaseAddr addr } |]
@@ -143,6 +150,14 @@ let getImportTable pe =
 let isImportTable pe addr =
   let rva = int (addr - pe.BaseAddr)
   pe.ImportedSymbols.Value.ContainsKey rva
+
+/// Finds the name of the import that the loader binds the IAT slot at the
+/// given address to.
+let tryFindImportName pe addr =
+  let rva = int (addr - pe.BaseAddr)
+  match pe.ImportedSymbols.Value.TryGetValue rva with
+  | true, info -> Some(importName info)
+  | false, _ -> None
 
 let getSecPermission (chr: SectionCharacteristics) =
   let x = if chr.HasFlag SectionCharacteristics.MemExecute then 1 else 0

@@ -289,11 +289,13 @@ type BBLFactory(hdl: BinHandle,
     | [] ->
       addIRBBL liftedInss lblMap prevInsNdx prevStmtNdx None
 
+  /// Lifts the block at the given leader, which becomes a leader only once it
+  /// is lifted, as a scan skips a leader for the block that it stands for.
   let liftBlock leaderAddr instrs insCount =
     assert (insCount <> 0)
-    addInterInstructionLeader leaderAddr
     let arr = Array.zeroCreate insCount
     let arr = liftAndFill leaderAddr arr instrs (insCount - 1)
+    addInterInstructionLeader leaderAddr
     let struct (lblMap, intraLeaders) = scanIntraLeaders arr
     if intraLeaders.Count = 0 then
       let ppoint = ProgramPoint(leaderAddr, 0)

@@ -236,6 +236,37 @@ type PETests() =
         .CopyTo(bytes, tblOffset + 16 + i * 16)
     bytes
 
+  /// Points the C++ frame that .pdata lists first at a FuncInfo4 laid in the
+  /// room .rdata holds past what it maps, whose one try block names a handler
+  /// map in the last five bytes of the file: a count of one, and the header of
+  /// a record whose handler RVA the file ends before.
+  static let withCutHandlerMap (bytes: byte[]) =
+    let bytes = Array.copy bytes
+    let hdrs = Header.parse bytes (BinReader.Init Endian.Little)
+    let secs = hdrs.SectionHeaders
+    let toOffset rva =
+      let sec = secs[PEUtils.findMappedSectionIndex secs rva]
+      rva - sec.VirtualAddress + sec.PointerToRawData
+    let putInt (v: int) (offset: int) =
+      BitConverter.GetBytes(v).CopyTo(bytes, offset)
+    let opt = Option.get hdrs.OptionalHeader
+    let pdata = opt.Directory DirectoryKind.ExceptionTable
+    let unwind = toOffset (BitConverter.ToInt32(bytes, toOffset pdata.RVA + 8))
+    let handlerData = unwind + 4 + ((int bytes[unwind + 2] + 1) &&& ~~~1) * 2
+    let rdata = secs |> Array.find (fun s -> s.Name = ".rdata")
+    let room = PEUtils.alignUp rdata.VirtualSize 16
+    let funcInfoRVA = rdata.VirtualAddress + room
+    let tryMapRVA = funcInfoRVA + 16
+    let last = secs |> Array.maxBy _.PointerToRawData
+    let mapRVA = last.VirtualAddress + last.SizeOfRawData - 5
+    putInt funcInfoRVA (handlerData + 4)
+    bytes[toOffset funcInfoRVA] <- 0x10uy
+    putInt tryMapRVA (toOffset funcInfoRVA + 1)
+    bytes[toOffset tryMapRVA] <- 0x02uy
+    putInt mapRVA (toOffset tryMapRVA + 4)
+    bytes[toOffset mapRVA] <- 0x02uy
+    bytes
+
   /// Every fixture of a format other than PE, read out of its archive. The
   /// entry inside is named after the archive itself, but for the two formats
   /// that give it an extension of its own.
@@ -699,6 +730,14 @@ type PETests() =
                     relocs.TryComputeRelocationValue 0x140001290UL)
 
   [<TestMethod>]
+  member _.``[PE] x64 an IAT slot resolves to the import it binds``() =
+    let relocs = (x64File :> IBinFile).Relocations.Value
+    Assert.AreEqual(Ok(BinRelocationValue.Bound "QueryPerformanceCounter"),
+                    relocs.TryResolveRelocationValue 0x140002000UL)
+    Assert.AreEqual(Ok(BinRelocationValue.Rebased 0x140001630UL),
+                    relocs.TryResolveRelocationValue 0x140002150UL)
+
+  [<TestMethod>]
   member _.``[PE] x64 exception table is parsed from .pdata``() =
     let frames = (x64File :> IBinFile).ExceptionTable.Value.Frames
     Assert.AreEqual<bool>(true, frames.Length > 0)
@@ -742,6 +781,19 @@ type PETests() =
       |> Array.groupBy (fun h -> h.BlockStart, h.BlockEnd)
       |> Array.exists (fun (_, hs) -> hs.Length >= 2)
     Assert.AreEqual<bool>(true, multiCatch)
+
+  [<TestMethod>]
+  member _.``[PE] x64 a handler map that the file cuts off names none``() =
+    (* GS handler data, which is a frame offset, reads as a FuncInfo RVA too,
+       and what it lands on can run past the end of the file. *)
+    let bytes =
+      ZIPReader.readBytes PEBinary "pe_x64_exc.zip" "pe_x64_exc.exe"
+      |> withCutHandlerMap
+    let file = PEBinFile("pe_x64_exc.exe", bytes, None, [||]) :> IBinFile
+    let frame =
+      file.ExceptionTable.Value.Frames
+      |> Seq.find (fun f -> f.FunctionStart = 0x140001000UL)
+    Assert.AreEqual<int>(0, frame.Handlers.Length)
 
   [<TestMethod>]
   member _.``[PE] x64 FH3 C++ catch handlers are parsed``() =

@@ -74,6 +74,18 @@ type BBLScanTests() =
     | Ok _ -> Assert.Fail "Expected the scan to fail again"
     | Error e -> Assert.AreEqual<ErrorCase>(ErrorCase.ParsingFailure, e)
 
+  (* The same goes for a block that parses but cannot be lifted. *)
+  [<TestMethod>]
+  member _.``Scan Of An Unliftable Block Fails Every Time``() =
+    let failing =
+      { new BinLifter.IIRBlockOptimizable with
+          member _.Optimize _ = raise (System.InvalidOperationException()) }
+    let bblFactory = BBLFactory(hdl, instrs, failing)
+    bblFactory.ScanBBLs [| 0x0UL |] |> ignore
+    match bblFactory.ScanBBLs [| 0x0UL |] with
+    | Ok _ -> Assert.Fail "Expected the scan to fail again"
+    | Error e -> Assert.AreEqual<ErrorCase>(ErrorCase.ParsingFailure, e)
+
   [<TestMethod>]
   member _.``Separate Scans Keep Temporary Definitions Distinct``() =
     (* Two independent blocks, each containing ADD EAX, EBX; RET. *)

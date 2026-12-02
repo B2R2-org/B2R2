@@ -45,6 +45,7 @@ type ExternalFnCFGBuilder
     { Status = noretStatus
       Unwinding = 0
       Clobbered = Set.ofSeq (ClobberedRegisters.ofCallingConvention hdl)
+      ExitDefs = [||]
       IsExternal = true
       PointerWrites = UnknownPointerWrites }
 

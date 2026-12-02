@@ -263,6 +263,9 @@ type PEBinFile private(path, bytes: byte[], baseAddrOpt, pdb) =
 
   let relocIndex = lazy (Relocation.build bytes pe)
 
+  let computeRelocationValue relocAddr =
+    Relocation.tryComputeRelocationValue bytes pe relocIndex.Value relocAddr
+
   let relocations =
     Some { new IRelocationTable with
       member _.Relocations = relocIndex.Value.Relocations
@@ -271,11 +274,17 @@ type PEBinFile private(path, bytes: byte[], baseAddrOpt, pdb) =
         relocIndex.Value.Addresses.Contains addr
 
       member _.TryComputeRelocationValue relocAddr =
-        Relocation.tryComputeRelocationValue bytes pe relocIndex.Value relocAddr
+        computeRelocationValue relocAddr
 
+      (* The loader binds an IAT slot to the import it stands for, as it
+         binds a GOT slot of an ELF image, though no relocation names it. *)
       member _.TryResolveRelocationValue relocAddr =
-        Relocation.tryComputeRelocationValue bytes pe relocIndex.Value relocAddr
-        |> Result.map BinRelocationValue.Rebased
+        match tryFindImportName pe relocAddr with
+        | Some name ->
+          Ok(BinRelocationValue.Bound name)
+        | None ->
+          computeRelocationValue relocAddr
+          |> Result.map BinRelocationValue.Rebased
 
       member _.TryGetInternalFunctionAddr _relocAddr =
         Error ErrorCase.SymbolNotFound

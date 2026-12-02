@@ -154,6 +154,17 @@ type LifterTests() =
           "!!UnsupportedInstruction"
           "} // 1" |]
 
+  (* An operand-size prefix makes RET pop a 16-bit address, which the jump
+     takes for one of the word size, while the stack pointer stays 64 bits. *)
+  [<TestMethod>]
+  member _.``[X64] RET with an operand-size prefix lift Test (1)``() =
+    testX64 "66C20500"
+    <| [| "(4) {"
+          "T_1:I16 := [RSP]:I16"
+          "RSP := (RSP + 0x2:I64)"
+          "RSP := (RSP + 0x5:I64)"
+          "ijmp zext:I64(T_1:I16)" |]
+
   (* Intel reserves four encodings so that they always fault, and what they
      mean is the fault: an emulator has to raise it, and an analysis reading
      one has reached code that never runs. Only UD2 used to say so; the other

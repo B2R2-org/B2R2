@@ -115,6 +115,55 @@ type BinaryBrewTests() =
     |> Array.sort
     |> Array.toList
 
+  /// Brews the given 32-bit x86 code with the identification of Intel code
+  /// that frames leave uncovered.
+  let brewX86Uncovered (code: byte[]) =
+    let hdl = BinHandle.LoadRawImage(code, ISA "x86")
+    let funcId =
+      IntelFunctionIdentification(hdl, ExceptionInfo hdl)
+      :> IFunctionIdentifiable
+    BinaryBrew(hdl, funcId, CFGRecovery()).Functions
+
+  /// Brews the given 32-bit x86 code at address zero, which calls the given
+  /// helper laid at 0x20, past int3 padding.
+  let brewX86WithHelper (code: byte[]) (helper: byte[]) =
+    let pad = Array.create (0x20 - code.Length) 0xccuy
+    let image = Array.concat [ code; pad; helper ]
+    BinaryBrew(BinHandle.LoadRawImage(image, ISA "x86")).Functions
+
+  /// _chkstk of MSVC, which moves the stack pointer down by EAX, touching
+  /// each page on the way, and returns with the stack pointer there.
+  let chkstk =
+    [ "518d4c24042bc81bc0f7d023c88bc42500f0ffff"
+      "3bc8720a8bc159948b00890424c32d0010000085"
+      "00ebe9" ]
+    |> String.concat ""
+    |> ByteArray.ofHexString
+
+  /// __SEH_prolog4 of MSVC, which sets up the frame of its caller, as large as
+  /// the caller passes on the stack, and returns with the stack pointer below.
+  let sehProlog4 =
+    [ "68253b420064ff35000000008b442410896c2410"
+      "8d6c24102be0535657a1c0e143003145fc33c550"
+      "8965e8ff75f88b45fcc745fcfeffffff8945f88d"
+      "45f064a300000000c3" ]
+    |> String.concat ""
+    |> ByteArray.ofHexString
+
+  /// Finds the registers that the summary of the callee of the call at
+  /// callAddr defines.
+  let definedByCallee (fn: Function) callAddr =
+    let callee =
+      fn.CFG.FindVertexBy(fun v ->
+        v.VData.Internals.IsAbstract
+        && v.VData.Internals.PPoint.CallSite = Some(LeafCallSite callAddr))
+    callee.VData.Internals.AbstractContent.Rundown
+    |> Array.choose (fun stmt ->
+      match stmt with
+      | BinIR.LowUIR.Put(Dst = BinIR.LowUIR.Var(Name = name)) -> Some name
+      | _ -> None)
+    |> Set.ofArray
+
   /// Makes the status of an x86 function that does not return when its
   /// argument at the given offset on the stack is non-zero.
   let condNoRetOnStack offset =
@@ -784,6 +833,58 @@ type BinaryBrewTests() =
     Assert.AreEqual<CFGEdgeKind list>([ InterJmpEdge ], edgesFrom fns[0UL] 0UL)
 
   [<TestMethod>]
+  member _.``BinaryBrew goes on past no breakpoint``() =
+    (* MSVC lays int3 right past a call that never returns, and the data of a
+       jump table may follow, which no code reaches. *)
+    let code = [| 0xccuy; 0x90uy; 0xc3uy |]
+    let fns = BinaryBrew(BinHandle.LoadRawImage(code, ISA "x86")).Functions
+    Assert.AreEqual<CFGEdgeKind list>([], edgesFrom fns[0UL] 0UL)
+
+  [<TestMethod>]
+  member _.``Code past the int3 that pads a function starts one``() =
+    (* ret; int3 x 15; mov eax, 1; ret. *)
+    let padding = String.replicate 15 "cc"
+    let code = ByteArray.ofHexString ("c3" + padding + "b801000000c3")
+    let fns = brewX86Uncovered code
+    Assert.AreEqual<bool>(true, Seq.contains 0x10UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``Code past an unresolved jump starts no function``() =
+    (* jmp eax; int3 x 14; mov eax, 1; ret: the jump may go there. *)
+    let padding = String.replicate 14 "cc"
+    let code = ByteArray.ofHexString ("ffe0" + padding + "b801000000c3")
+    let fns = brewX86Uncovered code
+    Assert.AreEqual<bool>(false, Seq.contains 0x10UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``An ELF image whose frames cover its code keeps its own``() =
+    let hdl = BinHandle.LoadFileBytes(readZippedBinary "elf_x64_exec",
+                                      ISA "x64")
+    Assert.AreEqual<bool>(false, IntelFunctionIdentification.IsNeededFor hdl)
+
+  [<TestMethod>]
+  member _.``BinaryBrew goes on past _chkstk``() =
+    (* mov eax, 0x1000; call _chkstk; add esp, 0x1000; ret. The return of
+       _chkstk pops the address that the call pushed, though from as far down
+       the stack as EAX says. *)
+    let code = ByteArray.ofHexString "b800100000e81600000081c400100000c3"
+    let fns = brewX86WithHelper code chkstk
+    let expected = NotNoRet, 0, true
+    Assert.AreEqual<NonReturningStatus * int * bool>(expected,
+                                                     summarizeCall fns[0UL] 5UL)
+
+  [<TestMethod>]
+  member _.``BinaryBrew takes the frame that __SEH_prolog4 sets up``() =
+    (* push 8; push 0x100; call __SEH_prolog4; ret. The caller goes on in the
+       frame that the helper sets up, at EBP. *)
+    let code = ByteArray.ofHexString "6a086800010000e814000000c3"
+    let fns = brewX86WithHelper code sehProlog4
+    let defined = definedByCallee fns[0UL] 7UL
+    Assert.AreEqual<NonReturningStatus>(NotNoRet, fns[0x20UL].NoRet)
+    Assert.AreEqual<Set<string>>(set [ "EBP"; "ESP" ],
+                                 Set.intersect defined (set [ "EBP"; "ESP" ]))
+
+  [<TestMethod>]
   member _.``BinaryBrew passes the condition of error on to a wrapper``() =
     (* wrap hands its first argument to error as the status, so it returns
        when, and only when, that argument is zero. *)
@@ -994,6 +1095,7 @@ type BinaryBrewTests() =
         { Status = ctx.NonReturningStatus
           Unwinding = ctx.UnwindingBytes
           Clobbered = Set.ofSeq ctx.ClobberedRegs
+          ExitDefs = ctx.ExitDefs
           IsExternal = false
           PointerWrites = ctx.PointerWrites })
       |> Array.toList
@@ -1072,6 +1174,7 @@ type BinaryBrewTests() =
         "Callers"
         "ClobberedRegs"
         "EntryMode"
+        "ExitDefs"
         "ExnInfo"
         "FunctionAddress"
         "FunctionName"

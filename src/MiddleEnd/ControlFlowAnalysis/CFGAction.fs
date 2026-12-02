@@ -25,6 +25,7 @@
 namespace B2R2.MiddleEnd.ControlFlowAnalysis
 
 open B2R2
+open B2R2.BinIR.LowUIR
 open B2R2.MiddleEnd.ControlFlowGraph
 
 /// Represents an action that our CFG reconstruction algorithm consumes. Each
@@ -87,6 +88,11 @@ and CalleeInfo =
     Unwinding: int
     /// The caller-saved registers that the callee may modify.
     Clobbered: Set<RegisterID>
+    /// What the callee leaves in the stack pointer and in the registers that
+    /// callers keep, each defined by what the callee read as it was entered,
+    /// where the convention and its return instructions do not tell. They
+    /// tell for nearly every callee, which has none.
+    ExitDefs: (Expr * Expr)[]
     /// Whether the callee is an external function.
     IsExternal: bool
     /// What the callee writes through the pointers it gets.
@@ -98,6 +104,7 @@ with
     { Status = UnknownNoRet
       Unwinding = 0
       Clobbered = Set.empty
+      ExitDefs = [||]
       IsExternal = false
       PointerWrites = UnknownPointerWrites }
 
