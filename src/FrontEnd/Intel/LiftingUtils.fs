@@ -381,21 +381,23 @@ let opMaskVar bld (ins: Instruction) =
 /// so reading the operand reads exactly what the hardware reads, and every
 /// lane is a copy of it. The element need not be as wide as the lane -- a
 /// converting instruction reads a narrower one -- so the two are related here
-/// rather than assumed equal.
+/// rather than assumed equal. Nor need it be as narrow: a dot product or a
+/// complex multiply reads its doubleword in bytes or words, so a wider element
+/// is split into packs, low first, and the packs repeat.
 let private broadcastToArr ins bld packSz oprSize elemSz opr =
   let elem = tmpVar bld elemSz
   append bld {
     direct elem := transOpr ins bld false opr
   }
-  let lane =
-    if elemSz = packSz then
-      elem
-    elif elemSz < packSz then
-      Array.create (packSz / elemSz) elem |> AST.revConcat
-    else
-      (* No encoding reads an element wider than the lane it fills. *)
-      raise InvalidOperandSizeException
-  Array.create (oprSize / packSz) lane
+  if elemSz > packSz then
+    let per = elemSz / packSz
+    let pack i = AST.extract elem packSz (i % per * int packSz)
+    Array.init (oprSize / packSz) pack
+  else
+    let lane =
+      if elemSz = packSz then elem
+      else Array.create (packSz / elemSz) elem |> AST.revConcat
+    Array.create (oprSize / packSz) lane
 
 /// Splits each chunk into packSz-wide packs, chunk by chunk, into one array.
 /// The chunks come low first, which is the order the packs go in.

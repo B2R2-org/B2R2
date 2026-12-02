@@ -672,6 +672,35 @@ type LifterTests() =
           "ZMM0H := zext:I64((ZMM1B[63:48]))"
           "} // 6" |]
 
+  [<TestMethod>]
+  member _.``[X64] EVEX VPDPWSSD splits a broadcast dword into words (1)``() =
+    testX64 "62f275185201" (* vpdpwssd XMM0, XMM1, dword ptr [RCX]{1to4} *)
+    <| [| "(6) {"
+          "T_1:I32 := (ZMM0A[31:0])"
+          "T_2:I32 := (ZMM0A[63:32])"
+          "T_3:I32 := (ZMM0B[31:0])"
+          "T_4:I32 := (ZMM0B[63:32])"
+          "T_5:I32 := [RCX]:I32"
+          "ZMM0A := ((((sext:I64(T_2:I32) + (sext:I64((ZMM1A[47:32])) * \
+                     sext:I64((T_5:I32[15:0])))) + (sext:I64((ZMM1A[63:48])) \
+                     * sext:I64((T_5:I32[31:16]))))[31:0]) ++ \
+                     (((sext:I64(T_1:I32) + (sext:I64((ZMM1A[15:0])) * \
+                     sext:I64((T_5:I32[15:0])))) + (sext:I64((ZMM1A[31:16])) \
+                     * sext:I64((T_5:I32[31:16]))))[31:0]))"
+          "ZMM0B := ((((sext:I64(T_4:I32) + (sext:I64((ZMM1B[47:32])) * \
+                     sext:I64((T_5:I32[15:0])))) + (sext:I64((ZMM1B[63:48])) \
+                     * sext:I64((T_5:I32[31:16]))))[31:0]) ++ \
+                     (((sext:I64(T_3:I32) + (sext:I64((ZMM1B[15:0])) * \
+                     sext:I64((T_5:I32[15:0])))) + (sext:I64((ZMM1B[31:16])) \
+                     * sext:I64((T_5:I32[31:16]))))[31:0]))"
+          "ZMM0C := 0x0:I64"
+          "ZMM0D := 0x0:I64"
+          "ZMM0E := 0x0:I64"
+          "ZMM0F := 0x0:I64"
+          "ZMM0G := 0x0:I64"
+          "ZMM0H := 0x0:I64"
+          "} // 6" |]
+
 #endif
 
 /// The lifter reads the EVEX decorations off the instruction rather than off
