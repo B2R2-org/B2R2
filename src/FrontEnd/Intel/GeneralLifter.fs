@@ -784,6 +784,13 @@ let private bndmov64 (ins: Instruction) bld =
 let private bndmov32Aux (ins: Instruction) bld =
   let struct (dst, src) = getTwoOprs ins
   match dst, src with
+  | OprReg _, OprReg _ ->
+    let struct (dst1, dst2) = transOpr128 ins bld false dst
+    let struct (src1, src2) = transOpr128 ins bld false src
+    append bld {
+      direct dst1 := src1
+      direct dst2 := src2
+    }
   | OprReg _, OprMem _ ->
     let struct (dst1, dst2) = transOpr128 ins bld false dst
     let src = transOpr ins bld false src

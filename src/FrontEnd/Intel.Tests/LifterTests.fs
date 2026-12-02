@@ -504,6 +504,14 @@ type LifterTests() =
           "RAX := DR7"
           "} // 3" |]
 
+  [<TestMethod>]
+  member _.``[X86] BNDMOV copies a whole bound register (1)``() =
+    testX86 "660f1ac1" (* bndmov BND0, BND1 *)
+    <| [| "(4) {"
+          "BND0B := BND1B"
+          "BND0A := BND1A"
+          "} // 4" |]
+
 #endif
 
 /// The lifter reads the EVEX decorations off the instruction rather than off
