@@ -51,3 +51,9 @@ type PEBinaryBrewTests() =
     (* UCRT exports terminate, which no ELF library names so. *)
     let fns = recover "pe_x64" "x64"
     Assert.AreEqual<NonReturningStatus>(NoRet, fns[0x140001b96UL].NoRet)
+
+  [<TestMethod>]
+  member _.``A 32-bit thunk through the IAT to exit never returns``() =
+    (* jmp [__imp_exit], which names its slot by an absolute address. *)
+    let fns = recover "pe_x86" "x86"
+    Assert.AreEqual<NonReturningStatus>(NoRet, fns[0x401cbaUL].NoRet)

@@ -464,8 +464,17 @@ module internal CFGRecoveryCommon =
     | Error _ ->
       None
 
+  /// Checks if the loader binds the slot at the given address to an import.
+  let isImportSlot (ctx: CFGBuildingContext<_, _>) slot =
+    match BinFileOps.tryResolveRelocationValue ctx.BinHandle.File slot with
+    | Ok(BinFile.BinRelocationValue.Bound _) -> true
+    | _ -> false
+
   /// Resolves a call whose target is loaded from a PC-relative relocation
-  /// slot.
+  /// slot, or from an absolute slot that the loader binds to an import, as
+  /// 32-bit x86 code calls through the IAT of a PE image. An absolute slot
+  /// that the loader only rebases may hold a variable that the code writes,
+  /// so what the loader puts there says nothing of the call.
   let tryHandleRelocationBackedCall ctx cfgRec rules srcVertex isTailCall e =
     match e with
     | Load(Addr = BinOp(Op = BinOpType.ADD
@@ -476,6 +485,8 @@ module internal CFGRecoveryCommon =
       let srcBBL: ILowUIRBasicBlock = (srcVertex: IVertex<_>).VData
       let slot = srcBBL.LastInstruction.Address + bv.ToUInt64()
       tryHandleSlotCall ctx cfgRec rules srcVertex isTailCall slot
+    | Load(Addr = Num(Value = bv)) when isImportSlot ctx (bv.ToUInt64()) ->
+      tryHandleSlotCall ctx cfgRec rules srcVertex isTailCall (bv.ToUInt64())
     | _ ->
       None
 
