@@ -81,3 +81,10 @@ type PEBinaryBrewTests() =
        as an immediate that a relocation writes. *)
     let fns = recover "pe_x86" "x86"
     Assert.AreEqual<bool>(true, Seq.contains 0x401830UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``A function past the padding of the one before it starts there``() =
+    (* Only the unwind data of other functions names the thunk at 0x140001b00,
+       which follows int3 padding. *)
+    let fns = recover "pe_x64" "x64"
+    Assert.AreEqual<bool>(true, Seq.contains 0x140001b00UL fns.Addresses)

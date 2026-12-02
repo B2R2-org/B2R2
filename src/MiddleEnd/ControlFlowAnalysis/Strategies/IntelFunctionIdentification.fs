@@ -38,11 +38,15 @@ open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies.FunctionIdentificationCommon
 /// none, the leaf functions of a 64-bit one, whose .pdata names only the
 /// functions that touch the stack, and an ELF image built without unwind
 /// tables. It takes what the binary tells, as FunctionIdentification does,
-/// and then the code that pointers lead to, where its code starts cleanly, as
-/// IntelCode tells, and no frame that the binary tells of covers it. The
-/// pointers are those that the relocations of the binary write in its data,
-/// and the code addresses that recovered code takes, never those that a sweep
-/// of the code reads, as a word of a jump table reads as one too.
+/// and then the code that pointers lead to, and the code that follows the
+/// functions that the recovery has built past the padding that MSVC lays
+/// between functions, where a function starts even if nothing reaches it, as
+/// one that the linker keeps does. A function starts there only where its
+/// code starts cleanly, as IntelCode tells, and no frame that the binary
+/// tells of covers it. The pointers are those that the relocations of the
+/// binary write in its data, and the code addresses that recovered code
+/// takes, never those that a sweep of the code reads, as a word of a jump
+/// table reads as one too.
 type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   let metadata = FunctionIdentification(hdl, exnInfo) :> IFunctionIdentifiable
 
@@ -133,6 +137,92 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     |> Array.filter (fun addr ->
       not (AddrRangeUnion.containsAddr addr covered) && startsCleanly addr)
 
+  /// Returns the blocks that the recovery has built for the given function
+  /// from its entry up to the given next entry.
+  let findOwnBlocks (fn: Function) next =
+    fn.CFG.Vertices
+    |> Array.map (fun v -> v.VData.Internals)
+    |> Array.filter (fun blk ->
+      not blk.IsAbstract
+      && fn.EntryPoint <= blk.Range.Min
+      && blk.Range.Min < next)
+
+  /// Skips the jump tables of the given function that lie at the given
+  /// address, as MSVC lays those of 32-bit code right past the code.
+  let rec skipTables (fn: Function) (addr: Addr) =
+    fn.JumpTables
+    |> Array.tryFind (fun t -> t.TableAddress = addr && t.NumEntries > 0)
+    |> function
+      | Some t -> skipTables fn (addr + uint64 (t.NumEntries * t.EntrySize))
+      | None -> addr
+
+  /// Skips the int3 that pads code from the given address on, up to the given
+  /// next entry, returning where the padding ends and how long it runs.
+  let rec skipInt3 next (addr: Addr) count =
+    if addr >= next then
+      addr, count
+    else
+      match hdl.TryReadUInt(addr, 1) with
+      | Ok 0xccUL -> skipInt3 next (addr + 1UL) (count + 1)
+      | _ -> addr, count
+
+  /// Tells whether the given blocks branch to the given address or past it,
+  /// before the given next entry, or end with an indirect jump that the
+  /// function has not resolved to a table, which may go anywhere: then the
+  /// code there may yet turn out to be their own.
+  let mayReach (fn: Function) (blocks: ILowUIRBasicBlock[]) start next =
+    let tables = fn.JumpTables |> Array.map (fun t -> t.InsAddr) |> HashSet
+    blocks
+    |> Array.exists (fun blk ->
+      let ins = blk.LastInstruction
+      match ins.DirectBranchTarget() with
+      | true, target ->
+        start <= target && target < next
+      | false, _ ->
+        ins.IsIndirectBranch && not ins.IsCall && not ins.IsRET
+        && not (tables.Contains ins.Address))
+
+  /// Finds where the function that follows the given one starts, if one does
+  /// past the int3 that MSVC pads functions with, right past the code that
+  /// the given one has built and its jump tables, before the next entry, in
+  /// code that no function covers: the code there has to lie at a word
+  /// boundary, past fewer than sixteen bytes of padding, as the alignment of
+  /// a function asks, start cleanly, hold no relocation, which marks data
+  /// among the code, and lie where no code of the given one may reach.
+  let tryFindStartPast covered (fn: Function, next) =
+    match findOwnBlocks fn next with
+    | [||] ->
+      None
+    | own ->
+      let codeEnd =
+        own
+        |> Array.map (fun blk ->
+          let ins = blk.LastInstruction
+          ins.Address + uint64 ins.Length)
+        |> Array.max
+      let start, padding = skipInt3 next (skipTables fn codeEnd) 0
+      let isRelocated () =
+        match file.Relocations with
+        | Some relocs -> relocs.IsRelocationAddr start
+        | None -> false
+      let isStart =
+        padding > 0
+        && padding < 16
+        && start % 4UL = 0UL
+        && start < next
+        && isCodePointer start
+        && not (AddrRangeUnion.containsAddr start covered)
+        && not (isRelocated ())
+        && not (mayReach fn own start next)
+        && startsCleanly start
+      if isStart then Some start else None
+
+  /// Finds where the functions that follow the given ones start, which covers
+  /// functions that nothing calls or points to, such as dead code that a
+  /// linker keeps.
+  let findNextStarts internals covered =
+    withNextEntries internals |> Array.choose (tryFindStartPast covered)
+
   /// Checks if the Intel code of the given binary needs this identification:
   /// that of a PE image, whose frames, if any, leave leaf functions out, and
   /// that of an ELF image whose frames leave code uncovered, as one built
@@ -152,4 +242,6 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     member _.IdentifyMore recovered =
       let internals = recovered |> Array.filter (fun fn -> not fn.IsExternal)
       let covered = coverOf internals
-      findTakenEntries internals covered
+      Array.append (findTakenEntries internals covered)
+                   (findNextStarts internals covered)
+      |> Array.distinct

@@ -115,6 +115,15 @@ type BinaryBrewTests() =
     |> Array.sort
     |> Array.toList
 
+  /// Brews the given 32-bit x86 code with the identification of Intel code
+  /// that frames leave uncovered.
+  let brewX86Uncovered (code: byte[]) =
+    let hdl = BinHandle.LoadRawImage(code, ISA "x86")
+    let funcId =
+      IntelFunctionIdentification(hdl, ExceptionInfo hdl)
+      :> IFunctionIdentifiable
+    BinaryBrew(hdl, funcId, CFGRecovery()).Functions
+
   /// Brews the given 32-bit x86 code at address zero, which calls the given
   /// helper laid at 0x20, past int3 padding.
   let brewX86WithHelper (code: byte[]) (helper: byte[]) =
@@ -830,6 +839,22 @@ type BinaryBrewTests() =
     let code = [| 0xccuy; 0x90uy; 0xc3uy |]
     let fns = BinaryBrew(BinHandle.LoadRawImage(code, ISA "x86")).Functions
     Assert.AreEqual<CFGEdgeKind list>([], edgesFrom fns[0UL] 0UL)
+
+  [<TestMethod>]
+  member _.``Code past the int3 that pads a function starts one``() =
+    (* ret; int3 x 15; mov eax, 1; ret. *)
+    let padding = String.replicate 15 "cc"
+    let code = ByteArray.ofHexString ("c3" + padding + "b801000000c3")
+    let fns = brewX86Uncovered code
+    Assert.AreEqual<bool>(true, Seq.contains 0x10UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``Code past an unresolved jump starts no function``() =
+    (* jmp eax; int3 x 14; mov eax, 1; ret: the jump may go there. *)
+    let padding = String.replicate 14 "cc"
+    let code = ByteArray.ofHexString ("ffe0" + padding + "b801000000c3")
+    let fns = brewX86Uncovered code
+    Assert.AreEqual<bool>(false, Seq.contains 0x10UL fns.Addresses)
 
   [<TestMethod>]
   member _.``An ELF image whose frames cover its code keeps its own``() =
