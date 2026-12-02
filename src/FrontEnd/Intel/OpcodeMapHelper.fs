@@ -358,8 +358,8 @@ let inline vlOk (st: byref<ParsingState>) (m: byte) (rc: bool) (vl: RegType) =
   if st.EvexB && isReg m then rc
   else vl = 0<rt> || st.VL = vl
 
-/// The width of one element an embedded broadcast reads: the operand's, or
-/// REX.W's word where the operand declared none.
+/// The element width disp8*N scales by: the broadcast width the operand
+/// declares, or REX.W's word where it declares none.
 let inline private bcstElemSz (st: byref<ParsingState>) (bcst: RegType) =
   if bcst <> 0<rt> then bcst
   elif REXPrefix.hasW st.REX then 64<rt>
@@ -425,12 +425,15 @@ let uncompressed (st: byref<ParsingState>) (tt: TupleType) bcst memSz disp =
     struct (disp, memSz)
 
 /// A memory operand under an EVEX prefix: the displacement is compressed and
-/// a broadcast narrows the width to one element.
+/// a broadcast narrows the width to one element. EVEX.b on an operand that
+/// declares no broadcast width is #UD, as nothing else can be meant by it.
 let oprMemE span (st: byref<ParsingState>) regs sc dispSz memSz tt bcst =
   let inline make disp (sz: RegType) flags =
     Operand(OperandKind.Mem, disp, regs, uint16 (int sz), flags)
-  if dispSz = 0 then
-    if st.EvexB then make 0L (bcstElemSz &st bcst) sc
+  if st.EvexB && bcst = 0<rt> then
+    raise ParsingFailureException
+  elif dispSz = 0 then
+    if st.EvexB then make 0L bcst sc
     else make 0L memSz sc
   elif dispSz = 1 then
     let disp = readSigned span &st 1
@@ -438,7 +441,7 @@ let oprMemE span (st: byref<ParsingState>) regs sc dispSz memSz tt bcst =
     make disp memSz (sc ||| 4uy)
   elif dispSz = 4 && st.EvexB then
     let disp = readSigned span &st 4
-    make disp (bcstElemSz &st bcst) (sc ||| 4uy)
+    make disp bcst (sc ||| 4uy)
   else
     let disp = readSigned span &st dispSz
     make disp memSz (sc ||| 4uy)

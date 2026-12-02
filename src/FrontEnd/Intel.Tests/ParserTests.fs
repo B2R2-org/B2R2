@@ -2357,6 +2357,17 @@ type ParserTests() =
     let ins = parseX64 "62f16c1858cb" (* vaddps zmm1, zmm2, zmm3{rn-sae} *)
     Assert.AreEqual<RegType voption>(ValueNone, ins.BroadcastElemSize)
 
+  (* On a memory form EVEX.b can only mean a broadcast, and an instruction
+     whose memory operand offers none is #UD with it set: XED's memory rows
+     of such instructions require BCRC=0. *)
+  [<TestMethod>]
+  member _.``EVEX b on a memory form without a broadcast is invalid (1)``() =
+    testX64Invalid "62f16d18fc08" (* vpaddb xmm1, xmm2, [rax] with b *)
+
+  [<TestMethod>]
+  member _.``EVEX b on a memory form without a broadcast is invalid (2)``() =
+    testX64Invalid "62f16e185808" (* vaddss xmm1, xmm2, [rax] with b *)
+
   (* EVEX.b on a register form spends L'L under either reading, so the length
      is 512 whatever L'L holds. L'L is 00 here, which would be 128 bits if the
      bit had not been spent -- the assembler will not encode a {sae} form at
