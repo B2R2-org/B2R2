@@ -146,41 +146,53 @@ let vsqrtpd ins bld =
     fillZeroFromVLToMaxVL bld dst oprSz 512
   }
 
-/// A VEX form whose operation is answered by a host call, over one 128-bit
-/// lane or two: the call takes a lane at a time, so a 256-bit form makes two
-/// of them and the lanes share nothing. A VEX.128 form clears everything above
-/// the lane it writes.
-///
-/// The AES rounds and the field multiply are both of this shape, and both make
-/// the same call the legacy encodings make.
-let private vexLaneCall (ins: Instruction) bld name =
+/// Reads the 64-bit pieces of a vector operand of the given width, low piece
+/// first.
+let private piecesOf ins bld oprSz opr =
+  match oprSz with
+  | 128<rt> ->
+    let struct (oB, oA) = transOpr128 ins bld false opr
+    [| oA; oB |]
+  | 256<rt> ->
+    let struct (oD, oC, oB, oA) = transOpr256 ins bld false opr
+    [| oA; oB; oC; oD |]
+  | 512<rt> ->
+    let struct (oH, oG, oF, oE, oD, oC, oB, oA) =
+      transOpr512 ins bld false opr
+    [| oA; oB; oC; oD; oE; oF; oG; oH |]
+  | _ ->
+    raise InvalidOperandSizeException
+
+/// Reads the 128-bit lanes of a vector operand of the given width, low lane
+/// first.
+let private lanesOf ins bld oprSz opr =
+  let p = piecesOf ins bld oprSz opr
+  Array.init (p.Length / 2) (fun i -> AST.concat p[2 * i + 1] p[2 * i])
+
+/// Lifts a form whose operation a host call answers per 128-bit lane: each
+/// call takes the lane of both sources, then the arguments every lane shares,
+/// and the lanes share nothing else. Whatever lies above the vector length
+/// comes back zero.
+let private laneCalls (ins: Instruction) bld name dst s1 s2 shared =
   lift bld ins {
-    let struct (dst, src1, src2) = getThreeOprs ins
     let oprSz = getOperationSize ins
-    match oprSz with
-    | 128<rt> ->
-      let struct (dstB, dstA) = transOpr128 ins bld false dst
-      let struct (aB, aA) = transOpr128 ins bld false src1
-      let struct (bB, bA) = transOpr128 ins bld false src2
-      let t = tmpVar bld 128<rt>
-      direct t := AST.app name [ AST.concat aB aA; AST.concat bB bA ] 128<rt>
-      direct dstA := AST.xtlo 64<rt> t
-      direct dstB := AST.xthi 64<rt> t
-    | 256<rt> ->
-      let struct (dstD, dstC, dstB, dstA) = transOpr256 ins bld false dst
-      let struct (a4, a3, a2, a1) = transOpr256 ins bld false src1
-      let struct (b4, b3, b2, b1) = transOpr256 ins bld false src2
-      let struct (lo, hi) = tmpVars2 bld 128<rt>
-      direct lo := AST.app name [ AST.concat a2 a1; AST.concat b2 b1 ] 128<rt>
-      direct hi := AST.app name [ AST.concat a4 a3; AST.concat b4 b3 ] 128<rt>
-      direct dstA := AST.xtlo 64<rt> lo
-      direct dstB := AST.xthi 64<rt> lo
-      direct dstC := AST.xtlo 64<rt> hi
-      direct dstD := AST.xthi 64<rt> hi
-    | _ ->
-      raise InvalidOperandSizeException
+    let a = lanesOf ins bld oprSz s1
+    let b = lanesOf ins bld oprSz s2
+    let d = piecesOf ins bld oprSz dst
+    let t = Array.init a.Length (fun _ -> tmpVar bld 128<rt>)
+    for i in 0 .. t.Length - 1 do
+      direct t[i] := AST.app name (a[i] :: b[i] :: shared) 128<rt>
+    for i in 0 .. t.Length - 1 do
+      direct d[2 * i] := AST.xtlo 64<rt> t[i]
+      direct d[2 * i + 1] := AST.xthi 64<rt> t[i]
     fillZeroFromVLToMaxVL bld dst oprSz 512
   }
+
+/// Lifts the AES rounds and the field multiply, a call per lane each, which
+/// is the same call the legacy encodings make.
+let private vexLaneCall (ins: Instruction) bld name =
+  let struct (dst, src1, src2) = getThreeOprs ins
+  laneCalls ins bld name dst src1 src2 []
 
 let vaesenc ins bld = vexLaneCall ins bld "AESENC"
 
@@ -190,41 +202,12 @@ let vaesdec ins bld = vexLaneCall ins bld "AESDEC"
 
 let vaesdeclast ins bld = vexLaneCall ins bld "AESDECLAST"
 
-/// The GFNI affine transforms in their VEX forms: a call per 128-bit lane,
-/// each lane meeting the matrix quadwords of its own lane, with the immediate
-/// the same throughout.
+/// Lifts the GFNI affine transforms: a call per lane, each lane meeting the
+/// matrix quadwords of its own lane, with the immediate the same throughout.
 let private vgfniAffine (ins: Instruction) bld name =
-  lift bld ins {
-    let struct (dst, s1, s2, imm) = getDstSrcsImm ins
-    let oprSz = getOperationSize ins
-    let control = numU64 (uint64 (getImmValue imm) &&& 0xFFUL) 8<rt>
-    match oprSz with
-    | 128<rt> ->
-      let struct (dstB, dstA) = transOpr128 ins bld false dst
-      let struct (aB, aA) = transOpr128 ins bld false s1
-      let struct (bB, bA) = transOpr128 ins bld false s2
-      let t = tmpVar bld 128<rt>
-      let args = [ AST.concat aB aA; AST.concat bB bA; control ]
-      direct t := AST.app name args 128<rt>
-      direct dstA := AST.xtlo 64<rt> t
-      direct dstB := AST.xthi 64<rt> t
-    | 256<rt> ->
-      let struct (dstD, dstC, dstB, dstA) = transOpr256 ins bld false dst
-      let struct (a4, a3, a2, a1) = transOpr256 ins bld false s1
-      let struct (b4, b3, b2, b1) = transOpr256 ins bld false s2
-      let struct (lo, hi) = tmpVars2 bld 128<rt>
-      let loArgs = [ AST.concat a2 a1; AST.concat b2 b1; control ]
-      let hiArgs = [ AST.concat a4 a3; AST.concat b4 b3; control ]
-      direct lo := AST.app name loArgs 128<rt>
-      direct hi := AST.app name hiArgs 128<rt>
-      direct dstA := AST.xtlo 64<rt> lo
-      direct dstB := AST.xthi 64<rt> lo
-      direct dstC := AST.xtlo 64<rt> hi
-      direct dstD := AST.xthi 64<rt> hi
-    | _ ->
-      raise InvalidOperandSizeException
-    fillZeroFromVLToMaxVL bld dst oprSz 512
-  }
+  let struct (dst, s1, s2, imm) = getDstSrcsImm ins
+  let control = numU64 (uint64 (getImmValue imm) &&& 0xFFUL) 8<rt>
+  laneCalls ins bld name dst s1 s2 [ control ]
 
 let vgf2p8mulb ins bld = vexLaneCall ins bld "GF2P8MULB"
 

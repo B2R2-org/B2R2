@@ -601,6 +601,46 @@ type LifterTests() =
           "ZMM24H := 0x0:I64"
           "} // 6" |]
 
+  [<TestMethod>]
+  member _.``[X64] EVEX.512 AES rounds call once per lane (1)``() =
+    testX64 "62f27548dcc2" (* vaesenc ZMM0, ZMM1, ZMM2 *)
+    <| [| "(6) {"
+          "T_1:I128 := AESENC((ZMM1B ++ ZMM1A), (ZMM2B ++ ZMM2A)):I128"
+          "T_2:I128 := AESENC((ZMM1D ++ ZMM1C), (ZMM2D ++ ZMM2C)):I128"
+          "T_3:I128 := AESENC((ZMM1F ++ ZMM1E), (ZMM2F ++ ZMM2E)):I128"
+          "T_4:I128 := AESENC((ZMM1H ++ ZMM1G), (ZMM2H ++ ZMM2G)):I128"
+          "ZMM0A := (T_1:I128[63:0])"
+          "ZMM0B := (T_1:I128[127:64])"
+          "ZMM0C := (T_2:I128[63:0])"
+          "ZMM0D := (T_2:I128[127:64])"
+          "ZMM0E := (T_3:I128[63:0])"
+          "ZMM0F := (T_3:I128[127:64])"
+          "ZMM0G := (T_4:I128[63:0])"
+          "ZMM0H := (T_4:I128[127:64])"
+          "} // 6" |]
+
+  [<TestMethod>]
+  member _.``[X64] EVEX.512 GFNI affine calls once per lane (1)``() =
+    testX64 "62f3f548cec211" (* vgf2p8affineqb ZMM0, ZMM1, ZMM2, 0x11 *)
+    <| [| "(7) {"
+          "T_1:I128 := GF2P8AFFINEQB((ZMM1B ++ ZMM1A), (ZMM2B ++ ZMM2A), \
+                       0x11:I8):I128"
+          "T_2:I128 := GF2P8AFFINEQB((ZMM1D ++ ZMM1C), (ZMM2D ++ ZMM2C), \
+                       0x11:I8):I128"
+          "T_3:I128 := GF2P8AFFINEQB((ZMM1F ++ ZMM1E), (ZMM2F ++ ZMM2E), \
+                       0x11:I8):I128"
+          "T_4:I128 := GF2P8AFFINEQB((ZMM1H ++ ZMM1G), (ZMM2H ++ ZMM2G), \
+                       0x11:I8):I128"
+          "ZMM0A := (T_1:I128[63:0])"
+          "ZMM0B := (T_1:I128[127:64])"
+          "ZMM0C := (T_2:I128[63:0])"
+          "ZMM0D := (T_2:I128[127:64])"
+          "ZMM0E := (T_3:I128[63:0])"
+          "ZMM0F := (T_3:I128[127:64])"
+          "ZMM0G := (T_4:I128[63:0])"
+          "ZMM0H := (T_4:I128[127:64])"
+          "} // 7" |]
+
 #endif
 
 /// The lifter reads the EVEX decorations off the instruction rather than off
