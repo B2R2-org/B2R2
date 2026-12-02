@@ -74,3 +74,10 @@ type PEBinaryBrewTests() =
       IntelFunctionIdentification(hdl, ExceptionInfo hdl)
       :> IFunctionIdentifiable
     Assert.AreEqual<bool>(true, Array.contains 0x401020UL (funcId.Identify()))
+
+  [<TestMethod>]
+  member _.``A function whose address code pushes starts there``() =
+    (* The filter at 0x401830 is only pushed, for SetUnhandledExceptionFilter,
+       as an immediate that a relocation writes. *)
+    let fns = recover "pe_x86" "x86"
+    Assert.AreEqual<bool>(true, Seq.contains 0x401830UL fns.Addresses)

@@ -34,8 +34,8 @@ open B2R2.FrontEnd.BinLifter
 open B2R2.FrontEnd.Intel
 
 /// Provides what the function identification of Intel code reads off the code
-/// itself: whether the code at an address may start a function, and what pads
-/// code.
+/// itself: whether the code at an address may start a function, what pads
+/// code, and which code addresses instructions take.
 [<RequireQualifiedAccess>]
 module internal IntelCode =
   /// The most instructions that the check of a start goes through.
@@ -183,3 +183,24 @@ module internal IntelCode =
       checkLead hdl lu allowed written temps 0 addr
     | _ ->
       false
+
+  /// Returns the code address that the given instruction takes, if it takes
+  /// one: what LEA puts together through RIP, on x64, or an immediate that a
+  /// relocation of the given file writes, on x86, as code passes a callback.
+  let tryTakenAddress (file: BinFile.IBinFile) (ins: IInstruction) =
+    let ins = ins :?> Instruction
+    let next = ins.Address + uint64 ins.Length
+    let isRelocated () =
+      match file.Relocations with
+      | Some relocs ->
+        [ ins.Address .. next - 1UL ] |> List.exists relocs.IsRelocationAddr
+      | None ->
+        false
+    match ins.Opcode, ins.Operands with
+    | Opcode.LEA, TwoOperands(_, OprMem(ValueSome Register.RIP, _, disp, _)) ->
+      disp |> ValueOption.map (fun d -> next + uint64 d) |> ValueOption.toOption
+    | _, OneOperand(OprImm(v, _))
+    | _, TwoOperands(_, OprImm(v, _)) when isRelocated () ->
+      Some(uint64 v)
+    | _ ->
+      None

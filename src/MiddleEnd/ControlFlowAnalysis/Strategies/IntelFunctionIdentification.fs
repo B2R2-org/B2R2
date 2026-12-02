@@ -25,9 +25,11 @@
 namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
 open System.Collections.Generic
+open System.Runtime.CompilerServices
 open B2R2
 open B2R2.FrontEnd
 open B2R2.FrontEnd.BinFile
+open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.MiddleEnd.ControlFlowAnalysis
 open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies.FunctionIdentificationCommon
 
@@ -36,9 +38,11 @@ open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies.FunctionIdentificationCommon
 /// none, the leaf functions of a 64-bit one, whose .pdata names only the
 /// functions that touch the stack, and an ELF image built without unwind
 /// tables. It takes what the binary tells, as FunctionIdentification does,
-/// and then the code that the pointers that the relocations of the binary
-/// write in its data lead to, where its code starts cleanly, as IntelCode
-/// tells, and no frame that the binary tells of covers it.
+/// and then the code that pointers lead to, where its code starts cleanly, as
+/// IntelCode tells, and no frame that the binary tells of covers it. The
+/// pointers are those that the relocations of the binary write in its data,
+/// and the code addresses that recovered code takes, never those that a sweep
+/// of the code reads, as a word of a jump table reads as one too.
 type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   let metadata = FunctionIdentification(hdl, exnInfo) :> IFunctionIdentifiable
 
@@ -107,6 +111,28 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     | None ->
       [||]
 
+  /// Returns the code addresses that the code that the recovery has built for
+  /// the function takes.
+  let readTakenAddresses (fn: Function) =
+    fn.CFG.Vertices
+    |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+    |> Array.collect (fun v -> v.VData.Internals.Instructions)
+    |> Array.choose (IntelCode.tryTakenAddress file)
+    |> Array.filter isCodePointer
+    |> Array.distinct
+
+  /// The code addresses that each recovered function takes, by its CFG.
+  let takenByCFG = ConditionalWeakTable<LowUIRCFG, _>()
+
+  /// Returns the code addresses that the given recovered functions take, where
+  /// the code starts cleanly and no recovered function covers it.
+  let findTakenEntries internals covered =
+    internals
+    |> Array.collect (readOnce takenByCFG readTakenAddresses)
+    |> Array.distinct
+    |> Array.filter (fun addr ->
+      not (AddrRangeUnion.containsAddr addr covered) && startsCleanly addr)
+
   /// Checks if the Intel code of the given binary needs this identification:
   /// that of a PE image, whose frames, if any, leave leaf functions out, and
   /// that of an ELF image whose frames leave code uncovered, as one built
@@ -123,5 +149,7 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       Array.append (metadata.Identify()) (findDataPointers ())
       |> Array.distinct
 
-    member _.IdentifyMore _ =
-      [||]
+    member _.IdentifyMore recovered =
+      let internals = recovered |> Array.filter (fun fn -> not fn.IsExternal)
+      let covered = coverOf internals
+      findTakenEntries internals covered
