@@ -35,13 +35,14 @@ open B2R2.MiddleEnd.ConcEval
 open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.MiddleEnd.ControlFlowAnalysis
 
-/// Provides whether the return of a function goes back to its caller, for a
-/// function whose return moves the stack pointer by what its caller passes,
-/// so that the block of the return alone cannot tell where the return goes:
-/// _chkstk of MSVC takes the amount in EAX, and __SEH_prolog4 takes it on the
-/// stack. The paths to such a return are evaluated in terms of what the
-/// function reads as it is entered, which tells whether the return pops what
-/// the call left on the stack after all.
+/// Provides what a function leaves as it returns, for a function whose return
+/// moves the stack pointer by what its caller passes, so that the block of the
+/// return alone cannot tell where the return goes: _chkstk of MSVC takes the
+/// amount in EAX, and __SEH_prolog4 takes it on the stack. The paths to such a
+/// return are evaluated in terms of what the function reads as it is entered,
+/// which tells whether the return goes back to the caller after all, and what
+/// the function leaves in its stack pointer and in the registers its callers
+/// keep.
 [<RequireQualifiedAccess>]
 module internal ExitEvaluation =
   /// Bounds the number of vertices of a function whose paths are evaluated,
@@ -88,7 +89,10 @@ module internal ExitEvaluation =
   /// Represents what a function leaves as it returns through its exits.
   type private ExitState =
     { /// Whether every path to the exits returns to the caller.
-      Returns: bool }
+      Returns: bool
+      StackPointer: LinearValue
+      /// What the registers that callers keep hold.
+      Saved: (RegisterID * LinearValue) list }
 
   /// Checks if the return instruction that ends the given vertex reads the
   /// register with the given ID.
@@ -469,10 +473,22 @@ module internal ExitEvaluation =
     else
       None
 
+  /// Gives the value that every one of the given values agrees on, if any.
+  let private agree values =
+    match List.distinct values with
+    | [ v ] -> v
+    | _ -> Unknown
+
   /// Combines the states that the paths leave the exits in.
-  let private combine (states: State list) =
+  let private combine env (states: State list) =
+    let hdl = env.Hdl
     { Returns =
-        states |> List.forall (fun st -> st.Target = entryOf (EntrySlot 0L)) }
+        states |> List.forall (fun st -> st.Target = entryOf (EntrySlot 0L))
+      StackPointer =
+        states |> List.map (fun st -> readReg st env.SP) |> agree
+      Saved =
+        [ for rid in hdl.Conventions.Calling.CalleeSavedRegisters do
+            rid, states |> List.map (fun st -> readReg st rid) |> agree ] }
 
   let private makeEnv (hdl: BinHandle) =
     { Hdl = hdl
@@ -490,7 +506,7 @@ module internal ExitEvaluation =
       |> List.map (evaluatePaths env g root)
       |> List.fold (fun acc s -> Option.map2 (@) acc s) (Some [])
       |> Option.filter (List.isEmpty >> not)
-      |> Option.map combine
+      |> Option.map (combine env)
     | _ ->
       None
 
@@ -500,3 +516,91 @@ module internal ExitEvaluation =
   let returnsToCaller ctx v =
     not (hasUndecidableReturnTarget ctx v)
     || (tryEvaluate ctx [ v ] |> Option.exists _.Returns)
+
+  /// Gets the vertices that return to the caller, through a return
+  /// instruction, unless a gap analysis made them.
+  let private findReturns (ctx: CFGBuildingContext<_, _>) =
+    ctx.CFG.Exits
+    |> Array.filter (fun v ->
+      let blk = v.VData.Internals
+      not blk.IsAbstract
+      && ctx.Returns blk
+      && not (ctx.GapAnalysisVertices.Contains blk.PPoint))
+    |> Array.toList
+
+  /// Converts the given value, in terms of what the function read as it was
+  /// entered, to an expression of the caller, past the call, where every
+  /// register still holds what the function read.
+  let private toExpr env v =
+    let hdl = env.Hdl
+    let rt = WordSize.toRegType hdl.ISA.WordSize
+    let sp = hdl.RegisterFactory.GetRegVar env.SP
+    let num (n: int64) = AST.num (BitVector(uint64 n, rt))
+    let atom ev =
+      match ev with
+      | EntryReg rid ->
+        hdl.RegisterFactory.GetRegVar rid
+      | EntrySlot k ->
+        AST.load hdl.ISA.Endian rt (AST.binop BinOpType.ADD sp (num k))
+    let addTerm acc ev k =
+      match k with
+      | 1L ->
+        AST.binop BinOpType.ADD acc (atom ev)
+      | -1L ->
+        AST.binop BinOpType.SUB acc (atom ev)
+      | _ ->
+        AST.binop BinOpType.ADD acc (AST.binop BinOpType.MUL (atom ev) (num k))
+    match v with
+    | Linear(terms, c) -> Map.fold addTerm (num c) terms
+    | Unknown -> Terminator.impossible ()
+
+  let private reads (rid: RegisterID) e =
+    let rset = RegisterSet()
+    AST.updateRegsUses rset e
+    rset.Contains(int rid)
+
+  /// Orders the given definitions so that one that reads a register comes
+  /// before the one that writes it, giving none where they read each other's.
+  let rec private orderDefs acc defs =
+    match defs with
+    | [] ->
+      Some(List.rev acc)
+    | _ ->
+      let isReadByOthers (rid, _) =
+        defs |> List.exists (fun (other, e) -> other <> rid && reads rid e)
+      match defs |> List.tryFind (isReadByOthers >> not) with
+      | Some((rid, _) as def) ->
+        orderDefs (def :: acc) (List.filter (fun (r, _) -> r <> rid) defs)
+      | None ->
+        None
+
+  /// Makes the definitions of what the given state leaves in the stack
+  /// pointer, and in each register that callers keep but the function changes
+  /// to a value it knows, ordered so that each reads what the function read.
+  let private toExitDefs env st =
+    let hdl = env.Hdl
+    let changed (rid, v) = v <> Unknown && v <> entryOf (EntryReg rid)
+    (env.SP, st.StackPointer) :: List.filter changed st.Saved
+    |> List.map (fun (rid, v) -> rid, toExpr env v)
+    |> orderDefs []
+    |> Option.map (List.map (fun (rid, e) ->
+      hdl.RegisterFactory.GetRegVar rid, e))
+    |> Option.map Array.ofList
+    |> Option.defaultValue [||]
+
+  /// Computes what the function of the given context leaves in its stack
+  /// pointer and in the registers that its callers keep, for a function whose
+  /// returns are ones whose target the block alone cannot tell, as
+  /// definitions in terms of what the function read as it was entered. A
+  /// function whose returns tell gets none, the convention and its return
+  /// instructions then telling what it leaves.
+  let computeExitDefs (ctx: CFGBuildingContext<_, _>) =
+    let returns = findReturns ctx
+    if List.exists (hasUndecidableReturnTarget ctx) returns then
+      match tryEvaluate ctx returns with
+      | Some st when st.Returns && st.StackPointer <> Unknown ->
+        toExitDefs (makeEnv ctx.BinHandle) st
+      | _ ->
+        [||]
+    else
+      [||]

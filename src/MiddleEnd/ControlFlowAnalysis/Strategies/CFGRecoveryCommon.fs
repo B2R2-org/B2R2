@@ -998,6 +998,7 @@ module internal CFGRecoveryCommon =
         { Status = NotNoRet
           Unwinding = 0
           Clobbered = ClobberedRegisters.ofCallingConvention ctx.BinHandle
+          ExitDefs = [||]
           IsExternal = false
           PointerWrites = UnknownPointerWrites }
       cfgRec.Summarizer.Summarize(ctx, callee, selfInfo, lastIns)
@@ -1573,6 +1574,7 @@ module internal CFGRecoveryCommon =
     ICFGAnalysis.run { Context = ctx } postAnalysis
     let newNoRetStatus = ctx.NonReturningStatus
     ctx.UnwindingBytes <- cfgRec.Summarizer.ComputeUnwindingAmount ctx
+    ctx.ExitDefs <- ExitEvaluation.computeExitDefs ctx
     match oldNoRetStatus, newNoRetStatus with
     | NoRet, NotNoRet
     | NoRet, ConditionalNoRet _ -> MoveOnButReloadCallers oldNoRetStatus

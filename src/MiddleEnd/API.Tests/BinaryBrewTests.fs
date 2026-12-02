@@ -131,6 +131,30 @@ type BinaryBrewTests() =
     |> String.concat ""
     |> ByteArray.ofHexString
 
+  /// __SEH_prolog4 of MSVC, which sets up the frame of its caller, as large as
+  /// the caller passes on the stack, and returns with the stack pointer below.
+  let sehProlog4 =
+    [ "68253b420064ff35000000008b442410896c2410"
+      "8d6c24102be0535657a1c0e143003145fc33c550"
+      "8965e8ff75f88b45fcc745fcfeffffff8945f88d"
+      "45f064a300000000c3" ]
+    |> String.concat ""
+    |> ByteArray.ofHexString
+
+  /// Finds the registers that the summary of the callee of the call at
+  /// callAddr defines.
+  let definedByCallee (fn: Function) callAddr =
+    let callee =
+      fn.CFG.FindVertexBy(fun v ->
+        v.VData.Internals.IsAbstract
+        && v.VData.Internals.PPoint.CallSite = Some(LeafCallSite callAddr))
+    callee.VData.Internals.AbstractContent.Rundown
+    |> Array.choose (fun stmt ->
+      match stmt with
+      | BinIR.LowUIR.Put(Dst = BinIR.LowUIR.Var(Name = name)) -> Some name
+      | _ -> None)
+    |> Set.ofArray
+
   /// Makes the status of an x86 function that does not return when its
   /// argument at the given offset on the stack is non-zero.
   let condNoRetOnStack offset =
@@ -819,6 +843,17 @@ type BinaryBrewTests() =
                                                      summarizeCall fns[0UL] 5UL)
 
   [<TestMethod>]
+  member _.``BinaryBrew takes the frame that __SEH_prolog4 sets up``() =
+    (* push 8; push 0x100; call __SEH_prolog4; ret. The caller goes on in the
+       frame that the helper sets up, at EBP. *)
+    let code = ByteArray.ofHexString "6a086800010000e814000000c3"
+    let fns = brewX86WithHelper code sehProlog4
+    let defined = definedByCallee fns[0UL] 7UL
+    Assert.AreEqual<NonReturningStatus>(NotNoRet, fns[0x20UL].NoRet)
+    Assert.AreEqual<Set<string>>(set [ "EBP"; "ESP" ],
+                                 Set.intersect defined (set [ "EBP"; "ESP" ]))
+
+  [<TestMethod>]
   member _.``BinaryBrew passes the condition of error on to a wrapper``() =
     (* wrap hands its first argument to error as the status, so it returns
        when, and only when, that argument is zero. *)
@@ -1029,6 +1064,7 @@ type BinaryBrewTests() =
         { Status = ctx.NonReturningStatus
           Unwinding = ctx.UnwindingBytes
           Clobbered = Set.ofSeq ctx.ClobberedRegs
+          ExitDefs = ctx.ExitDefs
           IsExternal = false
           PointerWrites = ctx.PointerWrites })
       |> Array.toList
@@ -1107,6 +1143,7 @@ type BinaryBrewTests() =
         "Callers"
         "ClobberedRegs"
         "EntryMode"
+        "ExitDefs"
         "ExnInfo"
         "FunctionAddress"
         "FunctionName"
