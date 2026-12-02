@@ -730,6 +730,14 @@ type PETests() =
                     relocs.TryComputeRelocationValue 0x140001290UL)
 
   [<TestMethod>]
+  member _.``[PE] x64 an IAT slot resolves to the import it binds``() =
+    let relocs = (x64File :> IBinFile).Relocations.Value
+    Assert.AreEqual(Ok(BinRelocationValue.Bound "QueryPerformanceCounter"),
+                    relocs.TryResolveRelocationValue 0x140002000UL)
+    Assert.AreEqual(Ok(BinRelocationValue.Rebased 0x140001630UL),
+                    relocs.TryResolveRelocationValue 0x140002150UL)
+
+  [<TestMethod>]
   member _.``[PE] x64 exception table is parsed from .pdata``() =
     let frames = (x64File :> IBinFile).ExceptionTable.Value.Frames
     Assert.AreEqual<bool>(true, frames.Length > 0)
