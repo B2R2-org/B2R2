@@ -594,6 +594,22 @@ type RegisterFactory(isa: ISA) =
   let xmm13 = AST.concat zmm13b zmm13a
   let xmm14 = AST.concat zmm14b zmm14a
   let xmm15 = AST.concat zmm15b zmm15a
+  let xmm16 = AST.concat zmm16b zmm16a
+  let xmm17 = AST.concat zmm17b zmm17a
+  let xmm18 = AST.concat zmm18b zmm18a
+  let xmm19 = AST.concat zmm19b zmm19a
+  let xmm20 = AST.concat zmm20b zmm20a
+  let xmm21 = AST.concat zmm21b zmm21a
+  let xmm22 = AST.concat zmm22b zmm22a
+  let xmm23 = AST.concat zmm23b zmm23a
+  let xmm24 = AST.concat zmm24b zmm24a
+  let xmm25 = AST.concat zmm25b zmm25a
+  let xmm26 = AST.concat zmm26b zmm26a
+  let xmm27 = AST.concat zmm27b zmm27a
+  let xmm28 = AST.concat zmm28b zmm28a
+  let xmm29 = AST.concat zmm29b zmm29a
+  let xmm30 = AST.concat zmm30b zmm30a
+  let xmm31 = AST.concat zmm31b zmm31a
   let ymm0 = reg256 zmm0a zmm0b zmm0c zmm0d
   let ymm1 = reg256 zmm1a zmm1b zmm1c zmm1d
   let ymm2 = reg256 zmm2a zmm2b zmm2c zmm2d
@@ -610,6 +626,22 @@ type RegisterFactory(isa: ISA) =
   let ymm13 = reg256 zmm13a zmm13b zmm13c zmm13d
   let ymm14 = reg256 zmm14a zmm14b zmm14c zmm14d
   let ymm15 = reg256 zmm15a zmm15b zmm15c zmm15d
+  let ymm16 = reg256 zmm16a zmm16b zmm16c zmm16d
+  let ymm17 = reg256 zmm17a zmm17b zmm17c zmm17d
+  let ymm18 = reg256 zmm18a zmm18b zmm18c zmm18d
+  let ymm19 = reg256 zmm19a zmm19b zmm19c zmm19d
+  let ymm20 = reg256 zmm20a zmm20b zmm20c zmm20d
+  let ymm21 = reg256 zmm21a zmm21b zmm21c zmm21d
+  let ymm22 = reg256 zmm22a zmm22b zmm22c zmm22d
+  let ymm23 = reg256 zmm23a zmm23b zmm23c zmm23d
+  let ymm24 = reg256 zmm24a zmm24b zmm24c zmm24d
+  let ymm25 = reg256 zmm25a zmm25b zmm25c zmm25d
+  let ymm26 = reg256 zmm26a zmm26b zmm26c zmm26d
+  let ymm27 = reg256 zmm27a zmm27b zmm27c zmm27d
+  let ymm28 = reg256 zmm28a zmm28b zmm28c zmm28d
+  let ymm29 = reg256 zmm29a zmm29b zmm29c zmm29d
+  let ymm30 = reg256 zmm30a zmm30b zmm30c zmm30d
+  let ymm31 = reg256 zmm31a zmm31b zmm31c zmm31d
   let zmm0 = reg512 zmm0a zmm0b zmm0c zmm0d zmm0e zmm0f zmm0g zmm0h
   let zmm1 = reg512 zmm1a zmm1b zmm1c zmm1d zmm1e zmm1f zmm1g zmm1h
   let zmm2 = reg512 zmm2a zmm2b zmm2c zmm2d zmm2e zmm2f zmm2g zmm2h
@@ -626,6 +658,22 @@ type RegisterFactory(isa: ISA) =
   let zmm13 = reg512 zmm13a zmm13b zmm13c zmm13d zmm13e zmm13f zmm13g zmm13h
   let zmm14 = reg512 zmm14a zmm14b zmm14c zmm14d zmm14e zmm14f zmm14g zmm14h
   let zmm15 = reg512 zmm15a zmm15b zmm15c zmm15d zmm15e zmm15f zmm15g zmm15h
+  let zmm16 = reg512 zmm16a zmm16b zmm16c zmm16d zmm16e zmm16f zmm16g zmm16h
+  let zmm17 = reg512 zmm17a zmm17b zmm17c zmm17d zmm17e zmm17f zmm17g zmm17h
+  let zmm18 = reg512 zmm18a zmm18b zmm18c zmm18d zmm18e zmm18f zmm18g zmm18h
+  let zmm19 = reg512 zmm19a zmm19b zmm19c zmm19d zmm19e zmm19f zmm19g zmm19h
+  let zmm20 = reg512 zmm20a zmm20b zmm20c zmm20d zmm20e zmm20f zmm20g zmm20h
+  let zmm21 = reg512 zmm21a zmm21b zmm21c zmm21d zmm21e zmm21f zmm21g zmm21h
+  let zmm22 = reg512 zmm22a zmm22b zmm22c zmm22d zmm22e zmm22f zmm22g zmm22h
+  let zmm23 = reg512 zmm23a zmm23b zmm23c zmm23d zmm23e zmm23f zmm23g zmm23h
+  let zmm24 = reg512 zmm24a zmm24b zmm24c zmm24d zmm24e zmm24f zmm24g zmm24h
+  let zmm25 = reg512 zmm25a zmm25b zmm25c zmm25d zmm25e zmm25f zmm25g zmm25h
+  let zmm26 = reg512 zmm26a zmm26b zmm26c zmm26d zmm26e zmm26f zmm26g zmm26h
+  let zmm27 = reg512 zmm27a zmm27b zmm27c zmm27d zmm27e zmm27f zmm27g zmm27h
+  let zmm28 = reg512 zmm28a zmm28b zmm28c zmm28d zmm28e zmm28f zmm28g zmm28h
+  let zmm29 = reg512 zmm29a zmm29b zmm29c zmm29d zmm29e zmm29f zmm29g zmm29h
+  let zmm30 = reg512 zmm30a zmm30b zmm30c zmm30d zmm30e zmm30f zmm30g zmm30h
+  let zmm31 = reg512 zmm31a zmm31b zmm31c zmm31d zmm31e zmm31f zmm31g zmm31h
   let bnd0a = AST.var 64<rt> (Register.toRegID BND0A) "BND0A"
   let bnd0b = AST.var 64<rt> (Register.toRegID BND0B) "BND0B"
   let bnd1a = AST.var 64<rt> (Register.toRegID BND1A) "BND1A"
@@ -1502,6 +1550,86 @@ type RegisterFactory(isa: ISA) =
         assert64Bit wordSize
 #endif
         xmm15
+      | R.XMM16 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        xmm16
+      | R.XMM17 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        xmm17
+      | R.XMM18 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        xmm18
+      | R.XMM19 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        xmm19
+      | R.XMM20 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        xmm20
+      | R.XMM21 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        xmm21
+      | R.XMM22 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        xmm22
+      | R.XMM23 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        xmm23
+      | R.XMM24 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        xmm24
+      | R.XMM25 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        xmm25
+      | R.XMM26 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        xmm26
+      | R.XMM27 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        xmm27
+      | R.XMM28 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        xmm28
+      | R.XMM29 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        xmm29
+      | R.XMM30 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        xmm30
+      | R.XMM31 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        xmm31
       | R.YMM0 ->
         ymm0
       | R.YMM1 ->
@@ -1558,6 +1686,86 @@ type RegisterFactory(isa: ISA) =
         assert64Bit wordSize
 #endif
         ymm15
+      | R.YMM16 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        ymm16
+      | R.YMM17 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        ymm17
+      | R.YMM18 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        ymm18
+      | R.YMM19 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        ymm19
+      | R.YMM20 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        ymm20
+      | R.YMM21 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        ymm21
+      | R.YMM22 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        ymm22
+      | R.YMM23 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        ymm23
+      | R.YMM24 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        ymm24
+      | R.YMM25 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        ymm25
+      | R.YMM26 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        ymm26
+      | R.YMM27 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        ymm27
+      | R.YMM28 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        ymm28
+      | R.YMM29 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        ymm29
+      | R.YMM30 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        ymm30
+      | R.YMM31 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        ymm31
       | R.ZMM0 ->
         zmm0
       | R.ZMM1 ->
@@ -1614,6 +1822,86 @@ type RegisterFactory(isa: ISA) =
         assert64Bit wordSize
 #endif
         zmm15
+      | R.ZMM16 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        zmm16
+      | R.ZMM17 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        zmm17
+      | R.ZMM18 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        zmm18
+      | R.ZMM19 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        zmm19
+      | R.ZMM20 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        zmm20
+      | R.ZMM21 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        zmm21
+      | R.ZMM22 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        zmm22
+      | R.ZMM23 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        zmm23
+      | R.ZMM24 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        zmm24
+      | R.ZMM25 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        zmm25
+      | R.ZMM26 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        zmm26
+      | R.ZMM27 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        zmm27
+      | R.ZMM28 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        zmm28
+      | R.ZMM29 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        zmm29
+      | R.ZMM30 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        zmm30
+      | R.ZMM31 ->
+#if DEBUG
+        assert64Bit wordSize
+#endif
+        zmm31
       | R.BND0 ->
         bnd0
       | R.BND1 ->
@@ -1936,6 +2224,22 @@ type RegisterFactory(isa: ISA) =
       | "XMM13" -> xmm13
       | "XMM14" -> xmm14
       | "XMM15" -> xmm15
+      | "XMM16" -> xmm16
+      | "XMM17" -> xmm17
+      | "XMM18" -> xmm18
+      | "XMM19" -> xmm19
+      | "XMM20" -> xmm20
+      | "XMM21" -> xmm21
+      | "XMM22" -> xmm22
+      | "XMM23" -> xmm23
+      | "XMM24" -> xmm24
+      | "XMM25" -> xmm25
+      | "XMM26" -> xmm26
+      | "XMM27" -> xmm27
+      | "XMM28" -> xmm28
+      | "XMM29" -> xmm29
+      | "XMM30" -> xmm30
+      | "XMM31" -> xmm31
       | "YMM0" -> ymm0
       | "YMM1" -> ymm1
       | "YMM2" -> ymm2
@@ -1952,6 +2256,22 @@ type RegisterFactory(isa: ISA) =
       | "YMM13" -> ymm13
       | "YMM14" -> ymm14
       | "YMM15" -> ymm15
+      | "YMM16" -> ymm16
+      | "YMM17" -> ymm17
+      | "YMM18" -> ymm18
+      | "YMM19" -> ymm19
+      | "YMM20" -> ymm20
+      | "YMM21" -> ymm21
+      | "YMM22" -> ymm22
+      | "YMM23" -> ymm23
+      | "YMM24" -> ymm24
+      | "YMM25" -> ymm25
+      | "YMM26" -> ymm26
+      | "YMM27" -> ymm27
+      | "YMM28" -> ymm28
+      | "YMM29" -> ymm29
+      | "YMM30" -> ymm30
+      | "YMM31" -> ymm31
       | "ZMM0" -> zmm0
       | "ZMM1" -> zmm1
       | "ZMM2" -> zmm2
@@ -1968,6 +2288,22 @@ type RegisterFactory(isa: ISA) =
       | "ZMM13" -> zmm13
       | "ZMM14" -> zmm14
       | "ZMM15" -> zmm15
+      | "ZMM16" -> zmm16
+      | "ZMM17" -> zmm17
+      | "ZMM18" -> zmm18
+      | "ZMM19" -> zmm19
+      | "ZMM20" -> zmm20
+      | "ZMM21" -> zmm21
+      | "ZMM22" -> zmm22
+      | "ZMM23" -> zmm23
+      | "ZMM24" -> zmm24
+      | "ZMM25" -> zmm25
+      | "ZMM26" -> zmm26
+      | "ZMM27" -> zmm27
+      | "ZMM28" -> zmm28
+      | "ZMM29" -> zmm29
+      | "ZMM30" -> zmm30
+      | "ZMM31" -> zmm31
       | "ZMM0A" -> zmm0a
       | "ZMM0B" -> zmm0b
       | "ZMM0C" -> zmm0c

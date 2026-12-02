@@ -54,6 +54,9 @@ type RegisterFactoryTests() =
        yield! regs Register.XMM0 16
        yield! regs Register.YMM0 16
        yield! regs Register.ZMM0 16
+       yield! regs Register.XMM16 16
+       yield! regs Register.YMM16 16
+       yield! regs Register.ZMM16 16
        yield! regs Register.BND0 4 |]
 
   [<TestMethod>]
