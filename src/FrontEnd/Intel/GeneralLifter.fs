@@ -241,12 +241,19 @@ let aaa (ins: Instruction) bld =
 #endif
   }
 
+/// Translates the base of AAD or AAM: its immediate, or 10 when the D5 0A or
+/// D4 0A encoding leaves it implicit.
+let private asciiAdjustBase (ins: Instruction) bld =
+  match ins.Operands with
+  | NoOperand -> numI32 10 8<rt>
+  | _ -> transOneOpr ins bld |> AST.xtlo 8<rt>
+
 let aad (ins: Instruction) bld =
   lift bld ins {
 #if DEBUG
     assert32 bld
 #endif
-    let imm8 = transOneOpr ins bld |> AST.xtlo 8<rt>
+    let imm8 = asciiAdjustBase ins bld
     let al = regVar bld R.AL
     let ah = regVar bld R.AH
     let sf = AST.xthi 1<rt> al
@@ -267,7 +274,7 @@ let aam (ins: Instruction) bld =
 #if DEBUG
     assert32 bld
 #endif
-    let imm8 = transOneOpr ins bld |> AST.xtlo 8<rt>
+    let imm8 = asciiAdjustBase ins bld
     let al = regVar bld R.AL
     let ah = regVar bld R.AH
     let sf = AST.xthi 1<rt> al

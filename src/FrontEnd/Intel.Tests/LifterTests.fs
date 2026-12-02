@@ -416,6 +416,40 @@ type LifterTests() =
           ":End"
           "} // 1" |]
 
+  [<TestMethod>]
+  member _.``[X86] AAD without an operand uses base 10 (1)``() =
+    testX86 "d50a" (* aad *)
+    <| [| "(2) {"
+          "EAX := ((EAX & 0xffffff00:I32) | zext:I32((((EAX[7:0]) + \
+          ((EAX[15:8]) * 0xa:I8)) & 0xff:I8)))"
+          "EAX := ((EAX & 0xffff00ff:I32) | 0x0:I32)"
+          "SF := (EAX[7:7])"
+          "ZF := ((EAX[7:0]) = 0x0:I8)"
+          "T_1:I8 := ((EAX[7:0]) ^ ((EAX[7:0]) >> 0x4:I8))"
+          "T_2:I8 := (T_1:I8 ^ (T_1:I8 >> 0x2:I8))"
+          "PF := (~ ((T_2:I8 ^ (T_2:I8 >> 0x1:I8))[0:0]))"
+          "OF := ?? (OF is undefined.)"
+          "AF := ?? (AF is undefined.)"
+          "CF := ?? (CF is undefined.)"
+          "} // 2" |]
+
+  [<TestMethod>]
+  member _.``[X86] AAM without an operand uses base 10 (1)``() =
+    testX86 "d40a" (* aam *)
+    <| [| "(2) {"
+          "EAX := ((EAX & 0xffff00ff:I32) | (zext:I32(((EAX[7:0]) / \
+          0xa:I8)) << 0x8:I32))"
+          "EAX := ((EAX & 0xffffff00:I32) | zext:I32(((EAX[7:0]) % 0xa:I8)))"
+          "SF := (EAX[7:7])"
+          "ZF := ((EAX[7:0]) = 0x0:I8)"
+          "T_1:I8 := ((EAX[7:0]) ^ ((EAX[7:0]) >> 0x4:I8))"
+          "T_2:I8 := (T_1:I8 ^ (T_1:I8 >> 0x2:I8))"
+          "PF := (~ ((T_2:I8 ^ (T_2:I8 >> 0x1:I8))[0:0]))"
+          "OF := ?? (OF is undefined.)"
+          "AF := ?? (AF is undefined.)"
+          "CF := ?? (CF is undefined.)"
+          "} // 2" |]
+
 #endif
 
 /// The lifter reads the EVEX decorations off the instruction rather than off
