@@ -297,8 +297,15 @@ let private decodeIP2State ctx (span: ByteSpan) funcBeginRva mapRva =
     ()
   entries
 
+/// Checks if the span holds the given number of bytes at the given offset.
+/// What only looks like FH4 data, such as the GS data of a frame read as the
+/// RVA of a FuncInfo, can name records that run past the end of the file.
+let private fits (span: ByteSpan) offset size =
+  offset >= 0 && offset + size <= span.Length
+
 /// Reads the catch-handler code addresses of an FH4 HandlerMap4 (a compressed
-/// count followed by variable-length HandlerType4 records).
+/// count followed by variable-length HandlerType4 records). A record that the
+/// file ends inside ends the map.
 let private parseHandlerMap4 ctx (span: ByteSpan) handlerArrayRva =
   let handlers = ResizeArray<Addr option>()
   let offset = offsetOf ctx handlerArrayRva
@@ -306,24 +313,27 @@ let private parseHandlerMap4 ctx (span: ByteSpan) handlerArrayRva =
     let mutable p = offset
     let count = readUnsigned span &p
     let mutable k = 0
-    while k < count && k < 0x10000 do
+    while k < count && k < 0x10000 && fits span p 1 do
       let header = int span[p]
       p <- p + 1
       if (header &&& 0b1) <> 0 then readUnsigned span &p |> ignore else ()
       if (header &&& 0b10) <> 0 then p <- p + 4 else ()
       if (header &&& 0b100) <> 0 then readUnsigned span &p |> ignore else ()
-      let disp = ctx.Reader.ReadInt32(span, p)
-      p <- p + 4
-      handlers.Add(
-        if disp = 0 || not (isValidRva ctx disp) then None
-        else Some(addrFromRVA ctx.BaseAddr disp))
-      let nCont = (header >>> 4) &&& 0b11
-      let contIsRva = (header &&& 0b1000) <> 0
-      let mutable c = 0
-      while c < nCont do
-        if contIsRva then p <- p + 4 else readUnsigned span &p |> ignore
-        c <- c + 1
-      k <- k + 1
+      if fits span p 4 then
+        let disp = ctx.Reader.ReadInt32(span, p)
+        p <- p + 4
+        handlers.Add(
+          if disp = 0 || not (isValidRva ctx disp) then None
+          else Some(addrFromRVA ctx.BaseAddr disp))
+        let nCont = (header >>> 4) &&& 0b11
+        let contIsRva = (header &&& 0b1000) <> 0
+        let mutable c = 0
+        while c < nCont do
+          if contIsRva then p <- p + 4 else readUnsigned span &p |> ignore
+          c <- c + 1
+        k <- k + 1
+      else
+        p <- span.Length
   else
     ()
   handlers
@@ -332,7 +342,7 @@ let private parseHandlerMap4 ctx (span: ByteSpan) handlerArrayRva =
 /// catch clause. Returns [] when the data is not a usable FH4 FuncInfo.
 let private parseFuncInfo4 ctx span funcBeginRva funcEndRva funcInfoRva =
   let start = offsetOf ctx funcInfoRva
-  if start < 0 then
+  if not (fits span start 1) then
     []
   else
     let mutable p = start
@@ -343,31 +353,34 @@ let private parseFuncInfo4 ctx span funcBeginRva funcEndRva funcInfoRva =
     else
       if (header &&& 0b100) <> 0 then readUnsigned span &p |> ignore else ()
       if (header &&& 0b1000) <> 0 then p <- p + 4 else ()
-      let dispTryMap = ctx.Reader.ReadInt32(span, p)
-      p <- p + 4
-      let dispIP2State = ctx.Reader.ReadInt32(span, p)
-      let tryMapOff = offsetOf ctx dispTryMap
+      let tryMapOff =
+        if fits span p 8 then offsetOf ctx (ctx.Reader.ReadInt32(span, p))
+        else -1
       if tryMapOff < 0 then
         []
       else
+        let dispIP2State = ctx.Reader.ReadInt32(span, p + 4)
         let ip2state = decodeIP2State ctx span funcBeginRva dispIP2State
         let records = ResizeArray<Addr * Addr * Addr option>()
         let mutable tp = tryMapOff
         let nTry = readUnsigned span &tp
         let mutable t = 0
-        while t < nTry && t < 0x10000 do
+        while t < nTry && t < 0x10000 && fits span tp 1 do
           let tryLow = readUnsigned span &tp
           let tryHigh = readUnsigned span &tp
           readUnsigned span &tp |> ignore (* catchHigh, unused *)
-          let dispHandler = ctx.Reader.ReadInt32(span, tp)
-          tp <- tp + 4
-          let b, e =
-            rangeFromIp2State ip2state funcBeginRva funcEndRva tryLow tryHigh
-          let bStart, bEnd =
-            addrFromRVA ctx.BaseAddr b, addrFromRVA ctx.BaseAddr e - 1UL
-          for handler in parseHandlerMap4 ctx span dispHandler do
-            records.Add(bStart, bEnd, handler)
-          t <- t + 1
+          if fits span tp 4 then
+            let dispHandler = ctx.Reader.ReadInt32(span, tp)
+            tp <- tp + 4
+            let b, e =
+              rangeFromIp2State ip2state funcBeginRva funcEndRva tryLow tryHigh
+            let bStart, bEnd =
+              addrFromRVA ctx.BaseAddr b, addrFromRVA ctx.BaseAddr e - 1UL
+            for handler in parseHandlerMap4 ctx span dispHandler do
+              records.Add(bStart, bEnd, handler)
+            t <- t + 1
+          else
+            tp <- span.Length
         List.ofSeq records
 
 /// The personality routine and the handlers one entry's unwind information
