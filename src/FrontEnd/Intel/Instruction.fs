@@ -258,7 +258,9 @@ type Instruction
         let o = oprs[0]
         match o.Kind with
         | OperandKind.Absolute ->
-          Terminator.futureFeature ()
+          (* A far branch goes to the offset, as the lifter has it. *)
+          addr <- uint64 o.Value
+          true
         | OperandKind.Relative ->
           addr <- (int64 this.Address + o.Value) |> uint64
           true

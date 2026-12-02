@@ -249,6 +249,16 @@ type ParserTests() =
     ||> testX86NoPrefixNoSeg
 
   [<TestMethod>]
+  member _.``A far jump goes to the offset that its pointer names``() =
+    (* The lifter jumps to the offset and drops the selector, as a flat
+       segment does, so the target that the instruction reports agrees. *)
+    let reader = BinReader.Init Endian.Little
+    let parser = Parser(WordSize.Bit32, reader) :> IInstructionParsable
+    let bytes = ByteArray.ofHexString "ea123456789000"
+    let ins = parser.Parse(bs = bytes, addr = 0UL)
+    Assert.AreEqual<bool * Addr>((true, 0x78563412UL), ins.DirectBranchTarget())
+
+  [<TestMethod>]
   member _.``5.1.7 Control Transfer Instructions (3)``() =
     "65ff1510000000"
     ++ CALL ** [ O.Mem(16L, 32<rt>) ]
