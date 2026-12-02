@@ -318,8 +318,10 @@ let translate (ins: Instruction) bld =
     GeneralLifter.nop ins bld
   | OP.INSB | OP.INSW | OP.INSD ->
     LiftingUtils.unsupported ins bld
-  | OP.INT | OP.INTO ->
+  | OP.INT ->
     GeneralLifter.interrupt ins bld
+  | OP.INTO ->
+    GeneralLifter.into ins bld
   | OP.INT3 ->
     LiftingUtils.sideEffects ins bld Breakpoint
   | OP.JMP | OP.JMPABS ->

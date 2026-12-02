@@ -2099,6 +2099,25 @@ let interrupt ins bld =
   | _ ->
     raise InvalidOperandException
 
+/// Lifts INTO, which takes no operand: it raises the overflow exception (#OF,
+/// vector 4) when OF is set and falls through otherwise.
+let into (ins: Instruction) bld =
+  lift bld ins {
+    let lblTrap = label bld "Trap"
+    let lblEnd = label bld "End"
+#if EMULATION
+    let cond = condLazy bld Cond.O
+    setCCOp bld
+    bld.ConditionCodeOp <- ConditionCodeOp.TraceStart
+#else
+    let cond = regVar bld R.OF
+#endif
+    AST.cjmp cond (AST.jmpDest lblTrap) (AST.jmpDest lblEnd)
+    AST.lmark lblTrap
+    AST.sideEffect (Interrupt 4)
+    AST.lmark lblEnd
+  }
+
 let private getCondOfJcc (ins: Instruction) (bld: ILowUIRBuilder) =
 #if DEBUG
   if bld.RegType = 64<rt> && (getOperationSize ins) = 16<rt> then

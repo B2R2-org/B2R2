@@ -406,6 +406,16 @@ type LifterTests() =
           "!!AtomicEnd"
           "} // 6" |]
 
+  [<TestMethod>]
+  member _.``[X86] INTO interrupts only when OF is set (1)``() =
+    testX86 "ce" (* into *)
+    <| [| "(1) {"
+          "if OF then jmp Trap else jmp End"
+          ":Trap"
+          "!!Int4"
+          ":End"
+          "} // 1" |]
+
 #endif
 
 /// The lifter reads the EVEX decorations off the instruction rather than off
