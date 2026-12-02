@@ -784,6 +784,14 @@ type BinaryBrewTests() =
     Assert.AreEqual<CFGEdgeKind list>([ InterJmpEdge ], edgesFrom fns[0UL] 0UL)
 
   [<TestMethod>]
+  member _.``BinaryBrew goes on past no breakpoint``() =
+    (* MSVC lays int3 right past a call that never returns, and the data of a
+       jump table may follow, which no code reaches. *)
+    let code = [| 0xccuy; 0x90uy; 0xc3uy |]
+    let fns = BinaryBrew(BinHandle.LoadRawImage(code, ISA "x86")).Functions
+    Assert.AreEqual<CFGEdgeKind list>([], edgesFrom fns[0UL] 0UL)
+
+  [<TestMethod>]
   member _.``BinaryBrew passes the condition of error on to a wrapper``() =
     (* wrap hands its first argument to error as the status, so it returns
        when, and only when, that argument is zero. *)
