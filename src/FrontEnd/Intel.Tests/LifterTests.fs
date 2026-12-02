@@ -682,6 +682,30 @@ type EVEXDecorationLifterTests() =
           "ZMM1H := 0x0:I64"
           "} // 6" |]
 
+  (* A rounding mode on a register form spends L'L, which reads 01 here: the
+     form is 512 bits wide all the same, and rounds down. *)
+  [<TestMethod>]
+  member _.``[X64] EVEX static rounding keeps the full width (1)``() =
+    testX64 "62f1fd387bc1" (* vcvtpd2qq zmm0, zmm1{rd-sae} *)
+    <| [| "(6) {"
+          "T_1:I64 := (ZMM1A[63:0])"
+          "T_2:I64 := (ZMM1B[63:0])"
+          "T_3:I64 := (ZMM1C[63:0])"
+          "T_4:I64 := (ZMM1D[63:0])"
+          "T_5:I64 := (ZMM1E[63:0])"
+          "T_6:I64 := (ZMM1F[63:0])"
+          "T_7:I64 := (ZMM1G[63:0])"
+          "T_8:I64 := (ZMM1H[63:0])"
+          "ZMM0A := rnd(0x1:I8, fsint:I64(T_1:I64))"
+          "ZMM0B := rnd(0x1:I8, fsint:I64(T_2:I64))"
+          "ZMM0C := rnd(0x1:I8, fsint:I64(T_3:I64))"
+          "ZMM0D := rnd(0x1:I8, fsint:I64(T_4:I64))"
+          "ZMM0E := rnd(0x1:I8, fsint:I64(T_5:I64))"
+          "ZMM0F := rnd(0x1:I8, fsint:I64(T_6:I64))"
+          "ZMM0G := rnd(0x1:I8, fsint:I64(T_7:I64))"
+          "ZMM0H := rnd(0x1:I8, fsint:I64(T_8:I64))"
+          "} // 6" |]
+
 /// The AVX-512 opmask instructions. Each writes only its own width and clears
 /// the rest of the 64-bit mask register, which is what the zext in almost
 /// every expectation below is; the Q forms have nothing to clear and so have

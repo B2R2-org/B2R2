@@ -920,9 +920,11 @@ let vcmpss ins bld =
 /// The vector length the encoding declares, which is not always the size of
 /// the operation: an extracting instruction's destination is narrower than the
 /// source it reads, and an inserting one's second source narrower than the
-/// first.
+/// first. A register form with a rounding or SAE decoration spends L'L on it
+/// and is 512 bits wide whatever L'L reads.
 let private vectorLength (ins: Instruction) =
   match ins.VEXInfo with
+  | Some { EVEXPrx = Some p } when p.RCDecor <> NoRounding -> 512<rt>
   | Some v -> v.VectorLength
   | None -> raise InvalidOperandException
 
