@@ -450,6 +450,46 @@ type LifterTests() =
           "CF := ?? (CF is undefined.)"
           "} // 2" |]
 
+  [<TestMethod>]
+  member _.``[X86] REPNZ STOS repeats like REP (1)``() =
+    testX86 "f2ab" (* repnz stosd *)
+    <| [| "(2) {"
+          "if (ECX = 0x0:I32) then jmp Exit else jmp Continue"
+          ":Continue"
+          "[EDI] := EAX"
+          "EDI := ((DF) ? ((EDI - 0x4:I32)) : ((EDI + 0x4:I32)))"
+          "ECX := (ECX - 0x1:I32)"
+          "ijmp EIP"
+          ":Exit"
+          "ijmp (EIP + 0x2:I32)" |]
+
+  [<TestMethod>]
+  member _.``[X86] REPNZ LODS repeats like REP (1)``() =
+    testX86 "f2ad" (* repnz lodsd *)
+    <| [| "(2) {"
+          "if (ECX = 0x0:I32) then jmp Exit else jmp Continue"
+          ":Continue"
+          "EAX := [ESI]:I32"
+          "ESI := ((DF) ? ((ESI - 0x4:I32)) : ((ESI + 0x4:I32)))"
+          "ECX := (ECX - 0x1:I32)"
+          "ijmp EIP"
+          ":Exit"
+          "ijmp (EIP + 0x2:I32)" |]
+
+  [<TestMethod>]
+  member _.``[X86] REPNZ MOVS repeats like REP (1)``() =
+    testX86 "f2a5" (* repnz movsd *)
+    <| [| "(2) {"
+          "if (ECX = 0x0:I32) then jmp Exit else jmp Continue"
+          ":Continue"
+          "[EDI] := [ESI]:I32"
+          "ESI := ((DF) ? ((ESI - 0x4:I32)) : ((ESI + 0x4:I32)))"
+          "EDI := ((DF) ? ((EDI - 0x4:I32)) : ((EDI + 0x4:I32)))"
+          "ECX := (ECX - 0x1:I32)"
+          "ijmp EIP"
+          ":Exit"
+          "ijmp (EIP + 0x2:I32)" |]
+
 #endif
 
 /// The lifter reads the EVEX decorations off the instruction rather than off

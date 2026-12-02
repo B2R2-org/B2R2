@@ -2310,11 +2310,9 @@ let private lodsBody ins bld =
 
 let lods (ins: Instruction) bld =
   lift bld ins {
-    if Prefix.hasREPZ ins.Prefixes then
+    if Prefix.hasREP ins.Prefixes then
       strRepeat ins bld lodsBody None
       return NoEndMark
-    elif Prefix.hasREPNZ ins.Prefixes then
-      Terminator.impossible ()
     else
       lodsBody ins bld
   }
@@ -2420,7 +2418,7 @@ let private movsBody ins bld =
 
 let movs (ins: Instruction) bld =
   lift bld ins {
-    if Prefix.hasREPZ ins.Prefixes then
+    if Prefix.hasREP ins.Prefixes then
       strRepeatMove ins bld movsBody "RepMovs"
       return NoEndMark
     else
@@ -3481,11 +3479,9 @@ let private stosBody ins bld =
 
 let stos (ins: Instruction) bld =
   lift bld ins {
-    if Prefix.hasREPZ ins.Prefixes then
+    if Prefix.hasREP ins.Prefixes then
       strRepeatMove ins bld stosBody "RepStos"
       return NoEndMark
-    elif Prefix.hasREPNZ ins.Prefixes then
-      Terminator.impossible ()
     else
       stosBody ins bld
   }

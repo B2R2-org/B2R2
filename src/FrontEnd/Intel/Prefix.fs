@@ -67,6 +67,10 @@ module internal Prefix =
 
   let inline hasREPNZ p = p &&& Prefix.REPNZ = Prefix.REPNZ
 
+  /// Checks for either repeat prefix, F3H or F2H: MOVS, LODS and STOS test no
+  /// flag, so both repeat them as REP does.
+  let inline hasREP p = p &&& (Prefix.REPZ ||| Prefix.REPNZ) <> Prefix.None
+
   let inline hasLock p = p &&& Prefix.LOCK = Prefix.LOCK
 
   /// Filter out segment-related prefixes.
