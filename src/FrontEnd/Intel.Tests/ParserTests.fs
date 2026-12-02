@@ -3642,6 +3642,12 @@ type ParserTests() =
     ++ VPSCATTERDD ** [ O.Reg R.XMM0; O.Reg R.XMM1 ]
     ||> testException testX64NoPrefixNoSeg
 
+  (* An instruction runs fifteen bytes at most, which a run of fourteen
+     prefixes before a two-byte ADD AL, imm8 overruns. *)
+  [<TestMethod>]
+  member _.``An instruction longer than fifteen bytes is none``() =
+    testX64Invalid "36363636363636363636363636360436"
+
   (* The manual's LOCK page: the prefix goes only on ADD, ADC, AND, BTC, BTR,
      BTS, CMPXCHG, CMPXCH8B, CMPXCHG16B, DEC, INC, NEG, NOT, OR, SBB, SUB,
      XOR, XADD and XCHG, and only on the forms whose destination is memory.
