@@ -93,6 +93,17 @@ type DataFlowTests() =
     SSASparseDataFlow.SSAVarPoint.RegularSSAVar
     <| { Kind = v.Kind; Identifier = v.Identifier }
 
+  /// Returns what the given SSA graph defines RBP as at the given address.
+  let findRBPDefAt (g: SSACFG) addr =
+    let rbp = Register.toRegID Register.RBP
+    g.Vertices
+    |> Array.collect (fun v -> v.VData.Internals.Statements)
+    |> Array.pick (fun (pp, stmt) ->
+      match stmt with
+      | SSA.Def({ Kind = SSA.RegVar(_, rid, _) }, e)
+        when pp.Address = addr && rid = rbp -> Some e
+      | _ -> None)
+
   let irReg addr idx r =
     let rid = Register.toRegID r
     let pp = ProgramPoint(addr, idx)
@@ -832,6 +843,47 @@ type DataFlowTests() =
     let vp = { ProgramPoint = ProgramPoint(0x10000UL, 2); VarKind = r26 }
     let six = mkConst 6u 32<rt>
     Assert.AreEqual<ConstantDomain.Lattice>(six, state.GetAbsValue vp)
+
+  /// cvttsd2si lifts into a RoundCtrl, which names how to round its body and
+  /// moves no stack pointer, so the propagation reads through it and finds
+  /// pop rbp handing back the stack pointer it got on entry.
+  [<TestMethod>]
+  member _.``Stack Pointer Propagation reads through a rounding mode``() =
+    let brew = Binaries.loadOne Binaries.sample14
+    let cfg = brew.Functions[0UL].CFG
+    let spp = StackPointerPropagation(brew.BinHandle, cfg.Vertices)
+    let state = (spp :> IDataFlowComputable<_, _, _>).Compute cfg
+    let rsp = state.GetAbsValue(irReg 0x8UL 2 Register.RSP)
+    let entry = AddressDomain.StackAddr(BitVector.Zero 64<rt>)
+    Assert.AreEqual<AddressDomain.Lattice>(entry, rsp)
+
+  /// The same on SSA, which promotion runs before it turns loads of the stack
+  /// into variables of their slots.
+  [<TestMethod>]
+  member _.``SSA Stack Pointer Propagation reads through a rounding mode``() =
+    let brew = Binaries.loadOne Binaries.sample14
+    let cfg = brew.Functions[0UL].CFG
+    let g = (SSALifterFactory.Create brew.BinHandle).Lift(cfg).Graph
+    let spp = SSAStackPointerPropagation brew.BinHandle
+    let state = (spp :> IDataFlowComputable<_, _, _>).Compute g
+    let rsp = state.GetAbsValue(ssaReg g Register.RSP 0x8UL 64<rt>)
+    let entry = AddressDomain.StackAddr(BitVector.Zero 64<rt>)
+    Assert.AreEqual<AddressDomain.Lattice>(entry, rsp)
+
+  /// A rounding mode in the block leaves promotion free to turn the load that
+  /// pop rbp makes into the slot that push rbp writes.
+  [<TestMethod>]
+  member _.``SSA promotion reaches the stack past a rounding mode``() =
+    let brew = Binaries.loadOne Binaries.sample14
+    let cfg = brew.Functions[0UL].CFG
+    let lifter = SSALifterFactory.Create brew.BinHandle
+    let promoter = SSAPromoterFactory.Create brew.BinHandle
+    let g = (lifter.Lift cfg |> promoter.Promote).Graph
+    let restored =
+      match findRBPDefAt g 0x8UL with
+      | SSA.Var { Kind = SSA.StackVar(64<rt>, 8) } -> true
+      | _ -> false
+    Assert.AreEqual<bool>(true, restored)
 
   [<TestMethod>]
   member _.``SSA Var Abstract Value Lookup Test``() =

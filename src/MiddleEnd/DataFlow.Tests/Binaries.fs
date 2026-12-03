@@ -861,3 +861,28 @@ let private code13 =
      0x12uy |]
 
 let sample13 = Binary(code13, Architecture.Intel, WordSize.Bit32)
+
+(*
+  Example 14: A function that truncates the double in XMM0 into EAX between
+  saving and restoring RBP. The conversion truncates whatever the rounding
+  mode says, so it lifts into a RoundCtrl expression.
+
+  00000000: 55                 push        rbp
+  00000001: 48 89 E5           mov         rbp,rsp
+  00000004: F2 0F 2C C0        cvttsd2si   eax,xmm0
+  00000008: 5D                 pop         rbp
+  00000009: C3                 ret
+*)
+let private code14 =
+  [| 0x55uy
+     0x48uy
+     0x89uy
+     0xE5uy
+     0xF2uy
+     0x0Fuy
+     0x2Cuy
+     0xC0uy
+     0x5Duy
+     0xC3uy |]
+
+let sample14 = Binary(code14, Architecture.Intel, WordSize.Bit64)

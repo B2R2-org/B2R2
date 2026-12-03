@@ -63,6 +63,8 @@ type StackPointerPropagation(hdl: BinHandle, vs) =
       AddressDomain.NotAConst
     | Cast _ ->
       AddressDomain.NotAConst
+    | RoundCtrl(Body = body) ->
+      evaluateExpr state pp body
     | Extract _ ->
       AddressDomain.NotAConst
     | Undefined _ ->

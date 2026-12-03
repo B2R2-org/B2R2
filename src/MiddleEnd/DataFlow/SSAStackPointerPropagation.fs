@@ -55,6 +55,8 @@ type SSAStackPointerPropagation(hdl: BinHandle) =
       AddressDomain.NotAConst
     | Cast _ ->
       AddressDomain.NotAConst
+    | RoundCtrl(_, _, body) ->
+      evalExpr state body
     | Extract _ ->
       AddressDomain.NotAConst
     | Undefined _ ->
