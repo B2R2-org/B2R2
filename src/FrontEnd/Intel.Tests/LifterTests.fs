@@ -810,6 +810,36 @@ type LifterTests() =
           "ZMM0H := (T_4:I128[127:64])"
           "} // 7" |]
 
+  [<TestMethod>]
+  member _.``[X64] EVEX.512 VUNPCKLPD interleaves every lane (1)``() =
+    testX64 "62f1f54814c2" (* vunpcklpd ZMM0, ZMM1, ZMM2 *)
+    <| [| "(6) {"
+          "T_1:I64 := (ZMM1A[63:0])"
+          "T_2:I64 := (ZMM1B[63:0])"
+          "T_3:I64 := (ZMM1C[63:0])"
+          "T_4:I64 := (ZMM1D[63:0])"
+          "T_5:I64 := (ZMM1E[63:0])"
+          "T_6:I64 := (ZMM1F[63:0])"
+          "T_7:I64 := (ZMM1G[63:0])"
+          "T_8:I64 := (ZMM1H[63:0])"
+          "T_9:I64 := (ZMM2A[63:0])"
+          "T_10:I64 := (ZMM2B[63:0])"
+          "T_11:I64 := (ZMM2C[63:0])"
+          "T_12:I64 := (ZMM2D[63:0])"
+          "T_13:I64 := (ZMM2E[63:0])"
+          "T_14:I64 := (ZMM2F[63:0])"
+          "T_15:I64 := (ZMM2G[63:0])"
+          "T_16:I64 := (ZMM2H[63:0])"
+          "ZMM0A := T_1:I64"
+          "ZMM0B := T_9:I64"
+          "ZMM0C := T_3:I64"
+          "ZMM0D := T_11:I64"
+          "ZMM0E := T_5:I64"
+          "ZMM0F := T_13:I64"
+          "ZMM0G := T_7:I64"
+          "ZMM0H := T_15:I64"
+          "} // 6" |]
+
 #endif
 
 /// The lifter reads the EVEX decorations off the instruction rather than off

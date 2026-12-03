@@ -840,7 +840,15 @@ let vshufpd (ins: Instruction) bld =
     fillZeroFromVLToMaxVL bld dst oprSize 512
   }
 
-let vunpckhps (ins: Instruction) bld =
+/// Lifts an EVEX form of the floating-point unpacks as the integer unpack of
+/// the same element width, which moves the same bits. That path reads both
+/// sources before it writes, and the mask, the broadcast and the 512-bit width
+/// come with it.
+let private unpackEVEX ins bld packSz isHigh =
+  let op = if isHigh then opUnpackHighData else opUnpackLowData
+  buildPackedInstr ins bld true packSz op
+
+let private vunpckhpsVEX (ins: Instruction) bld =
   lift bld ins {
     let struct (dst, src1, src2) = getThreeOprs ins
     let oprSize = getOperationSize ins
@@ -874,7 +882,11 @@ let vunpckhps (ins: Instruction) bld =
     fillZeroFromVLToMaxVL bld dst oprSize 512
   }
 
-let vunpckhpd (ins: Instruction) bld =
+let vunpckhps ins bld =
+  if isEVEXEncoded ins then unpackEVEX ins bld 32<rt> true
+  else vunpckhpsVEX ins bld
+
+let private vunpckhpdVEX (ins: Instruction) bld =
   lift bld ins {
     let struct (dst, src1, src2) = getThreeOprs ins
     let oprSize = getOperationSize ins
@@ -902,7 +914,11 @@ let vunpckhpd (ins: Instruction) bld =
     fillZeroFromVLToMaxVL bld dst oprSize 512
   }
 
-let vunpcklps (ins: Instruction) bld =
+let vunpckhpd ins bld =
+  if isEVEXEncoded ins then unpackEVEX ins bld 64<rt> true
+  else vunpckhpdVEX ins bld
+
+let private vunpcklpsVEX (ins: Instruction) bld =
   lift bld ins {
     let struct (dst, src1, src2) = getThreeOprs ins
     let oprSize = getOperationSize ins
@@ -936,7 +952,11 @@ let vunpcklps (ins: Instruction) bld =
     fillZeroFromVLToMaxVL bld dst oprSize 512
   }
 
-let vunpcklpd (ins: Instruction) bld =
+let vunpcklps ins bld =
+  if isEVEXEncoded ins then unpackEVEX ins bld 32<rt> false
+  else vunpcklpsVEX ins bld
+
+let private vunpcklpdVEX (ins: Instruction) bld =
   lift bld ins {
     let struct (dst, src1, src2) = getThreeOprs ins
     let oprSize = getOperationSize ins
@@ -962,6 +982,10 @@ let vunpcklpd (ins: Instruction) bld =
       raise InvalidOperandSizeException
     fillZeroFromVLToMaxVL bld dst oprSize 512
   }
+
+let vunpcklpd ins bld =
+  if isEVEXEncoded ins then unpackEVEX ins bld 64<rt> false
+  else vunpcklpdVEX ins bld
 
 let vxorps (ins: Instruction) bld =
   lift bld ins {
