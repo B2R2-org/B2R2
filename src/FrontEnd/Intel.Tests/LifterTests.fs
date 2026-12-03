@@ -766,6 +766,28 @@ type LifterTests() =
           "ZMM0H := 0x0:I64"
           "} // 4" |]
 
+  [<TestMethod>]
+  member _.``[X64] EVEX.512 VSQRTPD keeps lanes the mask leaves (1)``() =
+    testX64 "62f1fd4951c1" (* vsqrtpd ZMM0{K1}, ZMM1 *)
+    <| [| "(6) {"
+          "ZMM0A := (((K1[0:0])) ? ((sqrt (ZMM1A[63:0]))) : \
+                     ((ZMM0A[63:0])))"
+          "ZMM0B := (((K1[1:1])) ? ((sqrt (ZMM1B[63:0]))) : \
+                     ((ZMM0B[63:0])))"
+          "ZMM0C := (((K1[2:2])) ? ((sqrt (ZMM1C[63:0]))) : \
+                     ((ZMM0C[63:0])))"
+          "ZMM0D := (((K1[3:3])) ? ((sqrt (ZMM1D[63:0]))) : \
+                     ((ZMM0D[63:0])))"
+          "ZMM0E := (((K1[4:4])) ? ((sqrt (ZMM1E[63:0]))) : \
+                     ((ZMM0E[63:0])))"
+          "ZMM0F := (((K1[5:5])) ? ((sqrt (ZMM1F[63:0]))) : \
+                     ((ZMM0F[63:0])))"
+          "ZMM0G := (((K1[6:6])) ? ((sqrt (ZMM1G[63:0]))) : \
+                     ((ZMM0G[63:0])))"
+          "ZMM0H := (((K1[7:7])) ? ((sqrt (ZMM1H[63:0]))) : \
+                     ((ZMM0H[63:0])))"
+          "} // 6" |]
+
 #endif
 
 /// The lifter reads the EVEX decorations off the instruction rather than off

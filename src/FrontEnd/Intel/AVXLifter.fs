@@ -110,18 +110,22 @@ let private vexedScalarFPBinOp (ins: Instruction) bld sz op =
     fillZeroFromVLToMaxVL bld dst (getOperationSize ins) 512
   }
 
-let vsqrtps ins bld =
+/// Takes the square root element by element, which is what brings the write
+/// mask, the embedded broadcast and every width with it.
+let private vsqrtPacked ins bld packSz =
   lift bld ins {
     let oprSize = getOperationSize ins
-    let packNum = 64<rt> / 32<rt>
+    let packNum = 64<rt> / packSz
     let struct (dst, src) = getTwoOprs ins
-    let src = transOprToArr ins bld false 32<rt> packNum oprSize src
+    let src = transOprToArr ins bld false packSz packNum oprSize src
     let result = Array.map (AST.unop UnOpType.FSQRT) src
-    assignEVEXPacked ins bld 32<rt> oprSize dst result
+    assignEVEXPacked ins bld packSz oprSize dst result
     fillZeroFromVLToMaxVL bld dst oprSize 512
   }
 
-let vsqrtpd ins bld =
+let vsqrtps ins bld = vsqrtPacked ins bld 32<rt>
+
+let private vsqrtpdVEX ins bld =
   lift bld ins {
     let struct (dst, src) = getTwoOprs ins
     let oprSz = getOperationSize ins
@@ -145,6 +149,13 @@ let vsqrtpd ins bld =
       raise InvalidOperandSizeException
     fillZeroFromVLToMaxVL bld dst oprSz 512
   }
+
+/// VSQRTPD reads whole quadwords in its VEX forms. An EVEX form takes its
+/// elements one by one, as VSQRTPS does, since the mask, the broadcast and the
+/// 512-bit width all come with EVEX.
+let vsqrtpd ins bld =
+  if isEVEXEncoded ins then vsqrtPacked ins bld 64<rt>
+  else vsqrtpdVEX ins bld
 
 /// Reads the 64-bit pieces of a vector operand of the given width, low piece
 /// first.
