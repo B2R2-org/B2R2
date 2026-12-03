@@ -2457,8 +2457,9 @@ type private FmaAddend =
   | SubtractsInEvenLanes
   | AddsInEvenLanes
 
-/// A fused multiply-add rounds once, with the signs the opcode names.
-let private fmaValue bld sz negProduct negAddend x y z =
+/// A fused multiply-add rounds once, in the direction the instruction rounds
+/// in, with the signs the opcode names.
+let private fmaValue ins bld sz negProduct negAddend x y z =
 #if EMULATION
   let prodBit = if negProduct then 1UL else 0UL
   let addBit = if negAddend then 2UL else 0UL
@@ -2466,7 +2467,8 @@ let private fmaValue bld sz negProduct negAddend x y z =
   AST.app (if sz = 32<rt> then "FMA32" else "FMA64") args sz
 #else
   let neg = negProduct, negAddend
-  (FloatingPointIR.fused bld (mxcsrRounding bld) neg (x, y, z)).Value
+  let mode = roundingDirection ins bld
+  (FloatingPointIR.fused bld mode neg (x, y, z)).Value
 #endif
 
 let private fmaPick order d s2 s3 =
@@ -2476,7 +2478,7 @@ let private fmaPick order d s2 s3 =
   | Fma231 -> s2, s3, d
 
 /// One lane's fused multiply-add, with the signs the variant asks for.
-let private fmaLane bld sz order negProduct addend lane d s2 s3 =
+let private fmaLane ins bld sz order negProduct addend lane d s2 s3 =
   let x, y, z = fmaPick order d s2 s3
   let subtracts =
     match addend with
@@ -2484,7 +2486,7 @@ let private fmaLane bld sz order negProduct addend lane d s2 s3 =
     | Minus -> true
     | SubtractsInEvenLanes -> lane % 2 = 0
     | AddsInEvenLanes -> lane % 2 = 1
-  fmaValue bld sz negProduct subtracts x y z
+  fmaValue ins bld sz negProduct subtracts x y z
 
 let private fmaPacked (ins: Instruction) bld sz order negProduct addend =
   lift bld ins {
@@ -2496,7 +2498,7 @@ let private fmaPacked (ins: Instruction) bld sz order negProduct addend =
     let b = transOprToArr ins bld true sz packNum oprSize src3
     let result =
       Array.init d.Length (fun i ->
-        fmaLane bld sz order negProduct addend i d[i] a[i] b[i])
+        fmaLane ins bld sz order negProduct addend i d[i] a[i] b[i])
     assignEVEXPacked ins bld sz oprSize dst result
     fillZeroFromVLToMaxVL bld dst oprSize 512
   }
@@ -2539,7 +2541,7 @@ let private fmaScalar (ins: Instruction) bld sz order negProduct addend =
       else transOpr64 ins bld false src3
     let low = if sz = 32<rt> then AST.xtlo 32<rt> dstA else dstA
     let tmp = tmpVar bld sz
-    let compute () = fmaLane bld sz order negProduct addend 0 low s2 s3
+    let compute () = fmaLane ins bld sz order negProduct addend 0 low s2 s3
     direct tmp := maskedFma ins bld sz low compute
     direct low := tmp
     fillZeroFromVLToMaxVL bld dst 128<rt> 512
@@ -2560,7 +2562,8 @@ let private fmaPackedPH (ins: Instruction) bld order negProduct addend =
       let x = halfToSingle d[i]
       let y = halfToSingle a[i]
       let z = halfToSingle b[i]
-      singleToHalf bld (fmaLane bld 32<rt> order negProduct addend i x y z)
+      fmaLane ins bld 32<rt> order negProduct addend i x y z
+      |> singleToHalf ins bld
     assignEVEXPacked ins bld 16<rt> oprSize dst (Array.init d.Length lane)
     fillZeroFromVLToMaxVL bld dst oprSize 512
   }
@@ -2576,7 +2579,8 @@ let private fmaScalarSH (ins: Instruction) bld order negProduct addend =
     let y = halfToSingle s2
     let z = halfToSingle s3
     let compute () =
-      fmaLane bld 32<rt> order negProduct addend 0 x y z |> singleToHalf bld
+      fmaLane ins bld 32<rt> order negProduct addend 0 x y z
+      |> singleToHalf ins bld
     let tmp = tmpVar bld 16<rt>
     direct tmp := maskedFma ins bld 16<rt> low compute
     direct low := tmp
@@ -2882,7 +2886,7 @@ let private v4fmaPacked (ins: Instruction) bld negProduct =
       for i in 0 .. acc.Length - 1 do
         append bld {
           direct acc[i] :=
-            fmaValue bld 32<rt> negProduct false a[i] scalars[j] acc[i]
+            fmaValue ins bld 32<rt> negProduct false a[i] scalars[j] acc[i]
         }
     assignEVEXPacked ins bld 32<rt> oprSize dst acc
     fillZeroFromVLToMaxVL bld dst oprSize 512
@@ -2903,7 +2907,8 @@ let private v4fmaScalar (ins: Instruction) bld negProduct =
       for j in 0 .. 3 do
         let a = transOpr32 ins bld false regs[j]
         append bld {
-          direct acc := fmaValue bld 32<rt> negProduct false a scalars[j] acc
+          direct acc :=
+            fmaValue ins bld 32<rt> negProduct false a scalars[j] acc
         }
       acc
     direct low := maskedFma ins bld 32<rt> low compute

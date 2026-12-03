@@ -912,6 +912,14 @@ let mxcsrRounding bld =
   let rc = (regVar bld R.MXCSR >> numI32 13 32<rt>) .& numI32 3 32<rt>
   AST.xtlo RoundingMode.modeType rc
 
+/// The direction an instruction rounds in, as the mode expression a rounding
+/// done in integer arithmetic asks for: the one the instruction names with
+/// EVEX.b, or else the one MXCSR holds.
+let roundingDirection ins bld =
+  match staticRounding ins with
+  | ValueSome mode -> AST.roundingMode mode
+  | ValueNone -> mxcsrRounding bld
+
 /// Whether the direction in force is round-to-nearest and, where it is not,
 /// whether it points away from zero for a value of this sign: the two things
 /// every step of the narrowing below turns on.
@@ -990,9 +998,9 @@ let singleToHalfWith mode f =
   AST.xtlo 16<rt> (sign .| AST.ite (expo == numI32 255 32<rt>) special finite)
 
 /// The narrowing every half-precision operation but VCVTPS2PH performs, which
-/// rounds in whichever direction MXCSR names, as the arithmetic ahead of it
-/// does.
-let singleToHalf bld f = singleToHalfWith (mxcsrRounding bld) f
+/// rounds in the direction the instruction rounds in, as the arithmetic ahead
+/// of it does.
+let singleToHalf ins bld f = singleToHalfWith (roundingDirection ins bld) f
 
 let sideEffects (ins: Instruction) bld name =
   lift bld ins {

@@ -1132,15 +1132,17 @@ type LifterTests() =
 /// emulation build: no flag is written, and no operand is RIP-relative.
 [<TestClass>]
 type EVEXDecorationLifterTests() =
-  let testX64 (hex: string) (expectedStmts: string[]) =
+  let liftX64 (hex: string) =
     let isa = ISA(Architecture.Intel, WordSize.Bit64)
     let regFactory = RegisterFactory isa
     let builder = LowUIRBuilder(isa, regFactory, LowUIRStream())
     let reader = BinReader.Init Endian.Little
     let parser = Parser(WordSize.Bit64, reader) :> IInstructionParsable
     let ins = parser.Parse(ByteArray.ofHexString hex, 0UL)
-    let actual = ins.Translate builder |> Array.map PrettyPrinter.ToString
-    CollectionAssert.AreEqual(expectedStmts, actual)
+    ins.Translate builder |> Array.map PrettyPrinter.ToString
+
+  let testX64 (hex: string) (expectedStmts: string[]) =
+    CollectionAssert.AreEqual(expectedStmts, liftX64 hex)
 
   (* One element read once and repeated, not a vector read and thrown away:
      the hardware reads four bytes here, and a lifter that read sixteen would
@@ -1228,6 +1230,19 @@ type EVEXDecorationLifterTests() =
           "ZMM0G := rnd(0x1:I8, fsint:I64(T_7:I64))"
           "ZMM0H := rnd(0x1:I8, fsint:I64(T_8:I64))"
           "} // 6" |]
+
+  (* A narrowing to a half and a fused multiply-add round in integer
+     arithmetic, so they ask for the direction outright. Under {er} the
+     encoding names it, and MXCSR is not read at all. *)
+  [<TestMethod>]
+  member _.``[X64] EVEX static rounding reads no MXCSR (1)``() =
+    let forms =
+      [| "62f57c381dc1" (* vcvtss2sh xmm0, xmm0, xmm1{rd-sae} *)
+         "62f27d38b9c1" (* vfmadd231ss xmm0, xmm0, xmm1{rd-sae} *) |]
+    let readsMXCSR hex =
+      liftX64 hex |> Array.exists (fun s -> s.Contains "MXCSR")
+    let readers = Array.filter readsMXCSR forms
+    Assert.AreEqual<string>("", String.concat " " readers)
 
 /// The AVX-512 opmask instructions. Each writes only its own width and clears
 /// the rest of the 64-bit mask register, which is what the zext in almost
