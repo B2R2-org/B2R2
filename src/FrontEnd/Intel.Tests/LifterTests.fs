@@ -914,6 +914,32 @@ type LifterTests() =
           "ZMM0H := T_7:I64"
           "} // 6" |]
 
+  [<TestMethod>]
+  member _.``[X64] EVEX.512 VPSLLDQ shifts every lane (1)``() =
+    testX64 "62f17d4873f903" (* vpslldq ZMM0, ZMM1, 0x3 *)
+    <| [| "(7) {"
+          "T_8:I64 := ZMM1A"
+          "T_7:I64 := ZMM1B"
+          "T_6:I64 := ZMM1C"
+          "T_5:I64 := ZMM1D"
+          "T_4:I64 := ZMM1E"
+          "T_3:I64 := ZMM1F"
+          "T_2:I64 := ZMM1G"
+          "T_1:I64 := ZMM1H"
+          "ZMM0A := (T_8:I64 << 0x18:I64)"
+          "ZMM0B := ((T_7:I64 << 0x18:I64) | \
+                     (T_8:I64 >> 0x28:I64))"
+          "ZMM0C := (T_6:I64 << 0x18:I64)"
+          "ZMM0D := ((T_5:I64 << 0x18:I64) | \
+                     (T_6:I64 >> 0x28:I64))"
+          "ZMM0E := (T_4:I64 << 0x18:I64)"
+          "ZMM0F := ((T_3:I64 << 0x18:I64) | \
+                     (T_4:I64 >> 0x28:I64))"
+          "ZMM0G := (T_2:I64 << 0x18:I64)"
+          "ZMM0H := ((T_1:I64 << 0x18:I64) | \
+                     (T_2:I64 >> 0x28:I64))"
+          "} // 7" |]
+
 #endif
 
 /// The lifter reads the EVEX decorations off the instruction rather than off

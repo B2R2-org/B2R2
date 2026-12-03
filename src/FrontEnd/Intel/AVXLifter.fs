@@ -2116,34 +2116,27 @@ let private vpslldq128 bld ins dstOpr srcOpr shift =
       direct dstB := AST.num0 64<rt>
   }
 
-/// Shifts each 128-bit lane of a YMM value left by whole bytes.
-let private vpslldq256 bld ins dstOpr srcOpr shift =
+/// Shifts each 128-bit lane of a YMM or ZMM value left by whole bytes. The
+/// temporaries are made high piece first, as the 256-bit form always made them.
+let private vpslldqLanes bld ins dstOpr srcOpr shift =
   let struct (amount, leftAmt, rightAmt) = shift
+  let oprSz = getOperationSize ins
+  let dst = piecesOf ins bld oprSz dstOpr
+  let src = piecesOf ins bld oprSz srcOpr
+  let t = Array.init src.Length (fun _ -> tmpVar bld 64<rt>) |> Array.rev
   append bld {
-    let struct (dstD, dstC, dstB, dstA) =
-      transOpr256 ins bld false dstOpr
-    let struct (srcD, srcC, srcB, srcA) =
-      transOpr256 ins bld false srcOpr
-    let struct (tSrcD, tSrcC, tSrcB, tSrcA) = tmpVars4 bld 64<rt>
-    direct tSrcA := srcA
-    direct tSrcB := srcB
-    direct tSrcC := srcC
-    direct tSrcD := srcD
-    if amount < 64L then
-      direct dstA := tSrcA << leftAmt
-      direct dstB := (tSrcB << leftAmt) .| (tSrcA >> rightAmt)
-      direct dstC := tSrcC << leftAmt
-      direct dstD := (tSrcD << leftAmt) .| (tSrcC >> rightAmt)
-    elif amount < 128L then
-      direct dstA := AST.num0 64<rt>
-      direct dstB := tSrcA << leftAmt
-      direct dstC := AST.num0 64<rt>
-      direct dstD := tSrcC << leftAmt
-    else
-      direct dstA := AST.num0 64<rt>
-      direct dstB := AST.num0 64<rt>
-      direct dstC := AST.num0 64<rt>
-      direct dstD := AST.num0 64<rt>
+    for i in 0 .. t.Length - 1 do
+      direct t[i] := src[i]
+    for l in 0 .. 2 .. t.Length - 1 do
+      if amount < 64L then
+        direct dst[l] := t[l] << leftAmt
+        direct dst[l + 1] := (t[l + 1] << leftAmt) .| (t[l] >> rightAmt)
+      elif amount < 128L then
+        direct dst[l] := AST.num0 64<rt>
+        direct dst[l + 1] := t[l] << leftAmt
+      else
+        direct dst[l] := AST.num0 64<rt>
+        direct dst[l + 1] := AST.num0 64<rt>
   }
 
 let vpslldq (ins: Instruction) bld =
@@ -2157,7 +2150,7 @@ let vpslldq (ins: Instruction) bld =
     let oprSize = getOperationSize ins
     match oprSize with
     | 128<rt> -> vpslldq128 bld ins dst src shift
-    | 256<rt> -> vpslldq256 bld ins dst src shift
+    | 256<rt> | 512<rt> -> vpslldqLanes bld ins dst src shift
     | _ -> raise InvalidOperandSizeException
     fillZeroFromVLToMaxVL bld dst oprSize 512
   }
@@ -2243,34 +2236,27 @@ let private vpsrldq128 bld ins dstOpr srcOpr shift =
     direct dstB := src[index + 1] >> rightAmt
   }
 
-/// Shifts each 128-bit lane of a YMM value right by whole bytes.
-let private vpsrldq256 bld ins dstOpr srcOpr shift =
+/// Shifts each 128-bit lane of a YMM or ZMM value right by whole bytes. The
+/// temporaries are made high piece first, as the 256-bit form always made them.
+let private vpsrldqLanes bld ins dstOpr srcOpr shift =
   let struct (amount, leftAmt, rightAmt) = shift
+  let oprSz = getOperationSize ins
+  let dst = piecesOf ins bld oprSz dstOpr
+  let src = piecesOf ins bld oprSz srcOpr
+  let t = Array.init src.Length (fun _ -> tmpVar bld 64<rt>) |> Array.rev
   append bld {
-    let struct (dstD, dstC, dstB, dstA) =
-      transOpr256 ins bld false dstOpr
-    let struct (srcD, srcC, srcB, srcA) =
-      transOpr256 ins bld false srcOpr
-    let struct (tSrcD, tSrcC, tSrcB, tSrcA) = tmpVars4 bld 64<rt>
-    direct tSrcA := srcA
-    direct tSrcB := srcB
-    direct tSrcC := srcC
-    direct tSrcD := srcD
-    if amount < 64L then
-      direct dstA := (tSrcB << leftAmt) .| (tSrcA >> rightAmt)
-      direct dstB := tSrcB >> rightAmt
-      direct dstC := (tSrcD << leftAmt) .| (tSrcC >> rightAmt)
-      direct dstD := tSrcD >> rightAmt
-    elif amount < 128L then
-      direct dstA := (tSrcB >> rightAmt)
-      direct dstB := AST.num0 64<rt>
-      direct dstC := tSrcD >> rightAmt
-      direct dstD := AST.num0 64<rt>
-    else
-      direct dstA := AST.num0 64<rt>
-      direct dstB := AST.num0 64<rt>
-      direct dstC := AST.num0 64<rt>
-      direct dstD := AST.num0 64<rt>
+    for i in 0 .. t.Length - 1 do
+      direct t[i] := src[i]
+    for l in 0 .. 2 .. t.Length - 1 do
+      if amount < 64L then
+        direct dst[l] := (t[l + 1] << leftAmt) .| (t[l] >> rightAmt)
+        direct dst[l + 1] := t[l + 1] >> rightAmt
+      elif amount < 128L then
+        direct dst[l] := t[l + 1] >> rightAmt
+        direct dst[l + 1] := AST.num0 64<rt>
+      else
+        direct dst[l] := AST.num0 64<rt>
+        direct dst[l + 1] := AST.num0 64<rt>
   }
 
 let vpsrldq (ins: Instruction) bld =
@@ -2284,7 +2270,7 @@ let vpsrldq (ins: Instruction) bld =
     let oprSize = getOperationSize ins
     match oprSize with
     | 128<rt> -> vpsrldq128 bld ins dst src shift
-    | 256<rt> -> vpsrldq256 bld ins dst src shift
+    | 256<rt> | 512<rt> -> vpsrldqLanes bld ins dst src shift
     | _ -> raise InvalidOperandSizeException
     fillZeroFromVLToMaxVL bld dst oprSize 512
   }
