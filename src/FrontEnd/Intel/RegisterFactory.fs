@@ -4555,6 +4555,7 @@ type RegisterFactory(isa: ISA) =
            cr2
            cr3
            cr4
+           xcr0
            oFlag
            dFlag
            iFlag
@@ -4724,6 +4725,7 @@ type RegisterFactory(isa: ISA) =
            cr3
            cr4
            cr8
+           xcr0
            oFlag
            dFlag
            iFlag
@@ -4896,6 +4898,143 @@ type RegisterFactory(isa: ISA) =
            zmm15f
            zmm15g
            zmm15h
+           zmm16a
+           zmm16b
+           zmm16c
+           zmm16d
+           zmm16e
+           zmm16f
+           zmm16g
+           zmm16h
+           zmm17a
+           zmm17b
+           zmm17c
+           zmm17d
+           zmm17e
+           zmm17f
+           zmm17g
+           zmm17h
+           zmm18a
+           zmm18b
+           zmm18c
+           zmm18d
+           zmm18e
+           zmm18f
+           zmm18g
+           zmm18h
+           zmm19a
+           zmm19b
+           zmm19c
+           zmm19d
+           zmm19e
+           zmm19f
+           zmm19g
+           zmm19h
+           zmm20a
+           zmm20b
+           zmm20c
+           zmm20d
+           zmm20e
+           zmm20f
+           zmm20g
+           zmm20h
+           zmm21a
+           zmm21b
+           zmm21c
+           zmm21d
+           zmm21e
+           zmm21f
+           zmm21g
+           zmm21h
+           zmm22a
+           zmm22b
+           zmm22c
+           zmm22d
+           zmm22e
+           zmm22f
+           zmm22g
+           zmm22h
+           zmm23a
+           zmm23b
+           zmm23c
+           zmm23d
+           zmm23e
+           zmm23f
+           zmm23g
+           zmm23h
+           zmm24a
+           zmm24b
+           zmm24c
+           zmm24d
+           zmm24e
+           zmm24f
+           zmm24g
+           zmm24h
+           zmm25a
+           zmm25b
+           zmm25c
+           zmm25d
+           zmm25e
+           zmm25f
+           zmm25g
+           zmm25h
+           zmm26a
+           zmm26b
+           zmm26c
+           zmm26d
+           zmm26e
+           zmm26f
+           zmm26g
+           zmm26h
+           zmm27a
+           zmm27b
+           zmm27c
+           zmm27d
+           zmm27e
+           zmm27f
+           zmm27g
+           zmm27h
+           zmm28a
+           zmm28b
+           zmm28c
+           zmm28d
+           zmm28e
+           zmm28f
+           zmm28g
+           zmm28h
+           zmm29a
+           zmm29b
+           zmm29c
+           zmm29d
+           zmm29e
+           zmm29f
+           zmm29g
+           zmm29h
+           zmm30a
+           zmm30b
+           zmm30c
+           zmm30d
+           zmm30e
+           zmm30f
+           zmm30g
+           zmm30h
+           zmm31a
+           zmm31b
+           zmm31c
+           zmm31d
+           zmm31e
+           zmm31f
+           zmm31g
+           zmm31h
+           tmm0
+           tmm1
+           tmm2
+           tmm3
+           tmm4
+           tmm5
+           tmm6
+           tmm7
+           tilecfg
            cs
            ds
            es
