@@ -2725,9 +2725,10 @@ let private writePcmpstrMask bld ins ctrl (bits: Expr[]) packed =
   else
     ()
 
-/// The register an index form writes its index to, and its width.
-let private pcmpstrIndexReg (ins: Instruction) =
-  if REXPrefix.hasW ins.REXPrefix then 64<rt>, R.RCX else 32<rt>, R.ECX
+/// Gets the register an index form writes its index to, and its width. W
+/// widens it to RCX only in 64-bit mode, and is ignored elsewhere.
+let private pcmpstrIndexReg bld ins =
+  if is64REXW bld ins then 64<rt>, R.RCX else 32<rt>, R.ECX
 
 /// The index of the first or the last element whose bit is set, as the
 /// control byte selects, or the element count where none is. It is built up
@@ -2755,7 +2756,7 @@ let private writePcmpstrBits bld ins ctrl (bits: Expr[]) packed =
   | Mask ->
     writePcmpstrMask bld ins ctrl bits packed
   | Index ->
-    let outSz, cx = pcmpstrIndexReg ins
+    let outSz, cx = pcmpstrIndexReg bld ins
     let idx = pcmpstrIndex bld ctrl outSz bits
     append bld {
       sized outSz (regVar bld cx) := idx
@@ -2790,7 +2791,7 @@ let pcmpstr (ins: Instruction) bld =
     let a = transOprToArr ins bld true ctrl.PackSize pNum oprSz s1
     let b = transOprToArr ins bld true ctrl.PackSize pNum oprSz s2
     let regSize, ax, dx =
-      if REXPrefix.hasW ins.REXPrefix then
+      if is64REXW bld ins then
         64<rt>, regVar bld R.RAX, regVar bld R.RDX
       else
         32<rt>, regVar bld R.EAX, regVar bld R.EDX
