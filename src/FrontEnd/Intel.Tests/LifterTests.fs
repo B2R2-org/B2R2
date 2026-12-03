@@ -736,6 +736,36 @@ type LifterTests() =
           "ZMM0H := 0x0:I64"
           "} // 6" |]
 
+  [<TestMethod>]
+  member _.``[X64] VPSLLW reads its count from memory (1)``() =
+    testX64 "c5f9f101" (* vpsllw XMM0, XMM0, xmmword ptr [RCX] *)
+    <| [| "(4) {"
+          "T_1:I16 := (ZMM0A[15:0])"
+          "T_2:I16 := (ZMM0A[31:16])"
+          "T_3:I16 := (ZMM0A[47:32])"
+          "T_4:I16 := (ZMM0A[63:48])"
+          "T_5:I16 := (ZMM0B[15:0])"
+          "T_6:I16 := (ZMM0B[31:16])"
+          "T_7:I16 := (ZMM0B[47:32])"
+          "T_8:I16 := (ZMM0B[63:48])"
+          "T_10:I1 := ([RCX]:I64 > 0xf:I64)"
+          "T_9:I16 := ([RCX]:I64[15:0])"
+          "ZMM0A := ((((T_10:I1) ? (0x0:I16) : ((T_4:I16 << T_9:I16))) ++ \
+                     ((T_10:I1) ? (0x0:I16) : ((T_3:I16 << T_9:I16)))) ++ \
+                     (((T_10:I1) ? (0x0:I16) : ((T_2:I16 << T_9:I16))) ++ \
+                     ((T_10:I1) ? (0x0:I16) : ((T_1:I16 << T_9:I16)))))"
+          "ZMM0B := ((((T_10:I1) ? (0x0:I16) : ((T_8:I16 << T_9:I16))) ++ \
+                     ((T_10:I1) ? (0x0:I16) : ((T_7:I16 << T_9:I16)))) ++ \
+                     (((T_10:I1) ? (0x0:I16) : ((T_6:I16 << T_9:I16))) ++ \
+                     ((T_10:I1) ? (0x0:I16) : ((T_5:I16 << T_9:I16)))))"
+          "ZMM0C := 0x0:I64"
+          "ZMM0D := 0x0:I64"
+          "ZMM0E := 0x0:I64"
+          "ZMM0F := 0x0:I64"
+          "ZMM0G := 0x0:I64"
+          "ZMM0H := 0x0:I64"
+          "} // 4" |]
+
 #endif
 
 /// The lifter reads the EVEX decorations off the instruction rather than off

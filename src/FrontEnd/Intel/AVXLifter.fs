@@ -1663,8 +1663,11 @@ let vpsllw (ins: Instruction) bld =
        every word. *)
     let raw =
       match s2 with
-      | OprImm _ -> numI64 (getImmValue s2 &&& 0xFFL) 64<rt>
-      | _ -> transOpr64 ins bld true s2
+      | OprImm _ ->
+        numI64 (getImmValue s2 &&& 0xFFL) 64<rt>
+      | _ ->
+        let struct (_, low) = transOpr128 ins bld true s2
+        low
     let tooFar = tmpVar bld 1<rt>
     direct tooFar := AST.gt raw (numI32 15 64<rt>)
     direct count := AST.xtlo 16<rt> raw
