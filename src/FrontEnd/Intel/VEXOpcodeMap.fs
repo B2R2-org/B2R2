@@ -23212,11 +23212,25 @@ let private v4x35 (span: ByteSpan) (st: byref<ParsingState>) =
       if isReg m then
         let o1 = rmRegV &st m 128<rt>
         let oprs = Operands.twoRegs o1 o2
-        finishV &st Opcode.VPMOVQD (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
+        finishV
+          &st
+          Opcode.VPMOVQD
+          (oprs)
+          ((if isReg m then 128<rt> else 64<rt>))
+          0<rt>
+          NoRounding
+          (isReg m)
       else
-        let o1 = memV span &st m 128<rt> TupleType.HalfMem 0<rt>
+        let o1 = memV span &st m 64<rt> TupleType.HalfMem 0<rt>
         let oprs = TwoOperands(o1, Operands.oprReg o2)
-        finishV &st Opcode.VPMOVQD (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
+        finishV
+          &st
+          Opcode.VPMOVQD
+          (oprs)
+          ((if isReg m then 128<rt> else 64<rt>))
+          0<rt>
+          NoRounding
+          (isReg m)
     elif st.VL = 256<rt> &&
          not (st.IsEVEX && st.Zeroing && isMem m) &&
          st.NoLock then
