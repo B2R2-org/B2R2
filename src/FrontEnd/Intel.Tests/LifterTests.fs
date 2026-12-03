@@ -976,6 +976,22 @@ type LifterTests() =
           "ZMM0H := 0x0:I64"
           "} // 6" |]
 
+  (* The register field names an even-odd pair of mask registers with its
+     low bit ignored, so K7 names the pair K6 does. *)
+  [<TestMethod>]
+  member _.``[X64] VP2INTERSECTQ writes the pair K7 belongs to (1)``() =
+    testX64 "62f2ff0868f9" (* vp2intersectq K7, XMM0, XMM1 *)
+    <| [| "(6) {"
+          "T_1:I64 := (ZMM0A[63:0])"
+          "T_2:I64 := (ZMM0B[63:0])"
+          "T_3:I64 := (ZMM1A[63:0])"
+          "T_4:I64 := (ZMM1B[63:0])"
+          "K6 := zext:I64((((T_2:I64 = T_3:I64) | (T_2:I64 = T_4:I64)) ++ \
+                           ((T_1:I64 = T_3:I64) | (T_1:I64 = T_4:I64))))"
+          "K7 := zext:I64((((T_4:I64 = T_1:I64) | (T_4:I64 = T_2:I64)) ++ \
+                           ((T_3:I64 = T_1:I64) | (T_3:I64 = T_2:I64))))"
+          "} // 6" |]
+
 #endif
 
 /// The lifter reads the EVEX decorations off the instruction rather than off

@@ -765,10 +765,20 @@ let vpshufbitqmb (ins: Instruction) bld =
     assignMask ins bld dst (Array.init ctl.Length bit)
   }
 
+/// Gets the even-odd pair of mask registers a register field names. The low
+/// bit of the field is ignored, so K6 and K7 both name the pair K6 and K7.
+let private maskPair dst =
+  match dst with
+  | OprReg r ->
+    let even = (int r - int Register.K0) &&& ~~~1
+    let k n = Operand.OprReg(RegisterHelper.opmask n)
+    struct (k even, k (even + 1))
+  | _ ->
+    raise InvalidOperandException
+
 /// VP2INTERSECT writes a pair of mask registers: the first reports which
 /// elements of one source appear anywhere in the other, the second the same
-/// the other way round. The encoding names only the first of the pair, which
-/// is why the second is the register after it.
+/// the other way round.
 let private vp2intersect (ins: Instruction) bld packSz =
   lift bld ins {
     let oprSz = getOperationSize ins
@@ -777,14 +787,8 @@ let private vp2intersect (ins: Instruction) bld packSz =
     let a = transOprToArr ins bld true packSz packNum oprSz src1
     let b = transOprToArr ins bld true packSz packNum oprSz src2
     let anyEq (xs: Expr[]) x = xs |> Array.map ((==) x) |> Array.reduce (.|)
-    let second =
-      match dst with
-      | OprReg r ->
-        let next: Register = LanguagePrimitives.EnumOfValue(int r + 1)
-        Operand.OprReg next
-      | _ ->
-        raise InvalidOperandException
-    assignMask ins bld dst (Array.map (anyEq b) a)
+    let struct (first, second) = maskPair dst
+    assignMask ins bld first (Array.map (anyEq b) a)
     assignMask ins bld second (Array.map (anyEq a) b)
   }
 
