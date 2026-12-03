@@ -885,6 +885,19 @@ let halfToSingle h =
   let finite = AST.ite (expo == AST.num0 32<rt>) sub normal
   sign .| AST.ite (expo == numI32 31 32<rt>) special finite
 
+/// The rounding direction a register form names with EVEX.b, which overrides
+/// MXCSR for that instruction alone, or ValueNone where it names none.
+let staticRounding (ins: Instruction) =
+  match ins.VEXInfo with
+  | Some { EVEXPrx = Some p } when p.RCDecor = StaticRounding ->
+    match p.RC with
+    | RN -> ValueSome RoundingMode.ToNearestEven
+    | RD -> ValueSome RoundingMode.TowardNegative
+    | RU -> ValueSome RoundingMode.TowardPositive
+    | RZ -> ValueSome RoundingMode.TowardZero
+  | _ ->
+    ValueNone
+
 /// <summary>
 /// The direction MXCSR.RC names, as the mode expression a <c>RoundCtrl</c>
 /// takes: the field's two bits are the IR's own encoding, so the read is a

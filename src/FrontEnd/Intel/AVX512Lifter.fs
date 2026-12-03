@@ -1675,13 +1675,9 @@ let vmovw (ins: Instruction) bld =
 /// MXCSR holds, which is what a conversion with none of its own is left to do.
 /// A truncating form names one either way.
 let private fToIConv (ins: Instruction) isTrunc =
-  match ins.VEXInfo with
-  | Some { EVEXPrx = Some p } when p.RCDecor = StaticRounding && not isTrunc ->
-    match p.RC with
-    | RN -> AST.floatToSInt RoundingMode.ToNearestEven
-    | RD -> AST.floatToSInt RoundingMode.TowardNegative
-    | RU -> AST.floatToSInt RoundingMode.TowardPositive
-    | RZ -> AST.floatToSInt RoundingMode.TowardZero
+  match staticRounding ins with
+  | ValueSome mode when not isTrunc ->
+    AST.floatToSInt mode
   | _ ->
     if isTrunc then AST.floatToSInt RoundingMode.TowardZero
     else AST.cast CastKind.FloatToSInt

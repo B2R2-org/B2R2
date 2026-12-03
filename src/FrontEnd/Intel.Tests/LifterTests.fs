@@ -1105,6 +1105,25 @@ type LifterTests() =
           "ZMM0H := 0x0:I64"
           "} // 6" |]
 
+  (* A register form with EVEX.b set names its own rounding direction, which
+     the arithmetic takes instead of the one MXCSR holds. *)
+  [<TestMethod>]
+  member _.``[X64] VADDSS rounds the way {rd-sae} names (1)``() =
+    testX64 "62f17e3858c1" (* vaddss XMM0, XMM0, XMM1{rd-sae} *)
+    <| [| "(6) {"
+          "ZMM0A := rnd(0x1:I8, ((ZMM0A & 0xffffffff00000000:I64) | \
+                    zext:I64(((ZMM0A[31:0]) +. (ZMM1A[31:0])))))"
+          "ZMM0A := ((ZMM0A & 0xffffffff:I64) | \
+                    (zext:I64((ZMM0A[63:32])) << 0x20:I64))"
+          "ZMM0B := ZMM0B"
+          "ZMM0C := 0x0:I64"
+          "ZMM0D := 0x0:I64"
+          "ZMM0E := 0x0:I64"
+          "ZMM0F := 0x0:I64"
+          "ZMM0G := 0x0:I64"
+          "ZMM0H := 0x0:I64"
+          "} // 6" |]
+
 #endif
 
 /// The lifter reads the EVEX decorations off the instruction rather than off

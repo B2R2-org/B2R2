@@ -26,12 +26,13 @@ module internal B2R2.FrontEnd.Intel.Lifter
 
 open B2R2
 open B2R2.BinIR
+open B2R2.BinIR.LowUIR
 open B2R2.FrontEnd.BinLifter
 
 type OP = Opcode (* Just to make it concise. *)
 
-/// Translate IR.
-let translate (ins: Instruction) bld =
+/// Lifts an instruction by the lifter its opcode names.
+let private dispatch (ins: Instruction) bld =
   match ins.Opcode with
   | OP.AAA ->
     GeneralLifter.aaa ins bld
@@ -2940,3 +2941,67 @@ let translate (ins: Instruction) bld =
     XOPLifter.vpshlw ins bld
   | o ->
     raise <| NotImplementedIRException(Opcode.toString o)
+
+let private isRoundingBinOp op =
+  match op with
+  | BinOpType.FADD | BinOpType.FSUB | BinOpType.FMUL | BinOpType.FDIV
+  | BinOpType.FPOW | BinOpType.FLOG | BinOpType.APP -> true
+  | _ -> false
+
+let private isRoundingUnOp op =
+  match op with
+  | UnOpType.NEG | UnOpType.NOT -> false
+  | _ -> true
+
+let private isRoundingCast kind =
+  match kind with
+  | CastKind.SignExt | CastKind.ZeroExt -> false
+  | _ -> true
+
+/// Whether an expression holds an operation that rounds and that no RoundCtrl
+/// gives a direction yet: floating-point arithmetic, a conversion that can
+/// lose something, or a call, which an operation that rounds may answer.
+let rec private roundsUndirected e =
+  match e with
+  | BinOp(Op = op; Left = l; Right = r) ->
+    isRoundingBinOp op || roundsUndirected l || roundsUndirected r
+  | UnOp(Op = op; Operand = o) ->
+    isRoundingUnOp op || roundsUndirected o
+  | Cast(Kind = kind; Operand = o) ->
+    isRoundingCast kind || roundsUndirected o
+  | RelOp(Left = l; Right = r) ->
+    roundsUndirected l || roundsUndirected r
+  | Ite(Cond = c; TrueExpr = t; FalseExpr = f) ->
+    roundsUndirected c || roundsUndirected t || roundsUndirected f
+  | Extract(Operand = o) ->
+    roundsUndirected o
+  | ExprList(Elements = es) ->
+    List.exists roundsUndirected es
+  | _ ->
+    false
+
+/// Puts a statement's value under the given direction where the value rounds.
+let private directed mode stmt =
+  match stmt with
+  | Put(Dst = dst; Src = src) when roundsUndirected src ->
+    AST.put dst (AST.roundCtrl mode src)
+  | Store(Endian = e; Addr = addr; Value = v) when roundsUndirected v ->
+    AST.store e addr (AST.roundCtrl mode v)
+  | _ ->
+    stmt
+
+/// Lifts an instruction. A register form naming its own rounding direction
+/// with EVEX.b ({er}) is evaluated under that direction in place of the one
+/// MXCSR holds, so every statement it lifted that rounds is put under it.
+let translate (ins: Instruction) (bld: ILowUIRBuilder) =
+  match LiftingUtils.staticRounding ins with
+  | ValueSome rounding ->
+    let mode = AST.roundingMode rounding
+    let stream = bld.Stream
+    let start = stream.Count
+    dispatch ins bld |> ignore
+    for i in start .. stream.Count - 1 do
+      stream[i] <- directed mode stream[i]
+    bld
+  | ValueNone ->
+    dispatch ins bld
