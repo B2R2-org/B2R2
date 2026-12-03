@@ -259,40 +259,12 @@ let vaeskeygenassist (ins: Instruction) bld =
     fillZeroFromVLToMaxVL bld dst 128<rt> 512
   }
 
-/// VPCLMULQDQ: the carry-less multiply over one lane or two, its immediate
-/// picking a quadword from each source within every lane it runs on.
+/// Lifts VPCLMULQDQ, the carry-less multiply, as a call per 128-bit lane: its
+/// immediate picks a quadword from each source within every lane it runs on.
 let vpclmulqdq (ins: Instruction) bld =
-  lift bld ins {
-    let struct (dst, src1, src2, imm) = getFourOprs ins
-    let oprSz = getOperationSize ins
-    let control = numU64 (uint64 (getImmValue imm) &&& 0x11UL) 8<rt>
-    match oprSz with
-    | 128<rt> ->
-      let struct (dstB, dstA) = transOpr128 ins bld false dst
-      let struct (aB, aA) = transOpr128 ins bld false src1
-      let struct (bB, bA) = transOpr128 ins bld false src2
-      let t = tmpVar bld 128<rt>
-      let args = [ AST.concat aB aA; AST.concat bB bA; control ]
-      direct t := AST.app "PCLMULQDQ" args 128<rt>
-      direct dstA := AST.xtlo 64<rt> t
-      direct dstB := AST.xthi 64<rt> t
-    | 256<rt> ->
-      let struct (dstD, dstC, dstB, dstA) = transOpr256 ins bld false dst
-      let struct (a4, a3, a2, a1) = transOpr256 ins bld false src1
-      let struct (b4, b3, b2, b1) = transOpr256 ins bld false src2
-      let struct (lo, hi) = tmpVars2 bld 128<rt>
-      let loArgs = [ AST.concat a2 a1; AST.concat b2 b1; control ]
-      let hiArgs = [ AST.concat a4 a3; AST.concat b4 b3; control ]
-      direct lo := AST.app "PCLMULQDQ" loArgs 128<rt>
-      direct hi := AST.app "PCLMULQDQ" hiArgs 128<rt>
-      direct dstA := AST.xtlo 64<rt> lo
-      direct dstB := AST.xthi 64<rt> lo
-      direct dstC := AST.xtlo 64<rt> hi
-      direct dstD := AST.xthi 64<rt> hi
-    | _ ->
-      raise InvalidOperandSizeException
-    fillZeroFromVLToMaxVL bld dst oprSz 512
-  }
+  let struct (dst, src1, src2, imm) = getFourOprs ins
+  let control = numU64 (uint64 (getImmValue imm) &&& 0x11UL) 8<rt>
+  laneCalls ins bld "PCLMULQDQ" dst src1 src2 [ control ]
 
 let private vsqrts (ins: Instruction) bld sz =
   lift bld ins {

@@ -788,6 +788,28 @@ type LifterTests() =
                      ((ZMM0H[63:0])))"
           "} // 6" |]
 
+  [<TestMethod>]
+  member _.``[X64] EVEX.512 VPCLMULQDQ calls once per lane (1)``() =
+    testX64 "62f3754844c211" (* vpclmulqdq ZMM0, ZMM1, ZMM2, 0x11 *)
+    <| [| "(7) {"
+          "T_1:I128 := PCLMULQDQ((ZMM1B ++ ZMM1A), (ZMM2B ++ ZMM2A), \
+                       0x11:I8):I128"
+          "T_2:I128 := PCLMULQDQ((ZMM1D ++ ZMM1C), (ZMM2D ++ ZMM2C), \
+                       0x11:I8):I128"
+          "T_3:I128 := PCLMULQDQ((ZMM1F ++ ZMM1E), (ZMM2F ++ ZMM2E), \
+                       0x11:I8):I128"
+          "T_4:I128 := PCLMULQDQ((ZMM1H ++ ZMM1G), (ZMM2H ++ ZMM2G), \
+                       0x11:I8):I128"
+          "ZMM0A := (T_1:I128[63:0])"
+          "ZMM0B := (T_1:I128[127:64])"
+          "ZMM0C := (T_2:I128[63:0])"
+          "ZMM0D := (T_2:I128[127:64])"
+          "ZMM0E := (T_3:I128[63:0])"
+          "ZMM0F := (T_3:I128[127:64])"
+          "ZMM0G := (T_4:I128[63:0])"
+          "ZMM0H := (T_4:I128[127:64])"
+          "} // 7" |]
+
 #endif
 
 /// The lifter reads the EVEX decorations off the instruction rather than off
