@@ -1334,31 +1334,45 @@ let aeskeygenassist (ins: Instruction) bld =
     direct dstB := AST.xthi 64<rt> t
   }
 
+/// Takes the dot product of one 128-bit lane: the products the high nibble of
+/// the immediate keeps are summed, and the sum goes to the elements its low
+/// nibble names, zero to the rest.
+let private dotProductLane bld packSz imm (a: Expr[]) (b: Expr[]) =
+  let elems = a.Length
+  let zero = AST.num0 packSz (* +0.0 shares its bits *)
+  let product i =
+    if (imm >>> (4 + i)) &&& 1L = 1L then AST.fmul a[i] b[i] else zero
+  let sum = tmpVar bld packSz
+  if elems = 2 then
+    append bld { direct sum := AST.fadd (product 0) (product 1) }
+  else
+    let struct (lo, hi) = tmpVars2 bld packSz
+    append bld {
+      direct lo := AST.fadd (product 0) (product 1)
+      direct hi := AST.fadd (product 2) (product 3)
+      direct sum := AST.fadd lo hi
+    }
+  Array.init elems (fun i -> if (imm >>> i) &&& 1L = 1L then sum else zero)
+
+/// Takes the dot product of every 128-bit lane, each lane on its own under the
+/// same immediate: the 256-bit VDPPS is two of the 128-bit one side by side.
 let private dotProduct (ins: Instruction) bld packSz =
   lift bld ins {
     let struct (dst, s1, s2, imm8) = getDstSrcsImm ins
     let imm = getImmValue imm8
+    let oprSize = getOperationSize ins
     let packNum = 64<rt> / packSz
-    let lanes = if packSz = 64<rt> then 2 else 4
-    let dstArr = transOprToArr ins bld true packSz packNum 128<rt> s1
-    let srcArr = transOprToArr ins bld true packSz packNum 128<rt> s2
-    let zero = AST.num0 packSz (* +0.0 shares its bits *)
-    let product i =
-      if (imm >>> (4 + i)) &&& 1L = 1L then AST.fmul dstArr[i] srcArr[i]
-      else zero
-    let sum = tmpVar bld packSz
-    if lanes = 2 then
-      direct sum := AST.fadd (product 0) (product 1)
-    else
-      let struct (lo, hi) = tmpVars2 bld packSz
-      direct lo := AST.fadd (product 0) (product 1)
-      direct hi := AST.fadd (product 2) (product 3)
-      direct sum := AST.fadd lo hi
-    let result =
-      Array.init lanes (fun i -> if (imm >>> i) &&& 1L = 1L then sum else zero)
-    assignPackedInstr ins bld false packNum 128<rt> dst result
+    let per = 128<rt> / packSz
+    let dstArr = transOprToArr ins bld true packSz packNum oprSize s1
+    let srcArr = transOprToArr ins bld true packSz packNum oprSize s2
+    let lane l =
+      let a = Array.sub dstArr (l * per) per
+      let b = Array.sub srcArr (l * per) per
+      dotProductLane bld packSz imm a b
+    let result = Array.init (dstArr.Length / per) lane |> Array.concat
+    assignPackedInstr ins bld false packNum oprSize dst result
     if isVexEncoded ins then
-      fillZeroFromVLToMaxVL bld dst 128<rt> 512
+      fillZeroFromVLToMaxVL bld dst oprSize 512
     else
       ()
   }

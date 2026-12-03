@@ -940,6 +940,42 @@ type LifterTests() =
                      (T_2:I64 >> 0x28:I64))"
           "} // 7" |]
 
+  [<TestMethod>]
+  member _.``[X64] VDPPS takes a dot product per lane (1)``() =
+    testX64 "c4e37540c211" (* vdpps YMM0, YMM1, YMM2, 0x11 *)
+    <| [| "(6) {"
+          "T_1:I32 := (ZMM1A[31:0])"
+          "T_2:I32 := (ZMM1A[63:32])"
+          "T_3:I32 := (ZMM1B[31:0])"
+          "T_4:I32 := (ZMM1B[63:32])"
+          "T_5:I32 := (ZMM1C[31:0])"
+          "T_6:I32 := (ZMM1C[63:32])"
+          "T_7:I32 := (ZMM1D[31:0])"
+          "T_8:I32 := (ZMM1D[63:32])"
+          "T_9:I32 := (ZMM2A[31:0])"
+          "T_10:I32 := (ZMM2A[63:32])"
+          "T_11:I32 := (ZMM2B[31:0])"
+          "T_12:I32 := (ZMM2B[63:32])"
+          "T_13:I32 := (ZMM2C[31:0])"
+          "T_14:I32 := (ZMM2C[63:32])"
+          "T_15:I32 := (ZMM2D[31:0])"
+          "T_16:I32 := (ZMM2D[63:32])"
+          "T_18:I32 := ((T_1:I32 *. T_9:I32) +. 0x0:I32)"
+          "T_19:I32 := (0x0:I32 +. 0x0:I32)"
+          "T_17:I32 := (T_18:I32 +. T_19:I32)"
+          "T_21:I32 := ((T_5:I32 *. T_13:I32) +. 0x0:I32)"
+          "T_22:I32 := (0x0:I32 +. 0x0:I32)"
+          "T_20:I32 := (T_21:I32 +. T_22:I32)"
+          "ZMM0A := (0x0:I32 ++ T_17:I32)"
+          "ZMM0B := 0x0:I64"
+          "ZMM0C := (0x0:I32 ++ T_20:I32)"
+          "ZMM0D := 0x0:I64"
+          "ZMM0E := 0x0:I64"
+          "ZMM0F := 0x0:I64"
+          "ZMM0G := 0x0:I64"
+          "ZMM0H := 0x0:I64"
+          "} // 6" |]
+
 #endif
 
 /// The lifter reads the EVEX decorations off the instruction rather than off
