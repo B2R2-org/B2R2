@@ -481,7 +481,23 @@ let vmovups ins bld = buildVectorMove ins bld 32<rt>
 
 let vmovupd ins bld = buildVectorMove ins bld 64<rt>
 
-let vmovddup (ins: Instruction) bld =
+/// Lifts an EVEX form of VMOVDDUP, VMOVSHDUP or VMOVSLDUP element by element:
+/// each element copies the source element `pick` names, and the mask and the
+/// 512-bit width come with it. A source in memory is read at its own width,
+/// which for the 128-bit VMOVDDUP is the one quadword it duplicates.
+let private dupEVEX (ins: Instruction) bld packSz pick =
+  lift bld ins {
+    let oprSize = getOperationSize ins
+    let packNum = 64<rt> / packSz
+    let struct (dst, src) = getTwoOprs ins
+    let srcSz = if isMemOpr src then src.Size else oprSize
+    let s = transOprToArr ins bld true packSz packNum srcSz src
+    let result = Array.init (oprSize / packSz) (fun i -> s[pick i])
+    assignEVEXPacked ins bld packSz oprSize dst result
+    fillZeroFromVLToMaxVL bld dst oprSize 512
+  }
+
+let private vmovddupVEX (ins: Instruction) bld =
   lift bld ins {
     let struct (dst, src) = getTwoOprs ins
     let oprSize = getOperationSize ins
@@ -504,6 +520,10 @@ let vmovddup (ins: Instruction) bld =
       raise InvalidOperandSizeException
     fillZeroFromVLToMaxVL bld dst oprSize 512
   }
+
+let vmovddup ins bld =
+  if isEVEXEncoded ins then dupEVEX ins bld 64<rt> (fun i -> i &&& ~~~1)
+  else vmovddupVEX ins bld
 
 let vmovntps ins bld = buildMove ins bld
 
@@ -647,7 +667,7 @@ let vmovsd (ins: Instruction) bld =
   | _ ->
     raise InvalidOperandException
 
-let vmovshdup ins bld =
+let private vmovshdupVEX ins bld =
   lift bld ins {
     let struct (dst, src) = getTwoOprs ins
     let oprSize = getOperationSize ins
@@ -677,7 +697,11 @@ let vmovshdup ins bld =
     fillZeroFromVLToMaxVL bld dst oprSize 512
   }
 
-let vmovsldup ins bld =
+let vmovshdup ins bld =
+  if isEVEXEncoded ins then dupEVEX ins bld 32<rt> (fun i -> i ||| 1)
+  else vmovshdupVEX ins bld
+
+let private vmovsldupVEX ins bld =
   lift bld ins {
     let struct (dst, src) = getTwoOprs ins
     let oprSize = getOperationSize ins
@@ -706,6 +730,10 @@ let vmovsldup ins bld =
       raise InvalidOperandSizeException
     fillZeroFromVLToMaxVL bld dst oprSize 512
   }
+
+let vmovsldup ins bld =
+  if isEVEXEncoded ins then dupEVEX ins bld 32<rt> (fun i -> i &&& ~~~1)
+  else vmovsldupVEX ins bld
 
 let vmovss (ins: Instruction) bld =
   match ins.Operands with
