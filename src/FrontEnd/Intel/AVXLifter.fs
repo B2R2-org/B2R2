@@ -774,7 +774,7 @@ let private doShuf bld cond dst e1 e2 =
 let private makeShufCond imm shfAmt =
   ((AST.xtlo 8<rt> imm) >> (numI32 shfAmt 8<rt>)) .& (numI32 0b11 8<rt>)
 
-let vshufps (ins: Instruction) bld =
+let private vshufpsVEX (ins: Instruction) bld =
   lift bld ins {
     let struct (dst, src1, src2, imm) = getFourOprs ins
     let imm = transOpr ins bld false imm
@@ -808,7 +808,36 @@ let vshufps (ins: Instruction) bld =
     fillZeroFromVLToMaxVL bld dst oprSize 512
   }
 
-let vshufpd (ins: Instruction) bld =
+/// Lifts VSHUFPS or VSHUFPD element by element: both sources are read before
+/// the destination is written, and the mask, the broadcast and the 512-bit
+/// width come with it. The immediate is known, so the picking is done here and
+/// the IR names the chosen elements alone.
+let private shufPacked (ins: Instruction) bld packSz pick =
+  lift bld ins {
+    let oprSize = getOperationSize ins
+    let packNum = 64<rt> / packSz
+    let struct (dst, src1, src2, imm) = getFourOprs ins
+    let a = transOprToArr ins bld true packSz packNum oprSize src1
+    let b = transOprToArr ins bld true packSz packNum oprSize src2
+    let result = pick (getImmValue imm) a b
+    assignEVEXPacked ins bld packSz oprSize dst result
+    fillZeroFromVLToMaxVL bld dst oprSize 512
+  }
+
+/// Picks the elements of VSHUFPS. Each 128-bit lane takes its two low elements
+/// from the first source and its two high ones from the second, each chosen by
+/// a two-bit field of the immediate, which every lane reads alike.
+let private shufpsPick (imm: int64) (a: Expr[]) (b: Expr[]) =
+  Array.init a.Length (fun i ->
+    let lane = i / 4 * 4
+    let sel = int (imm >>> (2 * (i % 4))) &&& 3
+    if i % 4 < 2 then a[lane + sel] else b[lane + sel])
+
+let vshufps ins bld =
+  if isEVEXEncoded ins then shufPacked ins bld 32<rt> shufpsPick
+  else vshufpsVEX ins bld
+
+let private vshufpdVEX (ins: Instruction) bld =
   lift bld ins {
     let struct (dst, src1, src2, imm) = getFourOprs ins
     let imm = transOpr ins bld false imm
@@ -839,6 +868,19 @@ let vshufpd (ins: Instruction) bld =
       raise InvalidOperandSizeException
     fillZeroFromVLToMaxVL bld dst oprSize 512
   }
+
+/// Picks the elements of VSHUFPD. Each 128-bit lane takes its low element from
+/// the first source and its high one from the second, each chosen by a bit of
+/// the immediate of its own.
+let private shufpdPick (imm: int64) (a: Expr[]) (b: Expr[]) =
+  Array.init a.Length (fun i ->
+    let lane = i / 2 * 2
+    let sel = int (imm >>> i) &&& 1
+    if i % 2 = 0 then a[lane + sel] else b[lane + sel])
+
+let vshufpd ins bld =
+  if isEVEXEncoded ins then shufPacked ins bld 64<rt> shufpdPick
+  else vshufpdVEX ins bld
 
 /// Lifts an EVEX form of the floating-point unpacks as the integer unpack of
 /// the same element width, which moves the same bits. That path reads both
