@@ -762,56 +762,11 @@ let private vshufLanes512 bld pNum packSz imm8 (src1, tmpSrc2) =
     copyLanes bld parts[i] src ((((imm8 >>> (i * 2)) &&& 0b11L) |> int) * pNum)
   Array.concat parts
 
-let private doShuf bld cond dst e1 e2 =
-  append bld {
-    direct dst := AST.num0 32<rt>
-    direct dst := AST.ite (cond == AST.num0 8<rt>) (AST.xtlo 32<rt> e1) dst
-    direct dst := AST.ite (cond == AST.num1 8<rt>) (AST.xthi 32<rt> e1) dst
-    direct dst := AST.ite (cond == numI32 2 8<rt>) (AST.xtlo 32<rt> e2) dst
-    direct dst := AST.ite (cond == numI32 3 8<rt>) (AST.xthi 32<rt> e2) dst
-  }
-
-let private makeShufCond imm shfAmt =
-  ((AST.xtlo 8<rt> imm) >> (numI32 shfAmt 8<rt>)) .& (numI32 0b11 8<rt>)
-
-let private vshufpsVEX (ins: Instruction) bld =
-  lift bld ins {
-    let struct (dst, src1, src2, imm) = getFourOprs ins
-    let imm = transOpr ins bld false imm
-    let oprSize = getOperationSize ins
-    match oprSize with
-    | 128<rt> ->
-      let struct (dstB, dstA) = transOpr128 ins bld false dst
-      let struct (sr1B, sr1A) = transOpr128 ins bld true src1
-      let struct (sr2B, sr2A) = transOpr128 ins bld true src2
-      doShuf bld (makeShufCond imm 0) (AST.xtlo 32<rt> dstA) sr1A sr1B
-      doShuf bld (makeShufCond imm 2) (AST.xthi 32<rt> dstA) sr1A sr1B
-      doShuf bld (makeShufCond imm 4) (AST.xtlo 32<rt> dstB) sr2A sr2B
-      doShuf bld (makeShufCond imm 6) (AST.xthi 32<rt> dstB) sr2A sr2B
-    | 256<rt> ->
-      let struct (dstD, dstC, dstB, dstA) =
-        transOpr256 ins bld false dst
-      let struct (sr1D, sr1C, sr1B, sr1A) =
-        transOpr256 ins bld true src1
-      let struct (sr2D, sr2C, sr2B, sr2A) =
-        transOpr256 ins bld true src2
-      doShuf bld (makeShufCond imm 0) (AST.xtlo 32<rt> dstA) sr1A sr1B
-      doShuf bld (makeShufCond imm 2) (AST.xthi 32<rt> dstA) sr1A sr1B
-      doShuf bld (makeShufCond imm 4) (AST.xtlo 32<rt> dstB) sr2A sr2B
-      doShuf bld (makeShufCond imm 6) (AST.xthi 32<rt> dstB) sr2A sr2B
-      doShuf bld (makeShufCond imm 0) (AST.xtlo 32<rt> dstC) sr1C sr1D
-      doShuf bld (makeShufCond imm 2) (AST.xthi 32<rt> dstC) sr1C sr1D
-      doShuf bld (makeShufCond imm 4) (AST.xtlo 32<rt> dstD) sr2C sr2D
-      doShuf bld (makeShufCond imm 6) (AST.xthi 32<rt> dstD) sr2C sr2D
-    | _ ->
-      raise InvalidOperandSizeException
-    fillZeroFromVLToMaxVL bld dst oprSize 512
-  }
-
 /// Lifts VSHUFPS or VSHUFPD element by element: both sources are read before
-/// the destination is written, and the mask, the broadcast and the 512-bit
-/// width come with it. The immediate is known, so the picking is done here and
-/// the IR names the chosen elements alone.
+/// the destination is written, which matters when the destination is one of
+/// them, and the mask, the broadcast and the 512-bit width come with it. The
+/// immediate is known, so the picking is done here and the IR names the chosen
+/// elements alone.
 let private shufPacked (ins: Instruction) bld packSz pick =
   lift bld ins {
     let oprSize = getOperationSize ins
@@ -833,41 +788,7 @@ let private shufpsPick (imm: int64) (a: Expr[]) (b: Expr[]) =
     let sel = int (imm >>> (2 * (i % 4))) &&& 3
     if i % 4 < 2 then a[lane + sel] else b[lane + sel])
 
-let vshufps ins bld =
-  if isEVEXEncoded ins then shufPacked ins bld 32<rt> shufpsPick
-  else vshufpsVEX ins bld
-
-let private vshufpdVEX (ins: Instruction) bld =
-  lift bld ins {
-    let struct (dst, src1, src2, imm) = getFourOprs ins
-    let imm = transOpr ins bld false imm
-    let cond1 = AST.xtlo 1<rt> imm
-    let cond2 = AST.extract imm 1<rt> 1
-    let cond3 = AST.extract imm 1<rt> 2
-    let cond4 = AST.extract imm 1<rt> 3
-    let oprSize = getOperationSize ins
-    match oprSize with
-    | 128<rt> ->
-      let struct (dstB, dstA) = transOpr128 ins bld false dst
-      let struct (src1B, src1A) = transOpr128 ins bld true src1
-      let struct (src2B, src2A) = transOpr128 ins bld true src2
-      direct dstA := AST.ite cond1 src1B src1A
-      direct dstB := AST.ite cond2 src2B src2A
-    | 256<rt> ->
-      let struct (dstD, dstC, dstB, dstA) =
-        transOpr256 ins bld false dst
-      let struct (sr1D, sr1C, sr1B, sr1A) =
-        transOpr256 ins bld true src1
-      let struct (sr2D, sr2C, sr2B, sr2A) =
-        transOpr256 ins bld true src2
-      direct dstA := AST.ite cond1 sr1B sr1A
-      direct dstB := AST.ite cond2 sr2B sr2A
-      direct dstC := AST.ite cond3 sr1D sr1C
-      direct dstD := AST.ite cond4 sr2D sr2C
-    | _ ->
-      raise InvalidOperandSizeException
-    fillZeroFromVLToMaxVL bld dst oprSize 512
-  }
+let vshufps ins bld = shufPacked ins bld 32<rt> shufpsPick
 
 /// Picks the elements of VSHUFPD. Each 128-bit lane takes its low element from
 /// the first source and its high one from the second, each chosen by a bit of
@@ -878,156 +799,23 @@ let private shufpdPick (imm: int64) (a: Expr[]) (b: Expr[]) =
     let sel = int (imm >>> i) &&& 1
     if i % 2 = 0 then a[lane + sel] else b[lane + sel])
 
-let vshufpd ins bld =
-  if isEVEXEncoded ins then shufPacked ins bld 64<rt> shufpdPick
-  else vshufpdVEX ins bld
+let vshufpd ins bld = shufPacked ins bld 64<rt> shufpdPick
 
-/// Lifts an EVEX form of the floating-point unpacks as the integer unpack of
-/// the same element width, which moves the same bits. That path reads both
-/// sources before it writes, and the mask, the broadcast and the 512-bit width
-/// come with it.
-let private unpackEVEX ins bld packSz isHigh =
+/// Lifts the floating-point unpacks as the integer unpack of the same element
+/// width, which moves the same bits. That path reads both sources before it
+/// writes, which matters when the destination is one of them, and the mask,
+/// the broadcast and the 512-bit width come with it.
+let private unpackFP ins bld packSz isHigh =
   let op = if isHigh then opUnpackHighData else opUnpackLowData
   buildPackedInstr ins bld true packSz op
 
-let private vunpckhpsVEX (ins: Instruction) bld =
-  lift bld ins {
-    let struct (dst, src1, src2) = getThreeOprs ins
-    let oprSize = getOperationSize ins
-    match oprSize with
-    | 128<rt> ->
-      let struct (dstB, dstA) = transOpr128 ins bld false dst
-      let struct (src1B, _src1A) = transOpr128 ins bld false src1
-      let struct (src2B, _src2A) = transOpr128 ins bld false src2
-      direct (AST.xtlo 32<rt> dstA) := AST.xtlo 32<rt> src1B
-      direct (AST.xthi 32<rt> dstA) := AST.xtlo 32<rt> src2B
-      direct (AST.xtlo 32<rt> dstB) := AST.xthi 32<rt> src1B
-      direct (AST.xthi 32<rt> dstB) := AST.xthi 32<rt> src2B
-      fillZeroHigh128 bld dst
-    | 256<rt> ->
-      let struct (dstD, dstC, dstB, dstA) =
-        transOpr256 ins bld false dst
-      let struct (sr1D, _, sr1B, _) =
-        transOpr256 ins bld false src1
-      let struct (sr2D, _, sr2B, _) =
-        transOpr256 ins bld false src2
-      direct (AST.xtlo 32<rt> dstA) := AST.xtlo 32<rt> sr1B
-      direct (AST.xthi 32<rt> dstA) := AST.xtlo 32<rt> sr2B
-      direct (AST.xtlo 32<rt> dstB) := AST.xthi 32<rt> sr1B
-      direct (AST.xthi 32<rt> dstB) := AST.xthi 32<rt> sr2B
-      direct (AST.xtlo 32<rt> dstC) := AST.xtlo 32<rt> sr1D
-      direct (AST.xthi 32<rt> dstC) := AST.xtlo 32<rt> sr2D
-      direct (AST.xtlo 32<rt> dstD) := AST.xthi 32<rt> sr1D
-      direct (AST.xthi 32<rt> dstD) := AST.xthi 32<rt> sr2D
-    | _ ->
-      raise InvalidOperandSizeException
-    fillZeroFromVLToMaxVL bld dst oprSize 512
-  }
+let vunpckhps ins bld = unpackFP ins bld 32<rt> true
 
-let vunpckhps ins bld =
-  if isEVEXEncoded ins then unpackEVEX ins bld 32<rt> true
-  else vunpckhpsVEX ins bld
+let vunpckhpd ins bld = unpackFP ins bld 64<rt> true
 
-let private vunpckhpdVEX (ins: Instruction) bld =
-  lift bld ins {
-    let struct (dst, src1, src2) = getThreeOprs ins
-    let oprSize = getOperationSize ins
-    match oprSize with
-    | 128<rt> ->
-      let struct (dstB, dstA) = transOpr128 ins bld false dst
-      let struct (src1B, _src1A) = transOpr128 ins bld false src1
-      let struct (src2B, _src2A) = transOpr128 ins bld false src2
-      direct dstA := src1B
-      direct dstB := src2B
-      fillZeroHigh128 bld dst
-    | 256<rt> ->
-      let struct (dstD, dstC, dstB, dstA) =
-        transOpr256 ins bld false dst
-      let struct (sr1D, _, sr1B, _) =
-        transOpr256 ins bld false src1
-      let struct (sr2D, _, sr2B, _) =
-        transOpr256 ins bld false src2
-      direct dstA := sr1B
-      direct dstB := sr2B
-      direct dstC := sr1D
-      direct dstD := sr2D
-    | _ ->
-      raise InvalidOperandSizeException
-    fillZeroFromVLToMaxVL bld dst oprSize 512
-  }
+let vunpcklps ins bld = unpackFP ins bld 32<rt> false
 
-let vunpckhpd ins bld =
-  if isEVEXEncoded ins then unpackEVEX ins bld 64<rt> true
-  else vunpckhpdVEX ins bld
-
-let private vunpcklpsVEX (ins: Instruction) bld =
-  lift bld ins {
-    let struct (dst, src1, src2) = getThreeOprs ins
-    let oprSize = getOperationSize ins
-    match oprSize with
-    | 128<rt> ->
-      let struct (dstB, dstA) = transOpr128 ins bld false dst
-      let struct (_src1B, src1A) = transOpr128 ins bld true src1
-      let struct (_src2B, src2A) = transOpr128 ins bld true src2
-      direct (AST.xtlo 32<rt> dstA) := AST.xtlo 32<rt> src1A
-      direct (AST.xthi 32<rt> dstA) := AST.xtlo 32<rt> src2A
-      direct (AST.xtlo 32<rt> dstB) := AST.xthi 32<rt> src1A
-      direct (AST.xthi 32<rt> dstB) := AST.xthi 32<rt> src2A
-      fillZeroHigh128 bld dst
-    | 256<rt> ->
-      let struct (dstD, dstC, dstB, dstA) =
-        transOpr256 ins bld false dst
-      let struct (_, src1C, _, src1A) =
-        transOpr256 ins bld true src1
-      let struct (_, src2C, _, src2A) =
-        transOpr256 ins bld true src2
-      direct (AST.xtlo 32<rt> dstA) := AST.xtlo 32<rt> src1A
-      direct (AST.xthi 32<rt> dstA) := AST.xtlo 32<rt> src2A
-      direct (AST.xtlo 32<rt> dstB) := AST.xthi 32<rt> src1A
-      direct (AST.xthi 32<rt> dstB) := AST.xthi 32<rt> src2A
-      direct (AST.xtlo 32<rt> dstC) := AST.xtlo 32<rt> src1C
-      direct (AST.xthi 32<rt> dstC) := AST.xtlo 32<rt> src2C
-      direct (AST.xtlo 32<rt> dstD) := AST.xthi 32<rt> src1C
-      direct (AST.xthi 32<rt> dstD) := AST.xthi 32<rt> src2C
-    | _ ->
-      raise InvalidOperandSizeException
-    fillZeroFromVLToMaxVL bld dst oprSize 512
-  }
-
-let vunpcklps ins bld =
-  if isEVEXEncoded ins then unpackEVEX ins bld 32<rt> false
-  else vunpcklpsVEX ins bld
-
-let private vunpcklpdVEX (ins: Instruction) bld =
-  lift bld ins {
-    let struct (dst, src1, src2) = getThreeOprs ins
-    let oprSize = getOperationSize ins
-    match oprSize with
-    | 128<rt> ->
-      let struct (dstB, dstA) = transOpr128 ins bld false dst
-      let struct (_src1B, src1A) = transOpr128 ins bld true src1
-      let struct (_src2B, src2A) = transOpr128 ins bld true src2
-      direct dstA := src1A
-      direct dstB := src2A
-    | 256<rt> ->
-      let struct (dstD, dstC, dstB, dstA) =
-        transOpr256 ins bld false dst
-      let struct (_, src1C, _, src1A) =
-        transOpr256 ins bld true src1
-      let struct (_, src2C, _, src2A) =
-        transOpr256 ins bld true src2
-      direct dstA := src1A
-      direct dstB := src2A
-      direct dstC := src1C
-      direct dstD := src2C
-    | _ ->
-      raise InvalidOperandSizeException
-    fillZeroFromVLToMaxVL bld dst oprSize 512
-  }
-
-let vunpcklpd ins bld =
-  if isEVEXEncoded ins then unpackEVEX ins bld 64<rt> false
-  else vunpcklpdVEX ins bld
+let vunpcklpd ins bld = unpackFP ins bld 64<rt> false
 
 let vxorps (ins: Instruction) bld =
   lift bld ins {

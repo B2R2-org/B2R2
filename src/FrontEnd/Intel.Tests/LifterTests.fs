@@ -870,6 +870,28 @@ type LifterTests() =
           "ZMM0H := T_15:I64"
           "} // 7" |]
 
+  [<TestMethod>]
+  member _.``[X64] VUNPCKLPS reads a source it also writes (1)``() =
+    testX64 "c5f814c0" (* vunpcklps XMM0, XMM0, XMM0 *)
+    <| [| "(4) {"
+          "T_1:I32 := (ZMM0A[31:0])"
+          "T_2:I32 := (ZMM0A[63:32])"
+          "T_3:I32 := (ZMM0B[31:0])"
+          "T_4:I32 := (ZMM0B[63:32])"
+          "T_5:I32 := (ZMM0A[31:0])"
+          "T_6:I32 := (ZMM0A[63:32])"
+          "T_7:I32 := (ZMM0B[31:0])"
+          "T_8:I32 := (ZMM0B[63:32])"
+          "ZMM0A := (T_5:I32 ++ T_1:I32)"
+          "ZMM0B := (T_6:I32 ++ T_2:I32)"
+          "ZMM0C := 0x0:I64"
+          "ZMM0D := 0x0:I64"
+          "ZMM0E := 0x0:I64"
+          "ZMM0F := 0x0:I64"
+          "ZMM0G := 0x0:I64"
+          "ZMM0H := 0x0:I64"
+          "} // 4" |]
+
 #endif
 
 /// The lifter reads the EVEX decorations off the instruction rather than off
