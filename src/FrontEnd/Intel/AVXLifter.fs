@@ -183,27 +183,33 @@ let private lanesOf (ins: Instruction) bld oprSz opr =
     | _ -> piecesOf ins bld oprSz opr
   Array.init (p.Length / 2) (fun i -> AST.concat p[2 * i + 1] p[2 * i])
 
-/// Lifts a form whose operation a host call answers per 128-bit lane: each
-/// call takes the lane of both sources, then the arguments every lane shares,
-/// and the lanes share nothing else. Whatever lies above the vector length
+/// Calls name on each 128-bit lane: each call takes the lane of both sources,
+/// then the arguments every lane shares, and the lanes share nothing else.
+/// Gives back the temporaries the lanes went to, low lane first.
+let private callLanes ins bld name oprSz s1 s2 shared =
+  let a = lanesOf ins bld oprSz s1
+  let b = lanesOf ins bld oprSz s2
+  let t = Array.init a.Length (fun _ -> tmpVar bld 128<rt>)
+  for i in 0 .. t.Length - 1 do
+    append bld { direct t[i] := AST.app name (a[i] :: b[i] :: shared) 128<rt> }
+  t
+
+/// Lifts a form whose operation a host call answers per 128-bit lane, and
+/// which writes every lane it computes. Whatever lies above the vector length
 /// comes back zero.
 let private laneCalls (ins: Instruction) bld name dst s1 s2 shared =
   lift bld ins {
     let oprSz = getOperationSize ins
-    let a = lanesOf ins bld oprSz s1
-    let b = lanesOf ins bld oprSz s2
+    let t = callLanes ins bld name oprSz s1 s2 shared
     let d = piecesOf ins bld oprSz dst
-    let t = Array.init a.Length (fun _ -> tmpVar bld 128<rt>)
-    for i in 0 .. t.Length - 1 do
-      direct t[i] := AST.app name (a[i] :: b[i] :: shared) 128<rt>
     for i in 0 .. t.Length - 1 do
       direct d[2 * i] := AST.xtlo 64<rt> t[i]
       direct d[2 * i + 1] := AST.xthi 64<rt> t[i]
     fillZeroFromVLToMaxVL bld dst oprSz 512
   }
 
-/// Lifts the AES rounds and the field multiply, a call per lane each, which
-/// is the same call the legacy encodings make.
+/// Lifts the AES rounds, a call per lane each, which is the same call the
+/// legacy encodings make.
 let private vexLaneCall (ins: Instruction) bld name =
   let struct (dst, src1, src2) = getThreeOprs ins
   laneCalls ins bld name dst src1 src2 []
@@ -216,14 +222,32 @@ let vaesdec ins bld = vexLaneCall ins bld "AESDEC"
 
 let vaesdeclast ins bld = vexLaneCall ins bld "AESDECLAST"
 
+/// Lifts a GFNI form, a call per lane as laneCalls makes. Its EVEX forms take
+/// an opmask, which picks bytes: under one, each lane goes to the destination
+/// a byte at a time.
+let private gfniLaneCalls (ins: Instruction) bld name dst s1 s2 shared =
+  if (opMaskVar bld ins).IsNone then
+    laneCalls ins bld name dst s1 s2 shared
+  else
+    lift bld ins {
+      let oprSz = getOperationSize ins
+      let t = callLanes ins bld name oprSz s1 s2 shared
+      let bytesOf v = Array.init 16 (fun i -> AST.extract v 8<rt> (8 * i))
+      assignEVEXPacked ins bld 8<rt> oprSz dst (Array.collect bytesOf t)
+      fillZeroFromVLToMaxVL bld dst oprSz 512
+    }
+
 /// Lifts the GFNI affine transforms: a call per lane, each lane meeting the
 /// matrix quadwords of its own lane, with the immediate the same throughout.
 let private vgfniAffine (ins: Instruction) bld name =
   let struct (dst, s1, s2, imm) = getDstSrcsImm ins
   let control = numU64 (uint64 (getImmValue imm) &&& 0xFFUL) 8<rt>
-  laneCalls ins bld name dst s1 s2 [ control ]
+  gfniLaneCalls ins bld name dst s1 s2 [ control ]
 
-let vgf2p8mulb ins bld = vexLaneCall ins bld "GF2P8MULB"
+/// Lifts VGF2P8MULB, the byte multiply in the field AES is built on.
+let vgf2p8mulb ins bld =
+  let struct (dst, src1, src2) = getThreeOprs ins
+  gfniLaneCalls ins bld "GF2P8MULB" dst src1 src2 []
 
 let vgf2p8affineqb ins bld = vgfniAffine ins bld "GF2P8AFFINEQB"
 
