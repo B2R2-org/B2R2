@@ -2368,6 +2368,29 @@ type ParserTests() =
   member _.``EVEX b on a memory form without a broadcast is invalid (2)``() =
     testX64Invalid "62f16e185808" (* vaddss xmm1, xmm2, [rax] with b *)
 
+  (* Whether a write mask applies is answered per instruction (Vol. 2A Table
+     2-42), and one whose encodings carry no {k1} is #UD with EVEX.aaa set,
+     whatever its destination is: a vector register, memory or a mask. *)
+  [<TestMethod>]
+  member _.``EVEX opmask on an instruction taking none is invalid (1)``() =
+    testX64Invalid "62f27d09dcc1" (* vaesenc xmm0{k1}, xmm0, xmm1 *)
+
+  [<TestMethod>]
+  member _.``EVEX opmask on an instruction taking none is invalid (2)``() =
+    testX64Invalid "62f17c092ec1" (* vucomiss xmm0{k1}, xmm1 *)
+
+  [<TestMethod>]
+  member _.``EVEX opmask on an instruction taking none is invalid (3)``() =
+    testX64Invalid "62f17d49e701" (* vmovntdq [rcx]{k1}, zmm0 *)
+
+  [<TestMethod>]
+  member _.``EVEX opmask on an instruction taking none is invalid (4)``() =
+    testX64Invalid "62f37d09140111" (* vpextrb [rcx]{k1}, xmm0, 0x11 *)
+
+  [<TestMethod>]
+  member _.``EVEX opmask on an instruction taking none is invalid (5)``() =
+    testX64Invalid "62f27e0929c1" (* vpmovb2m k0{k1}, xmm1 *)
+
   (* EVEX.b on a register form spends L'L under either reading, so the length
      is 512 whatever L'L holds. L'L is 00 here, which would be 128 bits if the
      bit had not been spent -- the assembler will not encode a {sae} form at

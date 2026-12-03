@@ -230,14 +230,20 @@ let private v0x12 (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 0 | 8 | 16 | 24 | 32 | 40 ->
-    if isReg m && st.VL = 128<rt> && st.NoLock then
+    if isReg m &&
+       st.VL = 128<rt> &&
+       not (st.IsEVEX && st.AAA <> 0) &&
+       st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
       let o3 = Operands.oprReg (rmRegV &st m 128<rt>)
       let oprs = ThreeOperands(o1, o2, o3)
       finishV &st Opcode.VMOVHLPS (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
-    elif isMem m && st.VL = 128<rt> && st.NoLock then
+    elif isMem m &&
+         st.VL = 128<rt> &&
+         not (st.IsEVEX && st.AAA <> 0) &&
+         st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -298,7 +304,10 @@ let private v0x12 (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
-    if isMem m && st.VL = 128<rt> && st.NoLock then
+    if isMem m &&
+       st.VL = 128<rt> &&
+       not (st.IsEVEX && st.AAA <> 0) &&
+       st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -317,7 +326,7 @@ let private v0x13 (span: ByteSpan) (st: byref<ParsingState>) =
     if isMem m &&
        st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
-       (not (st.IsEVEX && st.AAA <> 0) || isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = memV span &st m 64<rt> TupleType.NA 0<rt>
@@ -330,7 +339,7 @@ let private v0x13 (span: ByteSpan) (st: byref<ParsingState>) =
     if isMem m &&
        st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
-       (not (st.IsEVEX && st.AAA <> 0) || isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = memV span &st m 64<rt> TupleType.NA 0<rt>
@@ -426,14 +435,20 @@ let private v0x16 (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 0 | 8 | 16 | 24 | 32 | 40 ->
-    if isMem m && st.VL = 128<rt> && st.NoLock then
+    if isMem m &&
+       st.VL = 128<rt> &&
+       not (st.IsEVEX && st.AAA <> 0) &&
+       st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
       let o3 = memV span &st m 64<rt> TupleType.NA 0<rt>
       let oprs = ThreeOperands(o1, o2, o3)
       finishV &st Opcode.VMOVHPS (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
-    elif isReg m && st.VL = 128<rt> && st.NoLock then
+    elif isReg m &&
+         st.VL = 128<rt> &&
+         not (st.IsEVEX && st.AAA <> 0) &&
+         st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -469,7 +484,10 @@ let private v0x16 (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
-    if isMem m && st.VL = 128<rt> && st.NoLock then
+    if isMem m &&
+       st.VL = 128<rt> &&
+       not (st.IsEVEX && st.AAA <> 0) &&
+       st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -488,7 +506,7 @@ let private v0x17 (span: ByteSpan) (st: byref<ParsingState>) =
     if isMem m &&
        st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
-       (not (st.IsEVEX && st.AAA <> 0) || isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = memV span &st m 64<rt> TupleType.NA 0<rt>
@@ -501,7 +519,7 @@ let private v0x17 (span: ByteSpan) (st: byref<ParsingState>) =
     if isMem m &&
        st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
-       (not (st.IsEVEX && st.AAA <> 0) || isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = memV span &st m 64<rt> TupleType.NA 0<rt>
@@ -637,7 +655,7 @@ let private v0x2a (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 1 | 5 | 9 | 13 | 25 | 29 | 33 | 37 ->
-    if st.NoLock then
+    if not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -647,7 +665,7 @@ let private v0x2a (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 2 | 3 | 6 | 7 | 10 | 11 | 14 | 15 | 26 | 27 | 30 | 31 | 34 | 35 | 38 | 39 ->
-    if st.NoLock then
+    if not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -657,7 +675,7 @@ let private v0x2a (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 41 | 45 ->
-    if st.NoLock then
+    if not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -667,7 +685,7 @@ let private v0x2a (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 42 | 43 | 46 | 47 ->
-    if st.NoLock then
+    if not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -686,6 +704,7 @@ let private v0x2b (span: ByteSpan) (st: byref<ParsingState>) =
     if isMem m &&
        st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = memV span &st m 128<rt> TupleType.NA 0<rt>
@@ -695,6 +714,7 @@ let private v0x2b (span: ByteSpan) (st: byref<ParsingState>) =
     elif isMem m &&
          st.VL = 256<rt> &&
          not (st.IsEVEX && st.Zeroing && isMem m) &&
+         not (st.IsEVEX && st.AAA <> 0) &&
          st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = memV span &st m 256<rt> TupleType.NA 0<rt>
@@ -707,6 +727,7 @@ let private v0x2b (span: ByteSpan) (st: byref<ParsingState>) =
     if isMem m &&
        st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = memV span &st m 128<rt> TupleType.NA 0<rt>
@@ -716,6 +737,7 @@ let private v0x2b (span: ByteSpan) (st: byref<ParsingState>) =
     elif isMem m &&
          st.VL = 256<rt> &&
          not (st.IsEVEX && st.Zeroing && isMem m) &&
+         not (st.IsEVEX && st.AAA <> 0) &&
          st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = memV span &st m 256<rt> TupleType.NA 0<rt>
@@ -855,7 +877,7 @@ let private v0x2e (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 0 | 8 | 16 | 24 | 32 | 40 ->
-    if st.NoLock then
+    if not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = regRegV &st m 128<rt>
       if isReg m then
@@ -869,7 +891,7 @@ let private v0x2e (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
-    if st.NoLock then
+    if not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = regRegV &st m 128<rt>
       if isReg m then
@@ -889,7 +911,7 @@ let private v0x2f (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 0 | 8 | 16 | 24 | 32 | 40 ->
-    if st.NoLock then
+    if not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = regRegV &st m 128<rt>
       if isReg m then
@@ -903,7 +925,7 @@ let private v0x2f (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
-    if st.NoLock then
+    if not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = regRegV &st m 128<rt>
       if isReg m then
@@ -2831,7 +2853,7 @@ let private v0x6e (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 4 | 6 | 12 | 14 | 28 | 30 | 36 | 38 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = regRegV &st m 128<rt>
       if isReg m then
@@ -2845,7 +2867,7 @@ let private v0x6e (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 44 | 46 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = regRegV &st m 128<rt>
       if isReg m then
@@ -3141,14 +3163,20 @@ let private v0x73 (span: ByteSpan) (st: byref<ParsingState>) =
   | 3 ->
     match st.Ctx with
     | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
-      if isReg m && st.VL = 128<rt> && st.NoLock then
+      if isReg m &&
+         st.VL = 128<rt> &&
+         not (st.IsEVEX && st.AAA <> 0) &&
+         st.NoLock then
         st.Pos <- st.Pos + 1
         let o1 = Operands.oprReg (vvvvReg &st 128<rt>)
         let o2 = Operands.oprReg (rmRegV &st m 128<rt>)
         let o3 = uimm span &st 8<rt>
         let oprs = ThreeOperands(o1, o2, o3)
         finishV &st Opcode.VPSRLDQ (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
-      elif isReg m && st.VL = 256<rt> && st.NoLock then
+      elif isReg m &&
+           st.VL = 256<rt> &&
+           not (st.IsEVEX && st.AAA <> 0) &&
+           st.NoLock then
         st.Pos <- st.Pos + 1
         let o1 = Operands.oprReg (vvvvReg &st 256<rt>)
         let o2 = Operands.oprReg (rmRegV &st m 256<rt>)
@@ -3183,14 +3211,20 @@ let private v0x73 (span: ByteSpan) (st: byref<ParsingState>) =
   | 7 ->
     match st.Ctx with
     | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
-      if isReg m && st.VL = 128<rt> && st.NoLock then
+      if isReg m &&
+         st.VL = 128<rt> &&
+         not (st.IsEVEX && st.AAA <> 0) &&
+         st.NoLock then
         st.Pos <- st.Pos + 1
         let o1 = Operands.oprReg (vvvvReg &st 128<rt>)
         let o2 = Operands.oprReg (rmRegV &st m 128<rt>)
         let o3 = uimm span &st 8<rt>
         let oprs = ThreeOperands(o1, o2, o3)
         finishV &st Opcode.VPSLLDQ (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
-      elif isReg m && st.VL = 256<rt> && st.NoLock then
+      elif isReg m &&
+           st.VL = 256<rt> &&
+           not (st.IsEVEX && st.AAA <> 0) &&
+           st.NoLock then
         st.Pos <- st.Pos + 1
         let o1 = Operands.oprReg (vvvvReg &st 256<rt>)
         let o2 = Operands.oprReg (rmRegV &st m 256<rt>)
@@ -3387,7 +3421,7 @@ let private v0x7e (span: ByteSpan) (st: byref<ParsingState>) =
   match st.Ctx with
   | 2 | 3 | 7 | 10 | 11 | 15 | 18 | 19 | 23 | 26 | 27 | 31 | 34 | 35 | 39
   | 42 | 43 | 47 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = regRegV &st m 128<rt>
       if isReg m then
@@ -3403,7 +3437,7 @@ let private v0x7e (span: ByteSpan) (st: byref<ParsingState>) =
   | 4 | 6 | 12 | 14 | 28 | 30 | 36 | 38 ->
     if st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
-       (not (st.IsEVEX && st.AAA <> 0) || isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o2 = regRegV &st m 128<rt>
@@ -3420,7 +3454,7 @@ let private v0x7e (span: ByteSpan) (st: byref<ParsingState>) =
   | 44 | 46 ->
     if st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
-       (not (st.IsEVEX && st.AAA <> 0) || isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o2 = regRegV &st m 128<rt>
@@ -4005,7 +4039,7 @@ let private v0xc4 (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 4 | 6 | 12 | 14 | 28 | 30 | 36 | 38 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -4242,6 +4276,7 @@ let private v0xd6 (span: ByteSpan) (st: byref<ParsingState>) =
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
     if st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o2 = regRegV &st m 128<rt>
@@ -4738,6 +4773,7 @@ let private v0xe7 (span: ByteSpan) (st: byref<ParsingState>) =
     if isMem m &&
        st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = memV span &st m 128<rt> TupleType.NA 0<rt>
@@ -4747,6 +4783,7 @@ let private v0xe7 (span: ByteSpan) (st: byref<ParsingState>) =
     elif isMem m &&
          st.VL = 256<rt> &&
          not (st.IsEVEX && st.Zeroing && isMem m) &&
+         not (st.IsEVEX && st.AAA <> 0) &&
          st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = memV span &st m 256<rt> TupleType.NA 0<rt>
@@ -5082,14 +5119,14 @@ let private v0xf6 (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
       let o3 = rmOprV span &st m 128<rt> 128<rt> TupleType.NA 0<rt>
       let oprs = ThreeOperands(o1, o2, o3)
       finishV &st Opcode.VPSADBW (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
-    elif st.VL = 256<rt> && st.NoLock then
+    elif st.VL = 256<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 256<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 256<rt>)
@@ -6186,13 +6223,19 @@ let private v1x2a (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
-    if isMem m && st.VL = 128<rt> && st.NoLock then
+    if isMem m &&
+       st.VL = 128<rt> &&
+       not (st.IsEVEX && st.AAA <> 0) &&
+       st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = memV span &st m 128<rt> TupleType.NA 0<rt>
       let oprs = TwoOperands(o1, o2)
       finishV &st Opcode.VMOVNTDQA (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
-    elif isMem m && st.VL = 256<rt> && st.NoLock then
+    elif isMem m &&
+         st.VL = 256<rt> &&
+         not (st.IsEVEX && st.AAA <> 0) &&
+         st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 256<rt>)
       let o2 = memV span &st m 256<rt> TupleType.NA 0<rt>
@@ -9975,14 +10018,14 @@ let private v1xdc (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
       let o3 = rmOprV span &st m 128<rt> 128<rt> TupleType.NA 0<rt>
       let oprs = ThreeOperands(o1, o2, o3)
       finishV &st Opcode.VAESENC (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
-    elif st.VL = 256<rt> && st.NoLock then
+    elif st.VL = 256<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 256<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 256<rt>)
@@ -9998,14 +10041,14 @@ let private v1xdd (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
       let o3 = rmOprV span &st m 128<rt> 128<rt> TupleType.NA 0<rt>
       let oprs = ThreeOperands(o1, o2, o3)
       finishV &st Opcode.VAESENCLAST (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
-    elif st.VL = 256<rt> && st.NoLock then
+    elif st.VL = 256<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 256<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 256<rt>)
@@ -10021,14 +10064,14 @@ let private v1xde (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
       let o3 = rmOprV span &st m 128<rt> 128<rt> TupleType.NA 0<rt>
       let oprs = ThreeOperands(o1, o2, o3)
       finishV &st Opcode.VAESDEC (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
-    elif st.VL = 256<rt> && st.NoLock then
+    elif st.VL = 256<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 256<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 256<rt>)
@@ -10044,14 +10087,14 @@ let private v1xdf (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
       let o3 = rmOprV span &st m 128<rt> 128<rt> TupleType.NA 0<rt>
       let oprs = ThreeOperands(o1, o2, o3)
       finishV &st Opcode.VAESDECLAST (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
-    elif st.VL = 256<rt> && st.NoLock then
+    elif st.VL = 256<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 256<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 256<rt>)
@@ -11226,7 +11269,7 @@ let private v2x14 (span: ByteSpan) (st: byref<ParsingState>) =
   | 4 | 6 | 12 | 14 | 28 | 30 | 36 | 38 ->
     if st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
-       (not (st.IsEVEX && st.AAA <> 0) || isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = rmOprV span &st m 32<rt> 8<rt> TupleType.NA 0<rt>
@@ -11252,7 +11295,7 @@ let private v2x15 (span: ByteSpan) (st: byref<ParsingState>) =
   | 4 | 6 | 12 | 14 | 28 | 30 | 36 | 38 ->
     if st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
-       (not (st.IsEVEX && st.AAA <> 0) || isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = rmOprV span &st m 32<rt> 16<rt> TupleType.NA 0<rt>
@@ -11278,7 +11321,7 @@ let private v2x16 (span: ByteSpan) (st: byref<ParsingState>) =
   | 4 | 6 | 12 | 14 | 28 | 30 | 36 | 38 ->
     if st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
-       (not (st.IsEVEX && st.AAA <> 0) || isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = rmOprV span &st m 32<rt> 32<rt> TupleType.NA 0<rt>
@@ -11291,7 +11334,7 @@ let private v2x16 (span: ByteSpan) (st: byref<ParsingState>) =
   | 44 | 46 ->
     if st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
-       (not (st.IsEVEX && st.AAA <> 0) || isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = rmOprV span &st m 64<rt> 64<rt> TupleType.NA 0<rt>
@@ -11310,7 +11353,7 @@ let private v2x17 (span: ByteSpan) (st: byref<ParsingState>) =
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
     if st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
-       (not (st.IsEVEX && st.AAA <> 0) || isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = rmOprV span &st m 32<rt> 32<rt> TupleType.NA 0<rt>
@@ -11403,7 +11446,7 @@ let private v2x20 (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 4 | 6 | 12 | 14 | 28 | 30 | 36 | 38 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -11420,7 +11463,7 @@ let private v2x21 (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -11437,7 +11480,7 @@ let private v2x22 (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 4 | 6 | 12 | 14 | 28 | 30 | 36 | 38 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -11448,7 +11491,7 @@ let private v2x22 (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 44 | 46 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -11758,7 +11801,7 @@ let private v2x44 (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -11766,7 +11809,7 @@ let private v2x44 (span: ByteSpan) (st: byref<ParsingState>) =
       let o4 = uimm span &st 8<rt>
       let oprs = FourOperands(o1, o2, o3, o4)
       finishV &st Opcode.VPCLMULQDQ (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
-    elif st.VL = 256<rt> && st.NoLock then
+    elif st.VL = 256<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 256<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 256<rt>)
@@ -12321,14 +12364,20 @@ let private v3x12 (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 0 | 8 | 24 | 32 ->
-    if isReg m && st.VL = 128<rt> && st.NoLock then
+    if isReg m &&
+       st.VL = 128<rt> &&
+       not (st.IsEVEX && st.AAA <> 0) &&
+       st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
       let o3 = Operands.oprReg (rmRegV &st m 128<rt>)
       let oprs = ThreeOperands(o1, o2, o3)
       finishV &st Opcode.VMOVHLPS (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
-    elif isMem m && st.VL = 128<rt> && st.NoLock then
+    elif isMem m &&
+         st.VL = 128<rt> &&
+         not (st.IsEVEX && st.AAA <> 0) &&
+         st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -12410,7 +12459,10 @@ let private v3x12 (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 20 | 22 | 44 | 46 ->
-    if isMem m && st.VL = 128<rt> && st.NoLock then
+    if isMem m &&
+       st.VL = 128<rt> &&
+       not (st.IsEVEX && st.AAA <> 0) &&
+       st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -12429,7 +12481,7 @@ let private v3x13 (span: ByteSpan) (st: byref<ParsingState>) =
     if isMem m &&
        st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
-       (not (st.IsEVEX && st.AAA <> 0) || isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = memV span &st m 64<rt> TupleType.Tuple2 0<rt>
@@ -12442,7 +12494,7 @@ let private v3x13 (span: ByteSpan) (st: byref<ParsingState>) =
     if isMem m &&
        st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
-       (not (st.IsEVEX && st.AAA <> 0) || isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = memV span &st m 64<rt> TupleType.Tuple1Scalar 0<rt>
@@ -12578,14 +12630,20 @@ let private v3x16 (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 0 | 8 | 24 | 32 ->
-    if isMem m && st.VL = 128<rt> && st.NoLock then
+    if isMem m &&
+       st.VL = 128<rt> &&
+       not (st.IsEVEX && st.AAA <> 0) &&
+       st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
       let o3 = memV span &st m 64<rt> TupleType.Tuple2 0<rt>
       let oprs = ThreeOperands(o1, o2, o3)
       finishV &st Opcode.VMOVHPS (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
-    elif isReg m && st.VL = 128<rt> && st.NoLock then
+    elif isReg m &&
+         st.VL = 128<rt> &&
+         not (st.IsEVEX && st.AAA <> 0) &&
+         st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -12631,7 +12689,10 @@ let private v3x16 (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 20 | 22 | 44 | 46 ->
-    if isMem m && st.VL = 128<rt> && st.NoLock then
+    if isMem m &&
+       st.VL = 128<rt> &&
+       not (st.IsEVEX && st.AAA <> 0) &&
+       st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -12650,7 +12711,7 @@ let private v3x17 (span: ByteSpan) (st: byref<ParsingState>) =
     if isMem m &&
        st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
-       (not (st.IsEVEX && st.AAA <> 0) || isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = memV span &st m 64<rt> TupleType.Tuple2 0<rt>
@@ -12663,7 +12724,7 @@ let private v3x17 (span: ByteSpan) (st: byref<ParsingState>) =
     if isMem m &&
        st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
-       (not (st.IsEVEX && st.AAA <> 0) || isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = memV span &st m 64<rt> TupleType.Tuple1Scalar 0<rt>
@@ -12847,7 +12908,9 @@ let private v3x2a (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 1 | 5 | 9 | 13 | 25 | 29 | 33 | 37 ->
-    if vlOk &st m false 0<rt> && st.NoLock then
+    if vlOk &st m false 0<rt> &&
+       not (st.IsEVEX && st.AAA <> 0) &&
+       st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -12857,7 +12920,7 @@ let private v3x2a (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 2 | 3 | 6 | 7 | 10 | 11 | 14 | 15 | 26 | 27 | 30 | 31 | 34 | 35 | 38 | 39 ->
-    if st.NoLock then
+    if not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -12874,7 +12937,7 @@ let private v3x2a (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 41 | 45 ->
-    if st.NoLock then
+    if not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -12891,7 +12954,7 @@ let private v3x2a (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 42 | 43 | 46 | 47 ->
-    if st.NoLock then
+    if not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -12917,6 +12980,7 @@ let private v3x2b (span: ByteSpan) (st: byref<ParsingState>) =
     if isMem m &&
        st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = memV span &st m 128<rt> TupleType.FullMem 0<rt>
@@ -12926,6 +12990,7 @@ let private v3x2b (span: ByteSpan) (st: byref<ParsingState>) =
     elif isMem m &&
          st.VL = 256<rt> &&
          not (st.IsEVEX && st.Zeroing && isMem m) &&
+         not (st.IsEVEX && st.AAA <> 0) &&
          st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = memV span &st m 256<rt> TupleType.FullMem 0<rt>
@@ -12935,6 +13000,7 @@ let private v3x2b (span: ByteSpan) (st: byref<ParsingState>) =
     elif isMem m &&
          st.VL = 512<rt> &&
          not (st.IsEVEX && st.Zeroing && isMem m) &&
+         not (st.IsEVEX && st.AAA <> 0) &&
          st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = memV span &st m 512<rt> TupleType.FullMem 0<rt>
@@ -12947,6 +13013,7 @@ let private v3x2b (span: ByteSpan) (st: byref<ParsingState>) =
     if isMem m &&
        st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = memV span &st m 128<rt> TupleType.FullMem 0<rt>
@@ -12956,6 +13023,7 @@ let private v3x2b (span: ByteSpan) (st: byref<ParsingState>) =
     elif isMem m &&
          st.VL = 256<rt> &&
          not (st.IsEVEX && st.Zeroing && isMem m) &&
+         not (st.IsEVEX && st.AAA <> 0) &&
          st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = memV span &st m 256<rt> TupleType.FullMem 0<rt>
@@ -12965,6 +13033,7 @@ let private v3x2b (span: ByteSpan) (st: byref<ParsingState>) =
     elif isMem m &&
          st.VL = 512<rt> &&
          not (st.IsEVEX && st.Zeroing && isMem m) &&
+         not (st.IsEVEX && st.AAA <> 0) &&
          st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = memV span &st m 512<rt> TupleType.FullMem 0<rt>
@@ -13216,7 +13285,7 @@ let private v3x2e (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 0 | 8 | 24 | 32 ->
-    if st.NoLock then
+    if not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = regRegV &st m 128<rt>
       if isReg m then
@@ -13244,7 +13313,7 @@ let private v3x2e (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 20 | 22 | 44 | 46 ->
-    if st.NoLock then
+    if not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = regRegV &st m 128<rt>
       if isReg m then
@@ -13278,7 +13347,7 @@ let private v3x2f (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 0 | 8 | 24 | 32 ->
-    if st.NoLock then
+    if not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = regRegV &st m 128<rt>
       if isReg m then
@@ -13306,7 +13375,7 @@ let private v3x2f (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 20 | 22 | 44 | 46 ->
-    if st.NoLock then
+    if not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = regRegV &st m 128<rt>
       if isReg m then
@@ -15124,7 +15193,7 @@ let private v3x6e (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 4 | 6 | 12 | 14 | 28 | 30 | 36 | 38 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = regRegV &st m 128<rt>
       if isReg m then
@@ -15138,7 +15207,7 @@ let private v3x6e (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 44 | 46 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = regRegV &st m 128<rt>
       if isReg m then
@@ -15827,21 +15896,21 @@ let private v3x73 (span: ByteSpan) (st: byref<ParsingState>) =
   | 3 ->
     match st.Ctx with
     | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
-      if st.VL = 128<rt> && st.NoLock then
+      if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
         st.Pos <- st.Pos + 1
         let o1 = Operands.oprReg (vvvvReg &st 128<rt>)
         let o2 = rmOprV span &st m 128<rt> 128<rt> TupleType.FullMem 0<rt>
         let o3 = uimm span &st 8<rt>
         let oprs = ThreeOperands(o1, o2, o3)
         finishV &st Opcode.VPSRLDQ (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
-      elif st.VL = 256<rt> && st.NoLock then
+      elif st.VL = 256<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
         st.Pos <- st.Pos + 1
         let o1 = Operands.oprReg (vvvvReg &st 256<rt>)
         let o2 = rmOprV span &st m 256<rt> 256<rt> TupleType.FullMem 0<rt>
         let o3 = uimm span &st 8<rt>
         let oprs = ThreeOperands(o1, o2, o3)
         finishV &st Opcode.VPSRLDQ (oprs) (256<rt>) 0<rt> NoRounding (isReg m)
-      elif st.VL = 512<rt> && st.NoLock then
+      elif st.VL = 512<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
         st.Pos <- st.Pos + 1
         let o1 = Operands.oprReg (vvvvReg &st 512<rt>)
         let o2 = rmOprV span &st m 512<rt> 512<rt> TupleType.FullMem 0<rt>
@@ -15886,21 +15955,21 @@ let private v3x73 (span: ByteSpan) (st: byref<ParsingState>) =
   | 7 ->
     match st.Ctx with
     | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
-      if st.VL = 128<rt> && st.NoLock then
+      if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
         st.Pos <- st.Pos + 1
         let o1 = Operands.oprReg (vvvvReg &st 128<rt>)
         let o2 = rmOprV span &st m 128<rt> 128<rt> TupleType.FullMem 0<rt>
         let o3 = uimm span &st 8<rt>
         let oprs = ThreeOperands(o1, o2, o3)
         finishV &st Opcode.VPSLLDQ (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
-      elif st.VL = 256<rt> && st.NoLock then
+      elif st.VL = 256<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
         st.Pos <- st.Pos + 1
         let o1 = Operands.oprReg (vvvvReg &st 256<rt>)
         let o2 = rmOprV span &st m 256<rt> 256<rt> TupleType.FullMem 0<rt>
         let o3 = uimm span &st 8<rt>
         let oprs = ThreeOperands(o1, o2, o3)
         finishV &st Opcode.VPSLLDQ (oprs) (256<rt>) 0<rt> NoRounding (isReg m)
-      elif st.VL = 512<rt> && st.NoLock then
+      elif st.VL = 512<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
         st.Pos <- st.Pos + 1
         let o1 = Operands.oprReg (vvvvReg &st 512<rt>)
         let o2 = rmOprV span &st m 512<rt> 512<rt> TupleType.FullMem 0<rt>
@@ -17345,7 +17414,9 @@ let private v3x7b (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 1 | 5 | 9 | 13 | 25 | 29 | 33 | 37 ->
-    if vlOk &st m false 0<rt> && st.NoLock then
+    if vlOk &st m false 0<rt> &&
+       not (st.IsEVEX && st.AAA <> 0) &&
+       st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -17355,7 +17426,7 @@ let private v3x7b (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 2 | 3 | 7 | 10 | 11 | 15 | 26 | 27 | 31 | 34 | 35 | 39 ->
-    if st.NoLock then
+    if not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -17500,7 +17571,7 @@ let private v3x7b (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 41 | 45 ->
-    if st.NoLock then
+    if not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -17517,7 +17588,7 @@ let private v3x7b (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 42 | 43 | 47 ->
-    if st.NoLock then
+    if not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -17542,7 +17613,7 @@ let private v3x7e (span: ByteSpan) (st: byref<ParsingState>) =
   | 4 | 6 | 12 | 14 | 28 | 30 | 36 | 38 ->
     if st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
-       (not (st.IsEVEX && st.AAA <> 0) || isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o2 = regRegV &st m 128<rt>
@@ -17557,7 +17628,7 @@ let private v3x7e (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 18 | 19 | 23 | 42 | 43 | 47 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = regRegV &st m 128<rt>
       if isReg m then
@@ -17573,7 +17644,7 @@ let private v3x7e (span: ByteSpan) (st: byref<ParsingState>) =
   | 44 | 46 ->
     if st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
-       (not (st.IsEVEX && st.AAA <> 0) || isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o2 = regRegV &st m 128<rt>
@@ -18288,7 +18359,7 @@ let private v3xc4 (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -18545,6 +18616,7 @@ let private v3xd6 (span: ByteSpan) (st: byref<ParsingState>) =
   | 20 | 22 | 44 | 46 ->
     if st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o2 = regRegV &st m 128<rt>
@@ -19355,6 +19427,7 @@ let private v3xe7 (span: ByteSpan) (st: byref<ParsingState>) =
     if isMem m &&
        st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = memV span &st m 128<rt> TupleType.FullMem 0<rt>
@@ -19364,6 +19437,7 @@ let private v3xe7 (span: ByteSpan) (st: byref<ParsingState>) =
     elif isMem m &&
          st.VL = 256<rt> &&
          not (st.IsEVEX && st.Zeroing && isMem m) &&
+         not (st.IsEVEX && st.AAA <> 0) &&
          st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = memV span &st m 256<rt> TupleType.FullMem 0<rt>
@@ -19373,6 +19447,7 @@ let private v3xe7 (span: ByteSpan) (st: byref<ParsingState>) =
     elif isMem m &&
          st.VL = 512<rt> &&
          not (st.IsEVEX && st.Zeroing && isMem m) &&
+         not (st.IsEVEX && st.AAA <> 0) &&
          st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = memV span &st m 512<rt> TupleType.FullMem 0<rt>
@@ -19841,21 +19916,21 @@ let private v3xf6 (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
       let o3 = rmOprV span &st m 128<rt> 128<rt> TupleType.FullMem 0<rt>
       let oprs = ThreeOperands(o1, o2, o3)
       finishV &st Opcode.VPSADBW (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
-    elif st.VL = 256<rt> && st.NoLock then
+    elif st.VL = 256<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 256<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 256<rt>)
       let o3 = rmOprV span &st m 256<rt> 256<rt> TupleType.FullMem 0<rt>
       let oprs = ThreeOperands(o1, o2, o3)
       finishV &st Opcode.VPSADBW (oprs) (256<rt>) 0<rt> NoRounding (isReg m)
-    elif st.VL = 512<rt> && st.NoLock then
+    elif st.VL = 512<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 512<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 512<rt>)
@@ -22274,19 +22349,28 @@ let private v4x28 (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 2 | 3 | 7 | 10 | 11 | 15 | 26 | 27 | 31 | 34 | 35 | 39 ->
-    if isReg m && st.VL = 128<rt> && st.NoLock then
+    if isReg m &&
+       st.VL = 128<rt> &&
+       not (st.IsEVEX && st.AAA <> 0) &&
+       st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = opmaskReg &st (rm m) false
       let oprs = Operands.twoOperands o1 o2
       finishV &st Opcode.VPMOVM2B (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
-    elif isReg m && st.VL = 256<rt> && st.NoLock then
+    elif isReg m &&
+         st.VL = 256<rt> &&
+         not (st.IsEVEX && st.AAA <> 0) &&
+         st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 256<rt>)
       let o2 = opmaskReg &st (rm m) false
       let oprs = Operands.twoOperands o1 o2
       finishV &st Opcode.VPMOVM2B (oprs) (256<rt>) 0<rt> NoRounding (isReg m)
-    elif isReg m && st.VL = 512<rt> && st.NoLock then
+    elif isReg m &&
+         st.VL = 512<rt> &&
+         not (st.IsEVEX && st.AAA <> 0) &&
+         st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 512<rt>)
       let o2 = opmaskReg &st (rm m) false
@@ -22295,19 +22379,28 @@ let private v4x28 (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 18 | 19 | 23 | 42 | 43 | 47 ->
-    if isReg m && st.VL = 128<rt> && st.NoLock then
+    if isReg m &&
+       st.VL = 128<rt> &&
+       not (st.IsEVEX && st.AAA <> 0) &&
+       st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = opmaskReg &st (rm m) false
       let oprs = Operands.twoOperands o1 o2
       finishV &st Opcode.VPMOVM2W (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
-    elif isReg m && st.VL = 256<rt> && st.NoLock then
+    elif isReg m &&
+         st.VL = 256<rt> &&
+         not (st.IsEVEX && st.AAA <> 0) &&
+         st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 256<rt>)
       let o2 = opmaskReg &st (rm m) false
       let oprs = Operands.twoOperands o1 o2
       finishV &st Opcode.VPMOVM2W (oprs) (256<rt>) 0<rt> NoRounding (isReg m)
-    elif isReg m && st.VL = 512<rt> && st.NoLock then
+    elif isReg m &&
+         st.VL = 512<rt> &&
+         not (st.IsEVEX && st.AAA <> 0) &&
+         st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 512<rt>)
       let o2 = opmaskReg &st (rm m) false
@@ -22352,6 +22445,7 @@ let private v4x29 (span: ByteSpan) (st: byref<ParsingState>) =
     if isReg m &&
        st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = opmaskReg &st (reg m) true
@@ -22361,6 +22455,7 @@ let private v4x29 (span: ByteSpan) (st: byref<ParsingState>) =
     elif isReg m &&
          st.VL = 256<rt> &&
          not (st.IsEVEX && st.Zeroing) &&
+         not (st.IsEVEX && st.AAA <> 0) &&
          st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = opmaskReg &st (reg m) true
@@ -22370,6 +22465,7 @@ let private v4x29 (span: ByteSpan) (st: byref<ParsingState>) =
     elif isReg m &&
          st.VL = 512<rt> &&
          not (st.IsEVEX && st.Zeroing) &&
+         not (st.IsEVEX && st.AAA <> 0) &&
          st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = opmaskReg &st (reg m) true
@@ -22382,6 +22478,7 @@ let private v4x29 (span: ByteSpan) (st: byref<ParsingState>) =
     if isReg m &&
        st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = opmaskReg &st (reg m) true
@@ -22391,6 +22488,7 @@ let private v4x29 (span: ByteSpan) (st: byref<ParsingState>) =
     elif isReg m &&
          st.VL = 256<rt> &&
          not (st.IsEVEX && st.Zeroing) &&
+         not (st.IsEVEX && st.AAA <> 0) &&
          st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = opmaskReg &st (reg m) true
@@ -22400,6 +22498,7 @@ let private v4x29 (span: ByteSpan) (st: byref<ParsingState>) =
     elif isReg m &&
          st.VL = 512<rt> &&
          not (st.IsEVEX && st.Zeroing) &&
+         not (st.IsEVEX && st.AAA <> 0) &&
          st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = opmaskReg &st (reg m) true
@@ -22442,19 +22541,28 @@ let private v4x2a (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 4 | 6 | 12 | 14 | 28 | 30 | 36 | 38 ->
-    if isMem m && st.VL = 128<rt> && st.NoLock then
+    if isMem m &&
+       st.VL = 128<rt> &&
+       not (st.IsEVEX && st.AAA <> 0) &&
+       st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = memV span &st m 128<rt> TupleType.FullMem 0<rt>
       let oprs = TwoOperands(o1, o2)
       finishV &st Opcode.VMOVNTDQA (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
-    elif isMem m && st.VL = 256<rt> && st.NoLock then
+    elif isMem m &&
+         st.VL = 256<rt> &&
+         not (st.IsEVEX && st.AAA <> 0) &&
+         st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 256<rt>)
       let o2 = memV span &st m 256<rt> TupleType.FullMem 0<rt>
       let oprs = TwoOperands(o1, o2)
       finishV &st Opcode.VMOVNTDQA (oprs) (256<rt>) 0<rt> NoRounding (isReg m)
-    elif isMem m && st.VL = 512<rt> && st.NoLock then
+    elif isMem m &&
+         st.VL = 512<rt> &&
+         not (st.IsEVEX && st.AAA <> 0) &&
+         st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 512<rt>)
       let o2 = memV span &st m 512<rt> TupleType.FullMem 0<rt>
@@ -22463,7 +22571,10 @@ let private v4x2a (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 18 | 19 | 23 | 42 | 43 | 47 ->
-    if isReg m && st.VL = 128<rt> && st.NoLock then
+    if isReg m &&
+       st.VL = 128<rt> &&
+       not (st.IsEVEX && st.AAA <> 0) &&
+       st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = opmaskReg &st (rm m) false
@@ -22476,7 +22587,10 @@ let private v4x2a (span: ByteSpan) (st: byref<ParsingState>) =
         0<rt>
         NoRounding
         (isReg m)
-    elif isReg m && st.VL = 256<rt> && st.NoLock then
+    elif isReg m &&
+         st.VL = 256<rt> &&
+         not (st.IsEVEX && st.AAA <> 0) &&
+         st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 256<rt>)
       let o2 = opmaskReg &st (rm m) false
@@ -22489,7 +22603,10 @@ let private v4x2a (span: ByteSpan) (st: byref<ParsingState>) =
         0<rt>
         NoRounding
         (isReg m)
-    elif isReg m && st.VL = 512<rt> && st.NoLock then
+    elif isReg m &&
+         st.VL = 512<rt> &&
+         not (st.IsEVEX && st.AAA <> 0) &&
+         st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 512<rt>)
       let o2 = opmaskReg &st (rm m) false
@@ -23379,19 +23496,28 @@ let private v4x38 (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 2 | 3 | 7 | 10 | 11 | 15 | 26 | 27 | 31 | 34 | 35 | 39 ->
-    if isReg m && st.VL = 128<rt> && st.NoLock then
+    if isReg m &&
+       st.VL = 128<rt> &&
+       not (st.IsEVEX && st.AAA <> 0) &&
+       st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = opmaskReg &st (rm m) false
       let oprs = Operands.twoOperands o1 o2
       finishV &st Opcode.VPMOVM2D (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
-    elif isReg m && st.VL = 256<rt> && st.NoLock then
+    elif isReg m &&
+         st.VL = 256<rt> &&
+         not (st.IsEVEX && st.AAA <> 0) &&
+         st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 256<rt>)
       let o2 = opmaskReg &st (rm m) false
       let oprs = Operands.twoOperands o1 o2
       finishV &st Opcode.VPMOVM2D (oprs) (256<rt>) 0<rt> NoRounding (isReg m)
-    elif isReg m && st.VL = 512<rt> && st.NoLock then
+    elif isReg m &&
+         st.VL = 512<rt> &&
+         not (st.IsEVEX && st.AAA <> 0) &&
+         st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 512<rt>)
       let o2 = opmaskReg &st (rm m) false
@@ -23424,19 +23550,28 @@ let private v4x38 (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 18 | 19 | 23 | 42 | 43 | 47 ->
-    if isReg m && st.VL = 128<rt> && st.NoLock then
+    if isReg m &&
+       st.VL = 128<rt> &&
+       not (st.IsEVEX && st.AAA <> 0) &&
+       st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = opmaskReg &st (rm m) false
       let oprs = Operands.twoOperands o1 o2
       finishV &st Opcode.VPMOVM2Q (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
-    elif isReg m && st.VL = 256<rt> && st.NoLock then
+    elif isReg m &&
+         st.VL = 256<rt> &&
+         not (st.IsEVEX && st.AAA <> 0) &&
+         st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 256<rt>)
       let o2 = opmaskReg &st (rm m) false
       let oprs = Operands.twoOperands o1 o2
       finishV &st Opcode.VPMOVM2Q (oprs) (256<rt>) 0<rt> NoRounding (isReg m)
-    elif isReg m && st.VL = 512<rt> && st.NoLock then
+    elif isReg m &&
+         st.VL = 512<rt> &&
+         not (st.IsEVEX && st.AAA <> 0) &&
+         st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 512<rt>)
       let o2 = opmaskReg &st (rm m) false
@@ -23454,6 +23589,7 @@ let private v4x39 (span: ByteSpan) (st: byref<ParsingState>) =
     if isReg m &&
        st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = opmaskReg &st (reg m) true
@@ -23463,6 +23599,7 @@ let private v4x39 (span: ByteSpan) (st: byref<ParsingState>) =
     elif isReg m &&
          st.VL = 256<rt> &&
          not (st.IsEVEX && st.Zeroing) &&
+         not (st.IsEVEX && st.AAA <> 0) &&
          st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = opmaskReg &st (reg m) true
@@ -23472,6 +23609,7 @@ let private v4x39 (span: ByteSpan) (st: byref<ParsingState>) =
     elif isReg m &&
          st.VL = 512<rt> &&
          not (st.IsEVEX && st.Zeroing) &&
+         not (st.IsEVEX && st.AAA <> 0) &&
          st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = opmaskReg &st (reg m) true
@@ -23511,6 +23649,7 @@ let private v4x39 (span: ByteSpan) (st: byref<ParsingState>) =
     if isReg m &&
        st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = opmaskReg &st (reg m) true
@@ -23520,6 +23659,7 @@ let private v4x39 (span: ByteSpan) (st: byref<ParsingState>) =
     elif isReg m &&
          st.VL = 256<rt> &&
          not (st.IsEVEX && st.Zeroing) &&
+         not (st.IsEVEX && st.AAA <> 0) &&
          st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = opmaskReg &st (reg m) true
@@ -23529,6 +23669,7 @@ let private v4x39 (span: ByteSpan) (st: byref<ParsingState>) =
     elif isReg m &&
          st.VL = 512<rt> &&
          not (st.IsEVEX && st.Zeroing) &&
+         not (st.IsEVEX && st.AAA <> 0) &&
          st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = opmaskReg &st (reg m) true
@@ -23571,7 +23712,10 @@ let private v4x3a (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 2 | 3 | 7 | 10 | 11 | 15 | 26 | 27 | 31 | 34 | 35 | 39 ->
-    if isReg m && st.VL = 128<rt> && st.NoLock then
+    if isReg m &&
+       st.VL = 128<rt> &&
+       not (st.IsEVEX && st.AAA <> 0) &&
+       st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = opmaskReg &st (rm m) false
@@ -23584,7 +23728,10 @@ let private v4x3a (span: ByteSpan) (st: byref<ParsingState>) =
         0<rt>
         NoRounding
         (isReg m)
-    elif isReg m && st.VL = 256<rt> && st.NoLock then
+    elif isReg m &&
+         st.VL = 256<rt> &&
+         not (st.IsEVEX && st.AAA <> 0) &&
+         st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 256<rt>)
       let o2 = opmaskReg &st (rm m) false
@@ -23597,7 +23744,10 @@ let private v4x3a (span: ByteSpan) (st: byref<ParsingState>) =
         0<rt>
         NoRounding
         (isReg m)
-    elif isReg m && st.VL = 512<rt> && st.NoLock then
+    elif isReg m &&
+         st.VL = 512<rt> &&
+         not (st.IsEVEX && st.AAA <> 0) &&
+         st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 512<rt>)
       let o2 = opmaskReg &st (rm m) false
@@ -25852,7 +26002,10 @@ let private v4x68 (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 1 | 5 | 9 | 13 | 25 | 29 | 33 | 37 ->
-    if st.VL = 128<rt> && not (st.IsEVEX && st.Zeroing) && st.NoLock then
+    if st.VL = 128<rt> &&
+       not (st.IsEVEX && st.Zeroing) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
+       st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = opmaskReg &st (reg m) true
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -25867,7 +26020,10 @@ let private v4x68 (span: ByteSpan) (st: byref<ParsingState>) =
         bcst
         NoRounding
         (isReg m)
-    elif st.VL = 256<rt> && not (st.IsEVEX && st.Zeroing) && st.NoLock then
+    elif st.VL = 256<rt> &&
+         not (st.IsEVEX && st.Zeroing) &&
+         not (st.IsEVEX && st.AAA <> 0) &&
+         st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = opmaskReg &st (reg m) true
       let o2 = Operands.oprReg (vvvvReg &st 256<rt>)
@@ -25882,7 +26038,10 @@ let private v4x68 (span: ByteSpan) (st: byref<ParsingState>) =
         bcst
         NoRounding
         (isReg m)
-    elif st.VL = 512<rt> && not (st.IsEVEX && st.Zeroing) && st.NoLock then
+    elif st.VL = 512<rt> &&
+         not (st.IsEVEX && st.Zeroing) &&
+         not (st.IsEVEX && st.AAA <> 0) &&
+         st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = opmaskReg &st (reg m) true
       let o2 = Operands.oprReg (vvvvReg &st 512<rt>)
@@ -25900,7 +26059,10 @@ let private v4x68 (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 17 | 21 | 41 | 45 ->
-    if st.VL = 128<rt> && not (st.IsEVEX && st.Zeroing) && st.NoLock then
+    if st.VL = 128<rt> &&
+       not (st.IsEVEX && st.Zeroing) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
+       st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = opmaskReg &st (reg m) true
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -25915,7 +26077,10 @@ let private v4x68 (span: ByteSpan) (st: byref<ParsingState>) =
         bcst
         NoRounding
         (isReg m)
-    elif st.VL = 256<rt> && not (st.IsEVEX && st.Zeroing) && st.NoLock then
+    elif st.VL = 256<rt> &&
+         not (st.IsEVEX && st.Zeroing) &&
+         not (st.IsEVEX && st.AAA <> 0) &&
+         st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = opmaskReg &st (reg m) true
       let o2 = Operands.oprReg (vvvvReg &st 256<rt>)
@@ -25930,7 +26095,10 @@ let private v4x68 (span: ByteSpan) (st: byref<ParsingState>) =
         bcst
         NoRounding
         (isReg m)
-    elif st.VL = 512<rt> && not (st.IsEVEX && st.Zeroing) && st.NoLock then
+    elif st.VL = 512<rt> &&
+         not (st.IsEVEX && st.Zeroing) &&
+         not (st.IsEVEX && st.AAA <> 0) &&
+         st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = opmaskReg &st (reg m) true
       let o2 = Operands.oprReg (vvvvReg &st 512<rt>)
@@ -31093,21 +31261,21 @@ let private v4xdc (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
       let o3 = rmOprV span &st m 128<rt> 128<rt> TupleType.FullMem 0<rt>
       let oprs = ThreeOperands(o1, o2, o3)
       finishV &st Opcode.VAESENC (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
-    elif st.VL = 256<rt> && st.NoLock then
+    elif st.VL = 256<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 256<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 256<rt>)
       let o3 = rmOprV span &st m 256<rt> 256<rt> TupleType.FullMem 0<rt>
       let oprs = ThreeOperands(o1, o2, o3)
       finishV &st Opcode.VAESENC (oprs) (256<rt>) 0<rt> NoRounding (isReg m)
-    elif st.VL = 512<rt> && st.NoLock then
+    elif st.VL = 512<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 512<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 512<rt>)
@@ -31123,21 +31291,21 @@ let private v4xdd (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
       let o3 = rmOprV span &st m 128<rt> 128<rt> TupleType.FullMem 0<rt>
       let oprs = ThreeOperands(o1, o2, o3)
       finishV &st Opcode.VAESENCLAST (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
-    elif st.VL = 256<rt> && st.NoLock then
+    elif st.VL = 256<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 256<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 256<rt>)
       let o3 = rmOprV span &st m 256<rt> 256<rt> TupleType.FullMem 0<rt>
       let oprs = ThreeOperands(o1, o2, o3)
       finishV &st Opcode.VAESENCLAST (oprs) (256<rt>) 0<rt> NoRounding (isReg m)
-    elif st.VL = 512<rt> && st.NoLock then
+    elif st.VL = 512<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 512<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 512<rt>)
@@ -31153,21 +31321,21 @@ let private v4xde (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
       let o3 = rmOprV span &st m 128<rt> 128<rt> TupleType.FullMem 0<rt>
       let oprs = ThreeOperands(o1, o2, o3)
       finishV &st Opcode.VAESDEC (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
-    elif st.VL = 256<rt> && st.NoLock then
+    elif st.VL = 256<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 256<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 256<rt>)
       let o3 = rmOprV span &st m 256<rt> 256<rt> TupleType.FullMem 0<rt>
       let oprs = ThreeOperands(o1, o2, o3)
       finishV &st Opcode.VAESDEC (oprs) (256<rt>) 0<rt> NoRounding (isReg m)
-    elif st.VL = 512<rt> && st.NoLock then
+    elif st.VL = 512<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 512<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 512<rt>)
@@ -31183,21 +31351,21 @@ let private v4xdf (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
       let o3 = rmOprV span &st m 128<rt> 128<rt> TupleType.FullMem 0<rt>
       let oprs = ThreeOperands(o1, o2, o3)
       finishV &st Opcode.VAESDECLAST (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
-    elif st.VL = 256<rt> && st.NoLock then
+    elif st.VL = 256<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 256<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 256<rt>)
       let o3 = rmOprV span &st m 256<rt> 256<rt> TupleType.FullMem 0<rt>
       let oprs = ThreeOperands(o1, o2, o3)
       finishV &st Opcode.VAESDECLAST (oprs) (256<rt>) 0<rt> NoRounding (isReg m)
-    elif st.VL = 512<rt> && st.NoLock then
+    elif st.VL = 512<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 512<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 512<rt>)
@@ -32680,7 +32848,7 @@ let private v5x14 (span: ByteSpan) (st: byref<ParsingState>) =
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
     if st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
-       (not (st.IsEVEX && st.AAA <> 0) || isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = rmOprV span &st m 32<rt> 8<rt> TupleType.Tuple1Scalar 0<rt>
@@ -32706,7 +32874,7 @@ let private v5x15 (span: ByteSpan) (st: byref<ParsingState>) =
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
     if st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
-       (not (st.IsEVEX && st.AAA <> 0) || isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = rmOprV span &st m 32<rt> 16<rt> TupleType.Tuple1Scalar 0<rt>
@@ -32732,7 +32900,7 @@ let private v5x16 (span: ByteSpan) (st: byref<ParsingState>) =
   | 4 | 6 | 12 | 14 | 28 | 30 | 36 | 38 ->
     if st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
-       (not (st.IsEVEX && st.AAA <> 0) || isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = rmOprV span &st m 32<rt> 32<rt> TupleType.Tuple1Scalar 0<rt>
@@ -32745,7 +32913,7 @@ let private v5x16 (span: ByteSpan) (st: byref<ParsingState>) =
   | 44 | 46 ->
     if st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
-       (not (st.IsEVEX && st.AAA <> 0) || isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = rmOprV span &st m 64<rt> 64<rt> TupleType.Tuple1Scalar 0<rt>
@@ -32764,7 +32932,7 @@ let private v5x17 (span: ByteSpan) (st: byref<ParsingState>) =
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
     if st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
-       (not (st.IsEVEX && st.AAA <> 0) || isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = rmOprV span &st m 32<rt> 32<rt> TupleType.Tuple1Scalar 0<rt>
@@ -33197,7 +33365,7 @@ let private v5x20 (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -33214,7 +33382,7 @@ let private v5x21 (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 4 | 6 | 12 | 14 | 28 | 30 | 36 | 38 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -33231,7 +33399,7 @@ let private v5x22 (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 4 | 6 | 12 | 14 | 28 | 30 | 36 | 38 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -33242,7 +33410,7 @@ let private v5x22 (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 44 | 46 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -33976,7 +34144,7 @@ let private v5x44 (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -33984,7 +34152,7 @@ let private v5x44 (span: ByteSpan) (st: byref<ParsingState>) =
       let o4 = uimm span &st 8<rt>
       let oprs = FourOperands(o1, o2, o3, o4)
       finishV &st Opcode.VPCLMULQDQ (oprs) (128<rt>) 0<rt> NoRounding (isReg m)
-    elif st.VL = 256<rt> && st.NoLock then
+    elif st.VL = 256<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 256<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 256<rt>)
@@ -33992,7 +34160,7 @@ let private v5x44 (span: ByteSpan) (st: byref<ParsingState>) =
       let o4 = uimm span &st 8<rt>
       let oprs = FourOperands(o1, o2, o3, o4)
       finishV &st Opcode.VPCLMULQDQ (oprs) (256<rt>) 0<rt> NoRounding (isReg m)
-    elif st.VL = 512<rt> && st.NoLock then
+    elif st.VL = 512<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 512<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 512<rt>)
@@ -35132,7 +35300,7 @@ let private v6x2a (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 2 | 3 | 6 | 7 | 10 | 11 | 14 | 15 | 26 | 27 | 30 | 31 | 34 | 35 | 38 | 39 ->
-    if st.NoLock then
+    if not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -35149,7 +35317,7 @@ let private v6x2a (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 42 | 43 | 46 | 47 ->
-    if st.NoLock then
+    if not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -35297,7 +35465,7 @@ let private v6x2e (span: ByteSpan) (st: byref<ParsingState>) =
   match st.Ctx with
   | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 24
   | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 ->
-    if st.NoLock then
+    if not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = regRegV &st m 128<rt>
       if isReg m then
@@ -35332,7 +35500,7 @@ let private v6x2f (span: ByteSpan) (st: byref<ParsingState>) =
   match st.Ctx with
   | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 24
   | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 ->
-    if st.NoLock then
+    if not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = regRegV &st m 128<rt>
       if isReg m then
@@ -36162,7 +36330,7 @@ let private v6x6e (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
-    if st.VL = 128<rt> && st.NoLock then
+    if st.VL = 128<rt> && not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = regRegV &st m 128<rt>
       if isReg m then
@@ -36858,7 +37026,7 @@ let private v6x7b (span: ByteSpan) (st: byref<ParsingState>) =
   let m = peek span &st
   match st.Ctx with
   | 2 | 3 | 7 | 10 | 11 | 15 | 26 | 27 | 31 | 34 | 35 | 39 ->
-    if st.NoLock then
+    if not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -36939,7 +37107,7 @@ let private v6x7b (span: ByteSpan) (st: byref<ParsingState>) =
     else
       raise ParsingFailureException
   | 42 | 43 | 47 ->
-    if st.NoLock then
+    if not (st.IsEVEX && st.AAA <> 0) && st.NoLock then
       st.Pos <- st.Pos + 1
       let o1 = Operands.oprReg (regRegV &st m 128<rt>)
       let o2 = Operands.oprReg (vvvvReg &st 128<rt>)
@@ -37346,7 +37514,7 @@ let private v6x7e (span: ByteSpan) (st: byref<ParsingState>) =
   | 4 | 6 | 12 | 14 | 20 | 22 | 28 | 30 | 36 | 38 | 44 | 46 ->
     if st.VL = 128<rt> &&
        not (st.IsEVEX && st.Zeroing && isMem m) &&
-       (not (st.IsEVEX && st.AAA <> 0) || isMem m) &&
+       not (st.IsEVEX && st.AAA <> 0) &&
        st.NoLock then
       st.Pos <- st.Pos + 1
       let o2 = regRegV &st m 128<rt>

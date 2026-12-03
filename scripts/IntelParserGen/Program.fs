@@ -300,7 +300,9 @@ let private maskConds (r: Row) =
       yield "not (st.IsEVEX && st.Zeroing && isMem m)"
     else
       ()
-    if not r.DestRegCanBeMasked then
+    if r.TakesNoWriteMask then
+      yield "not (st.IsEVEX && st.AAA <> 0)"
+    elif not r.DestRegCanBeMasked then
       if r.HasMemoryDest then
         yield "(not (st.IsEVEX && st.AAA <> 0) || isMem m)"
       else

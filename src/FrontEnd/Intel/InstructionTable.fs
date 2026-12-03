@@ -236,8 +236,11 @@ type internal Row =
     /// into: Vol. 2A Table 2-42 gives #UD for EVEX.z on one.
     DestIsMaskReg: bool
     /// A write mask may act on the register form of the row's destination.
-    /// See destRegCanBeMasked: this is sound but not complete.
+    /// See destRegCanBeMasked: the operands answer only half the question.
     DestRegCanBeMasked: bool
+    /// The instruction takes no write mask on any form, so EVEX.aaa has to
+    /// be zero whatever ModRM names. See takesNoWriteMask.
+    TakesNoWriteMask: bool
     /// A row of the slot offers one of the two readings of EVEX.b, so the bit
     /// may have spent L'L before a variant has been picked.
     SlotDeclaresRC: bool
@@ -554,11 +557,10 @@ module internal InstructionTable =
   /// what separates them is the width of the register, which the memory form
   /// does not have.
   ///
-  /// This is the sound half of the question the manual asks. Its own answer,
-  /// the first row of Vol. 2A Table 2-42, is per instruction -- VUCOMISS reads
-  /// two vector registers and writes only EFLAGS, so it takes no mask either
-  /// -- and the generated table does not carry that mark. A row whose
-  /// destination merely could be masked therefore still passes here.
+  /// This is the half of the question the operands can answer. The manual's
+  /// own answer, the first row of Vol. 2A Table 2-42, is per instruction --
+  /// VUCOMISS reads two vector registers and writes only EFLAGS, so it takes
+  /// no mask either -- which takesNoWriteMask gives.
   let private destRegCanBeMasked (operands: OperandType[]) =
     operands.Length = 0
     || (match operands[0] with
@@ -567,6 +569,30 @@ module internal InstructionTable =
         | RMBcstEr(sz, _, _) | RMBcstSae(sz, _, _) | Mem sz -> sz >= 128<rt>
         | OpMaskReg _ | KM _ | MemVSIB _ -> true
         | _ -> false)
+
+  /// The EVEX instructions that take no write mask on any form, whatever
+  /// their destination: their encodings in the manual carry no {k1}, so
+  /// EVEX.aaa has to be zero, on a memory destination too. These are the
+  /// ones whose destination does not settle it already, being a vector
+  /// register, memory or a mask register.
+  let private takesNoWriteMask = function
+    | Opcode.VAESDEC | Opcode.VAESDECLAST | Opcode.VAESENC
+    | Opcode.VAESENCLAST | Opcode.VPCLMULQDQ | Opcode.VCOMISD
+    | Opcode.VCOMISH | Opcode.VCOMISS | Opcode.VUCOMISD | Opcode.VUCOMISH
+    | Opcode.VUCOMISS | Opcode.VCVTSI2SD | Opcode.VCVTSI2SH
+    | Opcode.VCVTSI2SS | Opcode.VCVTUSI2SD | Opcode.VCVTUSI2SH
+    | Opcode.VCVTUSI2SS | Opcode.VEXTRACTPS | Opcode.VINSERTPS
+    | Opcode.VPEXTRB | Opcode.VPEXTRD | Opcode.VPEXTRQ | Opcode.VPEXTRW
+    | Opcode.VPINSRB | Opcode.VPINSRD | Opcode.VPINSRQ | Opcode.VPINSRW
+    | Opcode.VMOVD | Opcode.VMOVQ | Opcode.VMOVW | Opcode.VMOVHLPS
+    | Opcode.VMOVHPD | Opcode.VMOVHPS | Opcode.VMOVLHPS | Opcode.VMOVLPD
+    | Opcode.VMOVLPS | Opcode.VMOVNTDQ | Opcode.VMOVNTDQA | Opcode.VMOVNTPD
+    | Opcode.VMOVNTPS | Opcode.VP2INTERSECTD | Opcode.VP2INTERSECTQ
+    | Opcode.VPBROADCASTMB2Q | Opcode.VPBROADCASTMW2D | Opcode.VPMOVB2M
+    | Opcode.VPMOVD2M | Opcode.VPMOVQ2M | Opcode.VPMOVW2M | Opcode.VPMOVM2B
+    | Opcode.VPMOVM2D | Opcode.VPMOVM2Q | Opcode.VPMOVM2W | Opcode.VPSADBW
+    | Opcode.VPSLLDQ | Opcode.VPSRLDQ -> true
+    | _ -> false
 
   /// Returns true when the row is valid in 64-bit mode. The manual spells the
   /// same verdict "Inv." in some tables and "Invalid" in others.
@@ -1136,6 +1162,7 @@ module internal InstructionTable =
       HasMemoryDest = destCanBeMemory core.Operands
       DestIsMaskReg = destIsMaskRegister core.Operands
       DestRegCanBeMasked = destRegCanBeMasked core.Operands
+      TakesNoWriteMask = takesNoWriteMask core.Opcode
       SlotDeclaresRC = facts.DeclaresRC
       REX2 = rex2NeedOf map facts core
       IsAPX = core.APX.IsSome
@@ -1309,6 +1336,7 @@ module internal InstructionTable =
     && a.HasMemoryDest = b.HasMemoryDest
     && a.DestIsMaskReg = b.DestIsMaskReg
     && a.DestRegCanBeMasked = b.DestRegCanBeMasked
+    && a.TakesNoWriteMask = b.TakesNoWriteMask
     (* The legacy 66h ahead of a VEX prefix is asked about under VEX alone. *)
     && (vexPresent = 0 || a.Requires66h = b.Requires66h)
     && a.SlotDeclaresRC = b.SlotDeclaresRC
