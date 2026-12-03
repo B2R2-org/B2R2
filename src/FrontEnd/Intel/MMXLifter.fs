@@ -331,19 +331,6 @@ let fillZeroHigh128 bld dst =
     direct dstD := n0
   }
 
-let fillZeroHigh256 bld dst =
-  append bld {
-    let dst = r256to512 dst
-    let dstE, dstF, dstG, dstH =
-      let pseudoRegVar = pseudoRegVar bld dst
-      pseudoRegVar 3, pseudoRegVar 4, pseudoRegVar 5, pseudoRegVar 6
-    let n0 = AST.num0 64<rt>
-    direct dstE := n0
-    direct dstF := n0
-    direct dstG := n0
-    direct dstH := n0
-  }
-
 let fillZeroFromVLToMaxVL bld dst vl maxVl =
   let n0 = AST.num0 64<rt>
   match dst with
