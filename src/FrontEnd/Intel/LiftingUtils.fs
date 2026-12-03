@@ -411,10 +411,11 @@ let private packChunks packSz packNum (chunks: Expr[]) =
 
 /// Reads an operand in memory into one temporary per 64-bit chunk, low chunk
 /// first. A packed operation picks its source apart lane by lane, so the load
-/// has to be settled before the lanes name it.
+/// has to be settled before the lanes name it. An operand narrower than a
+/// chunk is a chunk of its own width.
 let private memChunks ins bld oprSize opr =
   match oprSize with
-  | 64<rt> ->
+  | 32<rt> | 64<rt> ->
     let opr = transOpr ins bld false opr
     let mem = tmpVar bld oprSize
     append bld {
@@ -462,7 +463,7 @@ let private memChunks ins bld oprSize opr =
 /// first. A register names its halves already, so nothing has to be settled.
 let private regChunks ins bld oprSize opr =
   match oprSize with
-  | 64<rt> ->
+  | 32<rt> | 64<rt> ->
     [| transOpr ins bld false opr |]
   | 128<rt> ->
     let struct (oB, oA) = transOpr128 ins bld false opr
@@ -478,6 +479,8 @@ let private regChunks ins bld oprSize opr =
     raise InvalidOperandSizeException
 
 let transOprToArr ins bld useTmpVars packSz packNum oprSize opr =
+  (* An operand narrower than a chunk holds fewer packs than a chunk does. *)
+  let packNum = if oprSize < 64<rt> then oprSize / packSz else packNum
   let exprArr =
     match opr, (ins: Instruction).BroadcastElemSize with
     | OprMem _, ValueSome elemSz ->

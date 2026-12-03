@@ -701,6 +701,41 @@ type LifterTests() =
           "ZMM0H := 0x0:I64"
           "} // 6" |]
 
+  [<TestMethod>]
+  member _.``[X64] EVEX VCVTPH2PD reads two halves of a dword (1)``() =
+    testX64 "62f57c085a01" (* vcvtph2pd XMM0, dword ptr [RCX] *)
+    <| [| "(6) {"
+          "T_1:I32 := [RCX]:I32"
+          "T_2:I16 := (T_1:I32[15:0])"
+          "T_3:I16 := (T_1:I32[31:16])"
+          "ZMM0A := fext:I64((((zext:I32(T_2:I16) & 0x8000:I32) << 0x10:I32) | \
+                     (((((zext:I32(T_2:I16) >> 0xa:I32) & 0x1f:I32) = \
+                     0x1f:I32)) ? (((0x7f800000:I32 | ((zext:I32(T_2:I16) & \
+                     0x3ff:I32) << 0xd:I32)) | ((((zext:I32(T_2:I16) & \
+                     0x3ff:I32) = 0x0:I32)) ? (0x0:I32) : (0x400000:I32)))) : \
+                     ((((((zext:I32(T_2:I16) >> 0xa:I32) & 0x1f:I32) = \
+                     0x0:I32)) ? ((sfloat:I32((zext:I32(T_2:I16) & 0x3ff:I32)) \
+                     *. 0x33800000:I32)) : ((((((zext:I32(T_2:I16) >> 0xa:I32) \
+                     & 0x1f:I32) + 0x70:I32) << 0x17:I32) | \
+                     ((zext:I32(T_2:I16) & 0x3ff:I32) << 0xd:I32))))))))"
+          "ZMM0B := fext:I64((((zext:I32(T_3:I16) & 0x8000:I32) << 0x10:I32) | \
+                     (((((zext:I32(T_3:I16) >> 0xa:I32) & 0x1f:I32) = \
+                     0x1f:I32)) ? (((0x7f800000:I32 | ((zext:I32(T_3:I16) & \
+                     0x3ff:I32) << 0xd:I32)) | ((((zext:I32(T_3:I16) & \
+                     0x3ff:I32) = 0x0:I32)) ? (0x0:I32) : (0x400000:I32)))) : \
+                     ((((((zext:I32(T_3:I16) >> 0xa:I32) & 0x1f:I32) = \
+                     0x0:I32)) ? ((sfloat:I32((zext:I32(T_3:I16) & 0x3ff:I32)) \
+                     *. 0x33800000:I32)) : ((((((zext:I32(T_3:I16) >> 0xa:I32) \
+                     & 0x1f:I32) + 0x70:I32) << 0x17:I32) | \
+                     ((zext:I32(T_3:I16) & 0x3ff:I32) << 0xd:I32))))))))"
+          "ZMM0C := 0x0:I64"
+          "ZMM0D := 0x0:I64"
+          "ZMM0E := 0x0:I64"
+          "ZMM0F := 0x0:I64"
+          "ZMM0G := 0x0:I64"
+          "ZMM0H := 0x0:I64"
+          "} // 6" |]
+
 #endif
 
 /// The lifter reads the EVEX decorations off the instruction rather than off
