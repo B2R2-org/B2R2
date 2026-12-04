@@ -155,24 +155,17 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     | _ ->
       addr
 
-  /// Returns the addresses that the code that the recovery has built for the
-  /// function may reach memory at by displacements.
-  let readDisplacedAddresses (fn: Function) =
+  /// Tells whether the given function picks the entry of the given jump table
+  /// by a byte that it reads by a displacement, which MSVC lays right past
+  /// the table. The displacement need not hold the address of the byte, as
+  /// MSVC takes the least case out of it when the cases start past zero.
+  let isIndexed (fn: Function) (table: JmpTableInfo) =
     fn.CFG.Vertices
-    |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
-    |> Array.collect (fun v -> v.VData.Internals.Instructions)
-    |> Array.collect (IntelCode.addrsByDisplacement file.BaseAddress)
-    |> HashSet
-
-  /// The addresses that each recovered function reaches by displacements, by
-  /// its CFG.
-  let displacedByCFG = ConditionalWeakTable<LowUIRCFG, _>()
-
-  /// Tells whether the code of the given function reads memory at the given
-  /// address, as the code of MSVC reads the bytes that pick the entry of a
-  /// jump table, which it keeps right past the table.
-  let readsAt fn addr =
-    (readOnce displacedByCFG readDisplacedAddresses fn).Contains addr
+    |> Array.exists (fun v ->
+      let blk = v.VData.Internals
+      not blk.IsAbstract
+      && blk.LastInstruction.Address = table.InsAddr
+      && blk.Instructions |> Array.exists IntelCode.readsByteByDisplacement)
 
   /// Skips the bytes from the given address on that each pick one of the
   /// entries of the given jump table, up to where another table of the given
@@ -200,7 +193,7 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       |> function
         | Some t ->
           let tableEnd = tableAddr + uint64 (t.NumEntries * t.EntrySize)
-          if readsAt fn tableEnd then skipTables fn (skipIndices fn t tableEnd)
+          if isIndexed fn t then skipTables fn (skipIndices fn t tableEnd)
           else skipTables fn tableEnd
         | None ->
           addr
@@ -230,6 +223,24 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       | false, _ ->
         ins.IsIndirectBranch && not ins.IsCall && not ins.IsRET
         && not (tables.Contains ins.Address))
+
+  /// Returns the addresses that the code that the recovery has built for the
+  /// function may reach memory at by displacements.
+  let readDisplacedAddresses (fn: Function) =
+    fn.CFG.Vertices
+    |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+    |> Array.collect (fun v -> v.VData.Internals.Instructions)
+    |> Array.collect (IntelCode.addrsByDisplacement file.BaseAddress)
+    |> HashSet
+
+  /// The addresses that each recovered function reaches by displacements, by
+  /// its CFG.
+  let displacedByCFG = ConditionalWeakTable<LowUIRCFG, _>()
+
+  /// Tells whether the code of the given function reads memory at the given
+  /// address, as code reads data that it keeps right past it.
+  let readsAt fn addr =
+    (readOnce displacedByCFG readDisplacedAddresses fn).Contains addr
 
   /// Finds where the function that follows the given one starts, if one does
   /// past the int3 that MSVC pads functions with, right past the code that

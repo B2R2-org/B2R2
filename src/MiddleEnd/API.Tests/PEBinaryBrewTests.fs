@@ -253,6 +253,27 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x401524UL fns.Addresses)
 
   [<TestMethod>]
+  member _.``Bytes indexing a table for biased cases start no function``() =
+    (* The cases of the switch of the function at 0x401020 start at five, and
+       its movzx takes them out of the displacement, which then holds no
+       address of the bytes that pick the entry of its table. *)
+    let fns =
+      [ "8d41fb" (* 0x401020: lea eax,[ecx-5] *)
+        "83f802" (* cmp eax,2 *)
+        "7714" (* ja 0x40103c *)
+        "0fb68147104000" (* movzx eax,byte [ecx+0x401047] *)
+        "ff248544104000" (* jmp [eax*4+0x401044] *)
+        "b80a000000c3" (* 0x401036: mov eax,10; ret *)
+        "b80b000000c3" (* 0x40103c: mov eax,11; ret *)
+        "6690" (* nop *)
+        "361040003c104000" (* 0x401044: the cases *)
+        "000100" (* 0x40104c: the case of ECX *)
+        "cc" (* int3 *)
+        "b801000000c3" ] (* 0x401050: mov eax,1; ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(false, Seq.contains 0x40104cUL fns.Addresses)
+
+  [<TestMethod>]
   member _.``The bytes that index a jump table are no code of a gap``() =
     (* The function at 0x401020 keeps the bytes that pick the entry of its
        jump table right past the table, and int3 pads them. *)

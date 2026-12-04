@@ -202,6 +202,16 @@ module internal IntelCode =
          | _ ->
            () |]
 
+  /// Tells whether the given instruction reads a byte by a displacement, as
+  /// code that reads the byte that picks the entry of a jump table does.
+  let readsByteByDisplacement (ins: IInstruction) =
+    let ins = ins :?> Instruction
+    match ins.Opcode, ins.Operands with
+    | Opcode.MOVZX, TwoOperands(_, OprMem(_, _, ValueSome _, size)) ->
+      size = 8<rt>
+    | _ ->
+      false
+
   /// Returns the code address that the given instruction takes, if it takes
   /// one: what LEA puts together through RIP, on x64, or an immediate that a
   /// relocation of the given file writes, on x86, as code passes a callback.
