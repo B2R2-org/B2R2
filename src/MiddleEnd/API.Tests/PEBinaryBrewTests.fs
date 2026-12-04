@@ -50,6 +50,36 @@ type PEBinaryBrewTests() =
     Array.blit code 0 bytes 0xa80 code.Length
     bytes
 
+  /// Recovers the functions of the given fixture with the code at the given
+  /// file offset rewritten to the given code.
+  let recoverWith name (isa: string) (offset: int) (code: string list) =
+    let bytes = readZippedPE name
+    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, offset)
+    BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA isa)).Functions
+
+  /// Where the x64 fixture calls the leaf functions at 0x140001690 through
+  /// 0x1400016c0.
+  let leafCallSites =
+    [ 0x1400010bcL
+      0x1400010d0L
+      0x1400011aeL
+      0x1400011dbL
+      0x14000126fL
+      0x14000127aL
+      0x1400013cdL ]
+
+  /// Rewrites the leaf code at 0x140001680 of the x64 fixture, up to the
+  /// function at 0x1400016d0, to the given code, which takes the place of the
+  /// leaf functions there, sending the calls to the others to the first.
+  let withLeafCode (code: string list) (bytes: byte[]) =
+    let bytes = Array.copy bytes
+    leafCallSites
+    |> List.iter (fun site ->
+      let rel = System.BitConverter.GetBytes(int32 (0x140001680L - site - 5L))
+      rel.CopyTo(bytes, int (site - 0x140000bffL)))
+    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0xa80)
+    bytes
+
   /// Lists the kinds of the edges that leave the block ending at insAddr.
   let edgeKindsFrom (fn: Function) insAddr =
     let v =
@@ -114,3 +144,93 @@ type PEBinaryBrewTests() =
     let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
     let kinds = edgeKindsFrom fns[0x140001680UL] 0x140001682UL
     Assert.AreEqual<bool>(true, Array.contains TailCallEdge kinds)
+
+  [<TestMethod>]
+  member _.``Code right past the jump table of a function starts one``() =
+    (* As MSVC does, the function at 0x401020 keeps the table of its switch
+       past its cases and a nop that aligns the table, and a function that
+       nothing calls follows right past the table, with no padding. *)
+    let fns =
+      [ "83f902" (* 0x401020: cmp ecx,2 *)
+        "7713" (* ja 0x401038 *)
+        "ff248d40104000" (* jmp [ecx*4+0x401040] *)
+        "b80a000000c3" (* 0x40102c: mov eax,10; ret *)
+        "b80b000000c3" (* 0x401032: mov eax,11; ret *)
+        "8d410ac3" (* 0x401038: lea eax,[ecx+10]; ret *)
+        "0f1f4000" (* nop dword [eax] *)
+        "2c1040003210400038104000" (* 0x401040: the cases *)
+        "b801000000c3" ] (* 0x40104c: mov eax,1; ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(true, Seq.contains 0x40104cUL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``The table that indexes a jump table starts no function``() =
+    (* As MSVC does, the switch of the function at 0x401020 picks its case by
+       a byte of a table that it keeps right past the table of its cases. *)
+    let fns =
+      [ "83f91f" (* 0x401020: cmp ecx,31 *)
+        "771a" (* ja 0x40103f *)
+        "0fb68150104000" (* movzx eax,byte [ecx+0x401050] *)
+        "ff248544104000" (* jmp [eax*4+0x401044] *)
+        "b80a000000c3" (* 0x401033: mov eax,10; ret *)
+        "b80b000000c3" (* 0x401039: mov eax,11; ret *)
+        "8d44090ac3" (* 0x40103f: lea eax,[ecx+ecx+10]; ret *)
+        "33104000391040003f104000" (* 0x401044: the cases *)
+        "0001" + String.replicate 30 "02" (* 0x401050: the case of ECX *)
+        String.replicate 16 "cc" ] (* int3 up to the next function *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(false, Seq.contains 0x401050UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``Code past the table that indexes a jump table starts one``() =
+    (* As MSVC does, the function at 0x401020 keeps the bytes that pick the
+       entry of its jump table right past the table, and int3 pads them up to
+       a function that nothing calls. *)
+    let fns =
+      [ "83f91b" (* 0x401020: cmp ecx,27 *)
+        "771a" (* ja 0x40103f *)
+        "0fb68150104000" (* movzx eax,byte [ecx+0x401050] *)
+        "ff248544104000" (* jmp [eax*4+0x401044] *)
+        "b80a000000c3" (* 0x401033: mov eax,10; ret *)
+        "b80b000000c3" (* 0x401039: mov eax,11; ret *)
+        "8d44090ac3" (* 0x40103f: lea eax,[ecx+ecx+10]; ret *)
+        "33104000391040003f104000" (* 0x401044: the cases *)
+        "0001" + String.replicate 26 "02" (* 0x401050: the case of ECX *)
+        "cccccccc" (* int3 *)
+        "b801000000c3" ] (* 0x401070: mov eax,1; ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(true, Seq.contains 0x401070UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``Data that a function reads right past its code starts none``() =
+    (* The function at 0x401020 has no jump table, and reads a word that it
+       keeps right past its code. *)
+    let fns =
+      [ "8b0527104000" (* 0x401020: mov eax,[0x401027] *)
+        "c3" (* ret *)
+        "01000000" (* 0x401027: the word *)
+        String.replicate 5 "cc" ] (* int3 *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(false, Seq.contains 0x401027UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``The table that indexes a jump table of x64 starts no function``() =
+    (* x64 code of MSVC reads the tables of a switch by their offsets from the
+       image base, here in leaf code. *)
+    let bytes =
+      [ "83f90f" (* 0x140001680: cmp ecx,15 *)
+        "7727" (* ja 0x1400016ac *)
+        "488d1574e9ffff" (* lea rdx,[rip-0x168c], the image base *)
+        "0fb6840ac0160000" (* movzx eax,byte [rdx+rcx+0x16c0] *)
+        "8b8482b4160000" (* mov eax,[rdx+rax*4+0x16b4] *)
+        "4803c2" (* add rax,rdx *)
+        "ffe0" (* jmp rax *)
+        "b80a000000c3" (* 0x1400016a0: mov eax,10; ret *)
+        "b80b000000c3" (* 0x1400016a6: mov eax,11; ret *)
+        "8d44090ac3" (* 0x1400016ac: lea eax,[rcx+rcx+10]; ret *)
+        "0f1f00" (* nop dword [rax] *)
+        "a0160000a6160000ac160000" (* 0x1400016b4: the cases *)
+        "0001" + String.replicate 14 "02" ] (* 0x1400016c0: case of ECX *)
+      |> withLeafCode <| readZippedPE "pe_x64"
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    Assert.AreEqual<bool>(false, Seq.contains 0x1400016c0UL fns.Addresses)

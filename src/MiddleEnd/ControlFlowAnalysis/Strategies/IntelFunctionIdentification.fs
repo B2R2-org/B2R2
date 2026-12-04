@@ -40,13 +40,13 @@ open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies.FunctionIdentificationCommon
 /// tables. It takes what the binary tells, as FunctionIdentification does,
 /// and then the code that pointers lead to, and the code that follows the
 /// functions that the recovery has built past the padding that MSVC lays
-/// between functions, where a function starts even if nothing reaches it, as
-/// one that the linker keeps does. A function starts there only where its
-/// code starts cleanly, as IntelCode tells, and no frame that the binary
-/// tells of covers it. The pointers are those that the relocations of the
-/// binary write in its data, and the code addresses that recovered code
-/// takes, never those that a sweep of the code reads, as a word of a jump
-/// table reads as one too.
+/// between functions, or past the jump tables that MSVC lays at their end,
+/// where a function starts even if nothing reaches it, as one that the
+/// linker keeps does. A function starts there only where its code starts
+/// cleanly, as IntelCode tells, and no frame that the binary tells of covers
+/// it. The pointers are those that the relocations of the binary write in its
+/// data, and the code addresses that recovered code takes, never those that a
+/// sweep of the code reads, as a word of a jump table reads as one too.
 type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   let metadata = FunctionIdentification(hdl, exnInfo) :> IFunctionIdentifiable
 
@@ -147,14 +147,60 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       && fn.EntryPoint <= blk.Range.Min
       && blk.Range.Min < next)
 
+  /// Skips the padding at the given address.
+  let rec skipPadding (addr: Addr) =
+    match lu.TryParseInstruction addr with
+    | Ok ins when IntelCode.isPadding ins ->
+      skipPadding (addr + uint64 ins.Length)
+    | _ ->
+      addr
+
+  /// Returns the addresses that the code that the recovery has built for the
+  /// function may reach memory at by displacements.
+  let readDisplacedAddresses (fn: Function) =
+    fn.CFG.Vertices
+    |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+    |> Array.collect (fun v -> v.VData.Internals.Instructions)
+    |> Array.collect (IntelCode.addrsByDisplacement file.BaseAddress)
+    |> HashSet
+
+  /// The addresses that each recovered function reaches by displacements, by
+  /// its CFG.
+  let displacedByCFG = ConditionalWeakTable<LowUIRCFG, _>()
+
+  /// Tells whether the code of the given function reads memory at the given
+  /// address, as the code of MSVC reads the bytes that pick the entry of a
+  /// jump table, which it keeps right past the table.
+  let readsAt fn addr =
+    (readOnce displacedByCFG readDisplacedAddresses fn).Contains addr
+
+  /// Skips the bytes from the given address on that each pick one of the
+  /// given number of entries of a jump table.
+  let rec skipIndices entries (addr: Addr) =
+    match hdl.TryReadUInt(addr, 1) with
+    | Ok idx when idx < uint64 entries -> skipIndices entries (addr + 1UL)
+    | _ -> addr
+
   /// Skips the jump tables of the given function that lie at the given
-  /// address, as MSVC lays those of 32-bit code right past the code.
+  /// address, past the padding that aligns each, as MSVC lays those of 32-bit
+  /// code right past the code, and the bytes that the function reads to pick
+  /// an entry of one, which MSVC lays right past them.
   let rec skipTables (fn: Function) (addr: Addr) =
-    fn.JumpTables
-    |> Array.tryFind (fun t -> t.TableAddress = addr && t.NumEntries > 0)
-    |> function
-      | Some t -> skipTables fn (addr + uint64 (t.NumEntries * t.EntrySize))
-      | None -> addr
+    if Array.isEmpty fn.JumpTables then
+      addr
+    else
+      let tableAddr = skipPadding addr
+      fn.JumpTables
+      |> Array.tryFind (fun t -> t.TableAddress = tableAddr && t.NumEntries > 0)
+      |> function
+        | Some t ->
+          skipTables fn (tableAddr + uint64 (t.NumEntries * t.EntrySize))
+        | None when readsAt fn addr ->
+          let entries = fn.JumpTables |> Array.map _.NumEntries |> Array.max
+          let indicesEnd = skipIndices entries addr
+          if indicesEnd > addr then skipTables fn indicesEnd else addr
+        | None ->
+          addr
 
   /// Skips the int3 that pads code from the given address on, up to the given
   /// next entry, returning where the padding ends and how long it runs.
@@ -188,7 +234,10 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// code that no function covers: the code there has to lie at a word
   /// boundary, past fewer than sixteen bytes of padding, as the alignment of
   /// a function asks, start cleanly, hold no relocation, which marks data
-  /// among the code, and lie where no code of the given one may reach.
+  /// among the code, and lie where no code of the given one may reach or
+  /// reads as data. Jump tables end the code of their function as well as
+  /// padding does, as MSVC lays them past all of it, so none is needed past
+  /// them.
   let tryFindStartPast covered (fn: Function, next) =
     match findOwnBlocks fn next with
     | [||] ->
@@ -200,13 +249,14 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
           let ins = blk.LastInstruction
           ins.Address + uint64 ins.Length)
         |> Array.max
-      let start, padding = skipInt3 next (skipTables fn codeEnd) 0
+      let tablesEnd = skipTables fn codeEnd
+      let start, padding = skipInt3 next tablesEnd 0
       let isRelocated () =
         match file.Relocations with
         | Some relocs -> relocs.IsRelocationAddr start
         | None -> false
       let isStart =
-        padding > 0
+        (padding > 0 || tablesEnd > codeEnd)
         && padding < 16
         && start % 4UL = 0UL
         && start < next
@@ -215,6 +265,7 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
         && not (isRelocated ())
         && not (mayReach fn own start next)
         && startsCleanly start
+        && not (readsAt fn start)
       if isStart then Some start else None
 
   /// Finds where the functions that follow the given ones start, which covers
