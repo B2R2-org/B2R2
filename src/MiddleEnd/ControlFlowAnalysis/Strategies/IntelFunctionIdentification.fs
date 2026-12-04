@@ -175,16 +175,21 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     (readOnce displacedByCFG readDisplacedAddresses fn).Contains addr
 
   /// Skips the bytes from the given address on that each pick one of the
-  /// given number of entries of a jump table.
-  let rec skipIndices entries (addr: Addr) =
+  /// entries of the given jump table, up to where another table of the given
+  /// function starts, whose first byte may pick one too.
+  let rec skipIndices (fn: Function) (table: JmpTableInfo) (addr: Addr) =
+    let startsTable =
+      fn.JumpTables |> Array.exists (fun t -> t.TableAddress = addr)
     match hdl.TryReadUInt(addr, 1) with
-    | Ok idx when idx < uint64 entries -> skipIndices entries (addr + 1UL)
-    | _ -> addr
+    | Ok idx when idx < uint64 table.NumEntries && not startsTable ->
+      skipIndices fn table (addr + 1UL)
+    | _ ->
+      addr
 
   /// Skips the jump tables of the given function that lie at the given
   /// address, past the padding that aligns each, as MSVC lays those of 32-bit
   /// code right past the code, and the bytes that the function reads to pick
-  /// an entry of one, which MSVC lays right past them.
+  /// an entry of one, which MSVC lays right past it.
   let rec skipTables (fn: Function) (addr: Addr) =
     if Array.isEmpty fn.JumpTables then
       addr
@@ -194,11 +199,9 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       |> Array.tryFind (fun t -> t.TableAddress = tableAddr && t.NumEntries > 0)
       |> function
         | Some t ->
-          skipTables fn (tableAddr + uint64 (t.NumEntries * t.EntrySize))
-        | None when readsAt fn addr ->
-          let entries = fn.JumpTables |> Array.map _.NumEntries |> Array.max
-          let indicesEnd = skipIndices entries addr
-          if indicesEnd > addr then skipTables fn indicesEnd else addr
+          let tableEnd = tableAddr + uint64 (t.NumEntries * t.EntrySize)
+          if readsAt fn tableEnd then skipTables fn (skipIndices fn t tableEnd)
+          else skipTables fn tableEnd
         | None ->
           addr
 

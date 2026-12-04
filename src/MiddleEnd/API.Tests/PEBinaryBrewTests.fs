@@ -202,6 +202,57 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x401070UL fns.Addresses)
 
   [<TestMethod>]
+  member _.``The bytes indexing a table pick only its own entries``() =
+    (* The bytes that pick the entry of the first table of the function at
+       0x401020 pick one of two, so the nop that aligns the second table past
+       them starts with no such byte, even though 0x0f picks one of the
+       sixteen entries of the second. *)
+    let fns =
+      [ "83f902" (* 0x401020: cmp ecx,2 *)
+        "7720" (* ja 0x401045 *)
+        "0fb68154104000" (* movzx eax,byte [ecx+0x401054] *)
+        "ff24854c104000" (* jmp [eax*4+0x40104c] *)
+        "83fa0f" (* 0x401033: cmp edx,15 *)
+        "7707" (* ja 0x40103f *)
+        "ff24955c104000" (* jmp [edx*4+0x40105c] *)
+        "b80a000000c3" (* 0x40103f: mov eax,10; ret *)
+        "b80b000000c3" (* 0x401045: mov eax,11; ret *)
+        "90" (* nop *)
+        "3310400045104000" (* 0x40104c: the cases of ECX *)
+        "000101" (* 0x401054: the case of ECX *)
+        "0f1f440000" (* nop dword [eax+eax] *)
+        String.replicate 16 "3f104000" (* 0x40105c: the cases of EDX *)
+        "cccccccc" (* int3 *)
+        "b801000000c3" ] (* 0x4010a0: mov eax,1; ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(true, Seq.contains 0x4010a0UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``The bytes indexing a table end where another starts``() =
+    (* The bytes that pick the entry of the first table of the function at
+       0x401480 end where its second table starts, whose first byte picks one
+       of the three entries of the first too. *)
+    let fns =
+      [ "83f903" (* 0x401480: cmp ecx,3 *)
+        "770e" (* ja 0x401493 *)
+        "0fb68114154000" (* movzx eax,byte [ecx+0x401514] *)
+        "ff248508154000" (* jmp [eax*4+0x401508] *)
+        "b80b000000c3" (* 0x401493: mov eax,11; ret *)
+        "83fa01" (* 0x401499: cmp edx,1 *)
+        "77f5" (* ja 0x401493 *)
+        "ff249518154000" (* jmp [edx*4+0x401518] *)
+        String.replicate 0x5b "90" (* 0x4014a5: nop up to 0x401500 *)
+        "b80a000000c3" (* 0x401500: mov eax,10; ret *)
+        "6690" (* nop *)
+        "9314400099144000a5144000" (* 0x401508: the cases of ECX *)
+        "01020000" (* 0x401514: the case of ECX *)
+        "00154000a5144000" (* 0x401518: the cases of EDX *)
+        "cccccccc" (* int3 *)
+        "b801000000c3" ] (* 0x401524: mov eax,1; ret *)
+      |> recoverWith "pe_x86" "x86" 0x880
+    Assert.AreEqual<bool>(true, Seq.contains 0x401524UL fns.Addresses)
+
+  [<TestMethod>]
   member _.``The bytes that index a jump table are no code of a gap``() =
     (* The function at 0x401020 keeps the bytes that pick the entry of its
        jump table right past the table, and int3 pads them. *)
