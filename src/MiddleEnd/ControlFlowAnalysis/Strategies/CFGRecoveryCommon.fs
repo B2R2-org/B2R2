@@ -1706,8 +1706,10 @@ module internal CFGRecoveryCommon =
   let recoverNoReturnFallThroughEdge (ctx: CFGBuildingContext<_, _>) v =
     let g = ctx.CFG
     let addr = (v: IVertex<LowUIRBasicBlock>).VData.Internals.PPoint.Address
-    let maybePred = ctx.FindBlockBeforeGap addr
-    match Array.tryExactlyOne <| g.GetSuccs(maybePred) with
+    let succOfMaybePred =
+      ctx.TryFindBlockBeforeGap addr
+      |> Option.bind (fun pred -> Array.tryExactlyOne <| g.GetSuccs pred)
+    match succOfMaybePred with
     | Some(succOfMaybePred) when isNoReturnAbsVertex succOfMaybePred ->
       g.AddEdge(succOfMaybePred, v, NoReturnFallThroughEdge)
     | _ ->

@@ -202,6 +202,29 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x401070UL fns.Addresses)
 
   [<TestMethod>]
+  member _.``The bytes that index a jump table are no code of a gap``() =
+    (* The function at 0x401020 keeps the bytes that pick the entry of its
+       jump table right past the table, and int3 pads them. *)
+    let fns =
+      [ "83f91b" (* 0x401020: cmp ecx,27 *)
+        "771a" (* ja 0x40103f *)
+        "0fb68150104000" (* movzx eax,byte [ecx+0x401050] *)
+        "ff248544104000" (* jmp [eax*4+0x401044] *)
+        "b80a000000c3" (* 0x401033: mov eax,10; ret *)
+        "b80b000000c3" (* 0x401039: mov eax,11; ret *)
+        "8d44090ac3" (* 0x40103f: lea eax,[ecx+ecx+10]; ret *)
+        "33104000391040003f104000" (* 0x401044: the cases *)
+        "0001" + String.replicate 26 "02" (* 0x401050: the case of ECX *)
+        "cccccccc" (* int3 *)
+        "b801000000c3" ] (* 0x401070: mov eax,1; ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    let blocks =
+      fns[0x401020UL].CFG.Vertices
+      |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+      |> Array.map (fun v -> v.VData.Internals.BlockAddress)
+    Assert.AreEqual<bool>(true, Array.forall (fun a -> a < 0x401044UL) blocks)
+
+  [<TestMethod>]
   member _.``Data that a function reads right past its code starts none``() =
     (* The function at 0x401020 has no jump table, and reads a word that it
        keeps right past its code. *)

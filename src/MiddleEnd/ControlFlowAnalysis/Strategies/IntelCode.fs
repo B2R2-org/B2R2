@@ -187,11 +187,15 @@ module internal IntelCode =
   /// Returns the addresses that the memory operands of the given instruction
   /// may reach by their displacements: the address that a displacement holds,
   /// and the one whose offset from the given base address it holds, as x64
-  /// code of MSVC reaches the tables of a switch from the image base.
+  /// code of MSVC reaches the tables of a switch from the image base. A
+  /// displacement from RIP reaches only the address it holds from the next
+  /// instruction.
   let addrsByDisplacement (baseAddr: Addr) (ins: IInstruction) =
     let ops = (ins :?> Instruction).Operands
     [| for i in 0 .. ops.Count - 1 do
          match ops[i] with
+         | OprMem(ValueSome Register.RIP, _, ValueSome disp, _) ->
+           ins.Address + uint64 ins.Length + uint64 disp
          | OprMem(_, _, ValueSome disp, _) ->
            uint64 (uint32 disp)
            baseAddr + uint64 disp

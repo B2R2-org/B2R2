@@ -90,6 +90,34 @@ type BinaryBrewTests() =
   let casesFrom (start: Addr) size count =
     [ for i in 0 .. count - 1 -> start + uint64 (size * i) ]
 
+  /// Lists the blocks of pick in elf_x64_jmptbl rewritten, as MSVC lays code,
+  /// to keep the table of its switch in the code right after its cases, past
+  /// a nop that aligns it, with the given six bytes for its second case and
+  /// the given four bytes past the table, up to next.
+  let blocksOfPickWithTable secondCase tail =
+    let bytes = readZippedBinary "elf_x64_jmptbl"
+    let code =
+      [ "83ff02" (* 0x00: cmp edi,2 *)
+        "7721" (* ja 0x26 *)
+        "89f8" (* mov eax,edi *)
+        "488d0d49ffffff" (* lea rcx,[rip-0xb7], 0x201257 *)
+        "8b8481d9000000" (* mov eax,[rcx+rax*4+0xd9] *)
+        "4801c8" (* add rax,rcx *)
+        "ffe0" (* jmp rax *)
+        "b80a000000c3" (* 0x1a: mov eax,10; ret *)
+        secondCase (* 0x20 *)
+        "b80c000000c3" (* 0x26: mov eax,12; ret *)
+        "0f1f4000" (* 0x2c: nop dword [rax] *)
+        "c3000000c9000000cf000000" (* 0x30: the cases less 0x201257 *)
+        tail ] (* 0x3c *)
+    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x300)
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    fns[0x201300UL].CFG.Vertices
+    |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+    |> Array.map (fun v -> v.VData.Internals.BlockAddress)
+    |> Array.sort
+    |> Array.toList
+
   /// Tells what the given function makes of the callee of its call at
   /// callAddr: whether the callee returns, how many bytes it pops on return,
   /// and whether the call returns to the code after it.
@@ -654,6 +682,32 @@ type BinaryBrewTests() =
     let expected = [ 0x20132aUL, 3, casesFrom 0x201318UL 6 3 ]
     let actual = jumpTablesOf fns[0x201300UL]
     Assert.AreEqual<(Addr * int * Addr list) list>(expected, actual)
+
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``BinaryBrew takes the jump table of a function for no gap``() =
+    (* The first entry of the table of pick reads as ret, which would make the
+       nop and the entry a block of pick, and int3 pads the table. *)
+    let blocks = blocksOfPickWithTable "b80b000000c3" "cccccccc"
+    let expected = 0x201300UL :: 0x201305UL :: casesFrom 0x20131aUL 6 3
+    Assert.AreEqual<Addr list>(expected, blocks)
+
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``BinaryBrew takes the code right past a jump table for a gap``() =
+    (* Code that nothing reaches follows the table of pick: xor eax,eax; ret.
+       Read from the table, its first byte is part of an instruction. *)
+    let blocks = blocksOfPickWithTable "b80b000000c3" "31c0c3cc"
+    Assert.AreEqual<bool>(true, List.contains 0x20133cUL blocks)
+
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``BinaryBrew reads no RIP displacement as an address``() =
+    (* The second case of pick reads mov eax,[rip+0x20133c], which reaches
+       0x402662 rather than the code right past the table, and falls through
+       to the third case. *)
+    let blocks = blocksOfPickWithTable "8b053c132000" "31c0c3cc"
+    Assert.AreEqual<bool>(true, List.contains 0x20133cUL blocks)
 
   [<TestMethod>]
   [<Timeout(10000)>]

@@ -25,6 +25,7 @@
 
 namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
+open B2R2.FrontEnd.Intel
 open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.MiddleEnd.ControlFlowAnalysis
 
@@ -46,11 +47,32 @@ module private IntelCFGRecoveryRules =
     else
       false
 
+  /// Checks if the code of the function of the given context reads memory at
+  /// the given address by a displacement, as MSVC code reads the bytes that
+  /// pick the entry of a jump table, which it keeps right past the table.
+  let readsAsData (ctx: CFGBuildingContext<_, _>) addr =
+    let baseAddr = ctx.BinHandle.File.BaseAddress
+    ctx.CFG.Vertices
+    |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+    |> Array.collect (fun v -> v.VData.Internals.Instructions)
+    |> Array.exists (fun ins ->
+      IntelCode.addrsByDisplacement baseAddr ins |> Array.contains addr)
+
+  /// Checks if the gap at the given address starts with int3, which MSVC pads
+  /// code with, or with data that the function of the given context reads.
+  let startsWithPaddingOrData (ctx: CFGBuildingContext<_, _>) gapAddr =
+    match ctx.BBLFactory.PeekInstruction gapAddr with
+    | Ok ins when (ins :?> Instruction).Opcode = Opcode.INT3 -> true
+    | _ -> readsAsData ctx gapAddr
+
 /// Represents the rules of the CFG recovery for Intel: the rules of every
 /// architecture, except that a call that 32-bit code makes only to read the PC
-/// calls no function.
+/// calls no function, and that a gap that starts with int3 or with data that
+/// its function reads holds no code.
 type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
   override _.JudgeCallee(ctx, bbl, callee) =
     if isGetPCThunk ctx bbl callee then StaysWithin else EntersFunction
+
+  override _.RefutesGap(ctx, gapAddr) = startsWithPaddingOrData ctx gapAddr
