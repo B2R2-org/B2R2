@@ -25,6 +25,7 @@
 
 namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
+open B2R2.FrontEnd.BinFile
 open B2R2.FrontEnd.Intel
 open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.MiddleEnd.ControlFlowAnalysis
@@ -67,8 +68,9 @@ module private IntelCFGRecoveryRules =
 
 /// Represents the rules of the CFG recovery for Intel: the rules of every
 /// architecture, except that a call that 32-bit code makes only to read the PC
-/// calls no function, and that a gap that starts with int3 or with data that
-/// its function reads holds no code.
+/// calls no function, that a gap that starts with int3 or with data that its
+/// function reads holds no code, and that an entry of a jump table of a PE
+/// image that holds nothing is empty.
 type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
@@ -76,3 +78,10 @@ type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
     if isGetPCThunk ctx bbl callee then StaysWithin else EntersFunction
 
   override _.RefutesGap(ctx, gapAddr) = startsWithPaddingOrData ctx gapAddr
+
+  /// Takes an entry that holds nothing, so that it leads to the base of its
+  /// table, for an empty one in a PE image, as MSVC leaves the entries of the
+  /// cases that a switch never takes empty when it checks no range.
+  override _.IsEmptyJumpTableEntry(ctx, jmptbl, target) =
+    ctx.BinHandle.File.Format = FileFormat.PEBinary
+    && target = jmptbl.JumpBase

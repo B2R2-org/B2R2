@@ -235,6 +235,26 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x401070UL fns.Addresses)
 
   [<TestMethod>]
+  member _.``A jump table goes on past its empty entries``() =
+    (* The switch of the function at 0x401020 checks no range, as MSVC builds
+       one whose index never leaves its table, and the entries of the cases
+       that it never takes hold nothing. *)
+    let fns =
+      [ "8b442404" (* 0x401020: mov eax,[esp+4] *)
+        "ff248540104000" (* jmp [eax*4+0x401040] *)
+        "b80a000000c3" (* 0x40102b: mov eax,10; ret *)
+        "b80b000000c3" (* 0x401031: mov eax,11; ret *)
+        "b80c000000c3" (* 0x401037: mov eax,12; ret *)
+        "0f1f00" (* nop dword [eax] *)
+        "2b10400031104000" (* 0x401040: the cases *)
+        "0000000000000000" (* the empty entries *)
+        "37104000" (* the last case *)
+        String.replicate 12 "cc" (* int3 *)
+        "b801000000c3" ] (* 0x401060: mov eax,1; ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<int>(5, fns[0x401020UL].JumpTables[0].NumEntries)
+
+  [<TestMethod>]
   member _.``The bytes indexing a table pick only its own entries``() =
     (* The bytes that pick the entry of the first table of the function at
        0x401020 pick one of two, so the nop that aligns the second table past

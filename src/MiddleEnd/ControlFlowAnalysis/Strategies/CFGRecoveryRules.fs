@@ -260,6 +260,14 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     * idx: int
     -> bool
 
+  /// Checks if an entry of the given jump table that holds the given target is
+  /// empty.
+  abstract IsEmptyJumpTableEntry:
+       CFGBuildingContext<'FnCtx, 'GlCtx>
+    * JmpTableInfo
+    * target: Addr
+    -> bool
+
   /// Checks if a call in the function of the given context forgets the stack
   /// slots that its callee may write through the pointers that it gets.
   abstract ForgetsWrittenSlots: CFGBuildingContext<'FnCtx, 'GlCtx> -> bool
@@ -347,6 +355,10 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   /// as a range check may admit fewer entries than a compiler emits.
   default _.EndsJumpTableBefore(_, _, _) = false
 
+  /// Takes no entry for an empty one, ending a table at an entry that leads
+  /// nowhere.
+  default _.IsEmptyJumpTableEntry(_, _, _) = false
+
   /// Forgets them where the recovery follows pointer writes, as the summaries
   /// serve only callers that forget what their callees write, and keeps every
   /// stack slot across every call elsewhere.
@@ -412,6 +424,9 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
     member this.EndsJumpTableBefore(ctx, jmptbl, idx) =
       this.EndsJumpTableBefore(ctx, jmptbl, idx)
+
+    member this.IsEmptyJumpTableEntry(ctx, jmptbl, target) =
+      this.IsEmptyJumpTableEntry(ctx, jmptbl, target)
 
     member this.ForgetsWrittenSlots ctx = this.ForgetsWrittenSlots ctx
 

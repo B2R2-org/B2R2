@@ -101,6 +101,9 @@ type internal KnownEntryRules<'FnCtx, 'GlCtx>(archRules) =
     member _.EndsJumpTableBefore(ctx, jmptbl, idx) =
       rules.EndsJumpTableBefore(ctx, jmptbl, idx)
 
+    member _.IsEmptyJumpTableEntry(ctx, jmptbl, target) =
+      rules.IsEmptyJumpTableEntry(ctx, jmptbl, target)
+
     member _.ForgetsWrittenSlots ctx = rules.ForgetsWrittenSlots ctx
 
     member _.TracksPointerWrites ctx = rules.TracksPointerWrites ctx

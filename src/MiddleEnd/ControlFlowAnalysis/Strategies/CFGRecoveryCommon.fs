@@ -1423,6 +1423,12 @@ module internal CFGRecoveryCommon =
     isDummyJumpTarget ctx isDstFuncEntry dstAddr
     || (rules: ICFGRecoveryRules<_, _>).IsJumpTableHole(ctx, dstAddr)
 
+  /// Checks if the entry at the given index of the given table, which holds
+  /// the given target, is an empty one that the table goes on past, which
+  /// its first entry never is.
+  let isEmptyEntry ctx (rules: ICFGRecoveryRules<_, _>) jmptbl idx target =
+    idx > 0 && rules.IsEmptyJumpTableEntry(ctx, jmptbl, target)
+
   let recoverJumpTableEntry ctx cfgRec rules idx jmptbl dstAddr =
     let callsite = LeafCallSite (jmptbl: JmpTableInfo).InsAddr
     let srcVertex = getCallerVertex ctx callsite
@@ -1430,7 +1436,11 @@ module internal CFGRecoveryCommon =
     let isDstFuncEntry = isFuncEntryPoint ctx dstAddr
     if idx = 0 && isDstFuncEntry then jmptbl.IsFunctionPointerTable <- true
     else ()
-    if not (isExecutableAddr ctx dstAddr) then
+    if isEmptyEntry ctx rules jmptbl idx dstAddr then
+      (* An empty entry adds no edge, but the entries after it are still part
+         of the table, so we move on to the next one. *)
+      MoveOn
+    elif not (isExecutableAddr ctx dstAddr) then
       match ctx.JumpTableRecoveryStatus.TryPeek() with
       | true, (tblAddr, 0) ->
         (* The first jump table entry was invalid. For example, the target was
@@ -1463,14 +1473,25 @@ module internal CFGRecoveryCommon =
       scanBBLsAndConnect ctx cfgRec srcVertex dstAddr IndirectJmpEdge
       |> toCFGResult
 
+  /// Reads the target of the first entry of the given table, from the given
+  /// index on, that the rules of the architecture take for no empty one, as
+  /// the table goes on past its empty entries only to such an entry.
+  let rec tryReadFilledTarget ctx (rules: ICFGRecoveryRules<_, _>) jmptbl idx =
+    match tryReadTableTarget ctx rules jmptbl idx with
+    | Some target when rules.IsEmptyJumpTableEntry(ctx, jmptbl, target) ->
+      tryReadFilledTarget ctx rules jmptbl (idx + 1)
+    | target ->
+      target
+
   let sendJmpTblRecoverySuccess ctx rules queue jmptbl idx =
     let fnAddr = (ctx: CFGBuildingContext<_, _>).FunctionAddress
     let tblAddr = jmptbl.TableAddress
     let nextTarget = tryReadTableTarget ctx rules jmptbl (idx + 1)
+    let filledTarget = tryReadFilledTarget ctx rules jmptbl (idx + 1)
     let isFnPointerTbl = jmptbl.IsFunctionPointerTable
     let ch = ctx.JumpTableChannel
     let isExpanding =
-      ch.ReportSuccess(fnAddr, tblAddr, idx, nextTarget, isFnPointerTbl)
+      ch.ReportSuccess(fnAddr, tblAddr, idx, filledTarget, isFnPointerTbl)
     match nextTarget with
     | Some targetAddr when isExpanding ->
       pushJmpTblRecoveryAction ctx queue jmptbl (idx + 1) targetAddr

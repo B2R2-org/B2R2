@@ -208,6 +208,16 @@ type internal ICFGRecoveryRules<'FnCtx, 'GlCtx> =
     * idx: int
     -> bool
 
+  /// Checks if an entry of the given jump table that holds the given target is
+  /// empty, which leads nowhere and adds no edge, while the entries past it
+  /// still belong to the table, as a compiler may leave the entries of the
+  /// cases that a switch never takes empty.
+  abstract IsEmptyJumpTableEntry:
+       CFGBuildingContext<'FnCtx, 'GlCtx>
+    * JmpTableInfo
+    * target: Addr
+    -> bool
+
   /// Checks if a call in the function of the given context forgets the stack
   /// slots that its callee may write through the pointers that it gets, lest
   /// the function read what a slot held before the call. Without a summary of
