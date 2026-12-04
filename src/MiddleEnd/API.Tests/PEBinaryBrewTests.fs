@@ -164,6 +164,24 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x40104cUL fns.Addresses)
 
   [<TestMethod>]
+  member _.``Code right past an unaligned jump table starts a function``() =
+    (* As MSVC does when it builds for size, the function at 0x401020 keeps
+       the table of its switch right past its cases, with no nop to align it,
+       and a function that nothing calls follows right past the table, at no
+       word boundary either. *)
+    let fns =
+      [ "83f902" (* 0x401020: cmp ecx,2 *)
+        "7713" (* ja 0x401038 *)
+        "ff248d3d104000" (* jmp [ecx*4+0x40103d] *)
+        "b80a000000c3" (* 0x40102c: mov eax,10; ret *)
+        "b80b000000c3" (* 0x401032: mov eax,11; ret *)
+        "8d44090ac3" (* 0x401038: lea eax,[ecx+ecx+10]; ret *)
+        "2c1040003210400038104000" (* 0x40103d: the cases *)
+        "b801000000c3" ] (* 0x401049: mov eax,1; ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(true, Seq.contains 0x401049UL fns.Addresses)
+
+  [<TestMethod>]
   member _.``The table that indexes a jump table starts no function``() =
     (* As MSVC does, the switch of the function at 0x401020 picks its case by
        a byte of a table that it keeps right past the table of its cases. *)
