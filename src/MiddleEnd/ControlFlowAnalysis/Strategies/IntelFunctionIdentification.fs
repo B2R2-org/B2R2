@@ -250,13 +250,15 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// Finds where the function that follows the given one starts, if one does
   /// past the int3 that MSVC pads functions with, right past the code that
   /// the given one has built and its jump tables, before the next entry, in
-  /// code that no function covers: the code there has to lie past fewer than
-  /// sixteen bytes of padding, at a word boundary, as the alignment of a
-  /// function asks, start cleanly, hold no relocation, which marks data among
-  /// the code, and lie where no code of the given one may reach or reads as
-  /// data. Jump tables end the code of their function as well as padding
-  /// does, as MSVC lays them past all of it, so none is needed past them, nor
-  /// any alignment, as MSVC aligns nothing when it builds for size.
+  /// code that no function covers: the code there has to lie at a word
+  /// boundary, as the alignment of a function asks, start cleanly, hold no
+  /// relocation, which marks data among the code, and lie where no code of
+  /// the given one may reach or reads as data. The padding may run past the
+  /// boundary that the alignment asks for, as MSVC pads x64 code with up to
+  /// six bytes more, and code that ends aligned with sixteen bytes. Jump
+  /// tables end the code of their function as well as padding does, as MSVC
+  /// lays them past all of it, so none is needed past them, nor any
+  /// alignment, as MSVC aligns nothing when it builds for size.
   let tryFindStartPast covered (fn: Function, next) =
     match findOwnBlocks fn next with
     | [||] ->
@@ -276,7 +278,6 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
         | None -> false
       let isStart =
         (padding > 0 || tablesEnd > codeEnd)
-        && padding < 16
         && (padding = 0 || start % 4UL = 0UL)
         && start < next
         && isCodePointer start

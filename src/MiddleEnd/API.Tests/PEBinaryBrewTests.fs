@@ -137,6 +137,21 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x140001b00UL fns.Addresses)
 
   [<TestMethod>]
+  member _.``A function past sixteen bytes of int3 starts there``() =
+    (* The code of the function at 0x401020 ends at a sixteen-byte boundary,
+       and MSVC pads it with sixteen bytes of int3 all the same. *)
+    let fns =
+      [ "8b442404" (* 0x401020: mov eax,[esp+4] *)
+        "0faf442408" (* imul eax,[esp+8] *)
+        "0faf44240c" (* imul eax,[esp+12] *)
+        "40" (* inc eax *)
+        "c3" (* ret *)
+        String.replicate 16 "cc" (* 0x401030: int3 *)
+        "b801000000c3" ] (* 0x401040: mov eax,1; ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(true, Seq.contains 0x401040UL fns.Addresses)
+
+  [<TestMethod>]
   member _.``A jcc from leaf code to a function is a tail call``() =
     (* An x64 leaf function leaves RSP where its caller put it, so a jne from
        one to the entry of another returns through the other. *)
