@@ -66,12 +66,17 @@ module private CFGRecoveryRules =
 
   /// Checks if the code at the given address runs as deep in its frame as the
   /// entry of the current function does, which means the frame is torn down.
+  /// The code of a PE image that keeps the stack pointer where its function
+  /// entered, with [RSP] still the return address as the x64 ABI makes it in
+  /// a leaf function, runs where every function enters.
   let runsAtEntryDepth (ctx: CFGBuildingContext<_, _>) addr =
     let hdl = ctx.BinHandle
     match hdl.File with
     | :? BinFile.ELFBinFile as elf ->
       let entryDepth = tryFindFrameDepth hdl elf ctx.FunctionAddress
       entryDepth.IsSome && entryDepth = tryFindFrameDepth hdl elf addr
+    | :? BinFile.PEBinFile as pe ->
+      pe.KeepsEntryStackPointer addr
     | _ ->
       false
 

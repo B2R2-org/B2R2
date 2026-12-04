@@ -41,6 +41,23 @@ type PEBinaryBrewTests() =
   /// Recovers the functions of the given PE fixture.
   let recover name isa = BinaryBrew(load name isa).Functions
 
+  /// Rewrites the leaf function at 0x140001680 of the x64 fixture, keeping
+  /// its size, so that it goes on to the one at 0x1400015e0 unless ECX is
+  /// zero: test ecx, ecx; jne 0x1400015e0; sete al; ret.
+  let withCondTailCall (bytes: byte[]) =
+    let code = "85c90f8558ffffff0f94c0c3" |> ByteArray.ofHexString
+    let bytes = Array.copy bytes
+    Array.blit code 0 bytes 0xa80 code.Length
+    bytes
+
+  /// Lists the kinds of the edges that leave the block ending at insAddr.
+  let edgeKindsFrom (fn: Function) insAddr =
+    let v =
+      fn.CFG.FindVertexBy(fun v ->
+        not v.VData.Internals.IsAbstract
+        && v.VData.Internals.LastInstruction.Address = insAddr)
+    fn.CFG.GetSuccEdges v |> Array.map _.Label
+
   [<TestMethod>]
   member _.``A thunk through the IAT to exit never returns``() =
     (* jmp [rip+__imp_exit], which the linker makes for a call to exit that
@@ -88,3 +105,12 @@ type PEBinaryBrewTests() =
        which follows int3 padding. *)
     let fns = recover "pe_x64" "x64"
     Assert.AreEqual<bool>(true, Seq.contains 0x140001b00UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``A jcc from leaf code to a function is a tail call``() =
+    (* An x64 leaf function leaves RSP where its caller put it, so a jne from
+       one to the entry of another returns through the other. *)
+    let bytes = readZippedPE "pe_x64" |> withCondTailCall
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    let kinds = edgeKindsFrom fns[0x140001680UL] 0x140001682UL
+    Assert.AreEqual<bool>(true, Array.contains TailCallEdge kinds)

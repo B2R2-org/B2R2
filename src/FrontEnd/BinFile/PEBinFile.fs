@@ -114,6 +114,21 @@ type PEBinFile private(path, bytes: byte[], baseAddrOpt, pdb) =
 
   let unwindFrames = lazy (ExceptionData.parse pe bytes)
 
+  (* What the function table of an x64 image covers, or none for an image
+     that keeps none. *)
+  let functionTableCoverage =
+    lazy
+      if pe.Header.CoffHeader.Machine <> Machine.Amd64
+         || unwindFrames.Value.Count = 0 then
+        None
+      else
+        unwindFrames.Value
+        |> Seq.filter (fun f -> f.FuncStart < f.FuncEnd)
+        |> Seq.fold (fun set f ->
+          IntervalSet.add (AddrRange.create f.FuncStart (f.FuncEnd - 1UL)) set)
+          IntervalSet.empty
+        |> Some
+
   let functionAddrs =
     lazy
       let staticAddrs =
@@ -415,6 +430,16 @@ type PEBinFile private(path, bytes: byte[], baseAddrOpt, pdb) =
 
   /// Finds the section index from the given RVA.
   member internal _.FindSectionIdxFromRVA rva = pe.FindSectionIdxFromRVA rva
+
+  /// Checks if the code at the given address keeps the stack pointer where its
+  /// function entered: the image keeps a function table and no entry of it
+  /// covers the address. The x64 ABI lets only a leaf function go without an
+  /// entry, and a leaf function never moves RSP, so [RSP] holds its return
+  /// address throughout, which is all an unwinder needs to unwind it.
+  member _.KeepsEntryStackPointer(addr: Addr) =
+    match functionTableCoverage.Value with
+    | Some covered -> not (IntervalSet.containsAddr addr covered)
+    | None -> false
 
   interface IBinFile with
     member _.Reader with get() = pe.BinReader

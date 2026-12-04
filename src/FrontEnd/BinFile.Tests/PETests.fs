@@ -875,6 +875,20 @@ type PETests() =
     Assert.AreEqual<int>(0, frame.Handlers.Length)
 
   [<TestMethod>]
+  member _.``[PE] x64 code no .pdata range covers keeps the entry RSP``() =
+    (* 0x140001680 reads a global and returns, leaving RSP alone, so no
+       .pdata range covers it, while 0x140001000 opens its frame with sub rsp
+       and has one. *)
+    Assert.AreEqual<bool>(true, x64File.KeepsEntryStackPointer 0x140001682UL)
+    Assert.AreEqual<bool>(false, x64File.KeepsEntryStackPointer 0x140001011UL)
+
+  [<TestMethod>]
+  member _.``[PE] x86 code never tells it keeps the entry RSP``() =
+    (* A 32-bit image keeps no function table, so nothing tells the code of
+       a leaf function apart. *)
+    Assert.AreEqual<bool>(false, x86File.KeepsEntryStackPointer 0x401020UL)
+
+  [<TestMethod>]
   member _.``[PE] x64 FH3 C++ catch handlers are parsed``() =
     let frames = (x64ExcFh3File :> IBinFile).ExceptionTable.Value.Frames
     let multiCatch =
