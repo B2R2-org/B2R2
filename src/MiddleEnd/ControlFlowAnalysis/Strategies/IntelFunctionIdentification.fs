@@ -147,13 +147,21 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       && fn.EntryPoint <= blk.Range.Min
       && blk.Range.Min < next)
 
-  /// Skips the padding at the given address.
-  let rec skipPadding (addr: Addr) =
-    match lu.TryParseInstruction addr with
-    | Ok ins when IntelCode.isPadding ins ->
-      skipPadding (addr + uint64 ins.Length)
-    | _ ->
-      addr
+  /// Finds the jump table of the given function that lies at the given
+  /// address, or past the padding there that aligns it. The first entry of a
+  /// table may read as padding too, so a table where the padding would start
+  /// goes first.
+  let rec tryFindTable (fn: Function) (addr: Addr) =
+    let isAt (t: JmpTableInfo) = t.TableAddress = addr && t.NumEntries > 0
+    match Array.tryFind isAt fn.JumpTables with
+    | Some _ as table ->
+      table
+    | None ->
+      match lu.TryParseInstruction addr with
+      | Ok ins when IntelCode.isPadding ins ->
+        tryFindTable fn (addr + uint64 ins.Length)
+      | _ ->
+        None
 
   /// Tells whether the given function picks the entry of the given jump table
   /// by a byte that it reads by a displacement, which MSVC lays right past
@@ -187,16 +195,13 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     if Array.isEmpty fn.JumpTables then
       addr
     else
-      let tableAddr = skipPadding addr
-      fn.JumpTables
-      |> Array.tryFind (fun t -> t.TableAddress = tableAddr && t.NumEntries > 0)
-      |> function
-        | Some t ->
-          let tableEnd = tableAddr + uint64 (t.NumEntries * t.EntrySize)
-          if isIndexed fn t then skipTables fn (skipIndices fn t tableEnd)
-          else skipTables fn tableEnd
-        | None ->
-          addr
+      match tryFindTable fn addr with
+      | Some t ->
+        let tableEnd = t.TableAddress + uint64 (t.NumEntries * t.EntrySize)
+        if isIndexed fn t then skipTables fn (skipIndices fn t tableEnd)
+        else skipTables fn tableEnd
+      | None ->
+        addr
 
   /// Skips the int3 that pads code from the given address on, up to the given
   /// next entry, returning where the padding ends and how long it runs.

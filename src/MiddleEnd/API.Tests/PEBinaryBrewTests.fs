@@ -274,6 +274,21 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(false, Seq.contains 0x40104cUL fns.Addresses)
 
   [<TestMethod>]
+  member _.``A table whose first byte reads as padding is a table``() =
+    (* The table of the switch of the function at 0x401020 lies right past
+       its code, and its first entry, 0x401090, starts with 0x90, a nop. *)
+    let fns =
+      [ "83f902" (* 0x401020: cmp ecx,2 *)
+        "776b" (* ja 0x401090 *)
+        "ff248d94104000" (* jmp [ecx*4+0x401094] *)
+        String.replicate 0x64 "90" (* 0x40102c: nop up to 0x401090 *)
+        "8d410ac3" (* 0x401090: lea eax,[ecx+10]; ret *)
+        "901040002c10400090104000" (* 0x401094: the cases *)
+        "b801000000c3" ] (* 0x4010a0: mov eax,1; ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(true, Seq.contains 0x4010a0UL fns.Addresses)
+
+  [<TestMethod>]
   member _.``The bytes that index a jump table are no code of a gap``() =
     (* The function at 0x401020 keeps the bytes that pick the entry of its
        jump table right past the table, and int3 pads them. *)
