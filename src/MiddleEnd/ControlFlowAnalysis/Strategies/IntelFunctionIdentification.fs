@@ -71,6 +71,15 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     |> Seq.map (fun f -> f.FunctionStart)
     |> HashSet
 
+  /// Where the frames end, right past their last bytes, and no other frame
+  /// starts, as one of a part that MSVC splits off a function does right
+  /// where the frame of the rest of it ends.
+  let frameEnds =
+    BinFileOps.getExceptionFrames file
+    |> Seq.map (fun f -> f.FunctionEnd + 1UL)
+    |> Seq.filter (frameStarts.Contains >> not)
+    |> HashSet
+
   /// Tells whether the value names code of this binary that a function may
   /// start at: no frame covers it, unless it starts one.
   let isCodePointer (v: uint64) =
@@ -261,7 +270,10 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// six bytes more, and code that ends aligned with sixteen bytes. Jump
   /// tables end the code of their function as well as padding does, as MSVC
   /// lays them past all of it, so none is needed past them, nor any
-  /// alignment, as MSVC aligns nothing when it builds for size.
+  /// alignment, as MSVC aligns nothing when it builds for size. So does a
+  /// frame that ends right past the code where no other frame starts, as
+  /// code that MSVC does not align may start right where the frame of the
+  /// code before it ends.
   let tryFindStartPast covered (fn: Function, next) =
     match findOwnBlocks fn next with
     | [||] ->
@@ -280,7 +292,7 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
         | Some relocs -> relocs.IsRelocationAddr start
         | None -> false
       let isStart =
-        (padding > 0 || tablesEnd > codeEnd)
+        (padding > 0 || tablesEnd > codeEnd || frameEnds.Contains codeEnd)
         && (padding = 0 || start % 4UL = 0UL)
         && start < next
         && isCodePointer start

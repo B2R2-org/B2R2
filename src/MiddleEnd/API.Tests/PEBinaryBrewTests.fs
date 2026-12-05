@@ -230,6 +230,16 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x140001690UL fns.Addresses)
 
   [<TestMethod>]
+  member _.``A function right where a frame ends starts there``() =
+    (* The frame of the function at 0x140001660 ends right past its ret, at
+       0x14000167b, where leaf code that nothing calls starts with no padding
+       before it, as MSVC lays code that it does not align. *)
+    let fns =
+      [ "33c0c3" ] (* 0x14000167b: xor eax,eax; ret *)
+      |> recoverWith "pe_x64" "x64" 0xa7b
+    Assert.AreEqual<bool>(true, Seq.contains 0x14000167bUL fns.Addresses)
+
+  [<TestMethod>]
   member _.``A jcc from leaf code to a function is a tail call``() =
     (* An x64 leaf function leaves RSP where its caller put it, so a jne from
        one to the entry of another returns through the other. *)
