@@ -240,6 +240,21 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x14000167bUL fns.Addresses)
 
   [<TestMethod>]
+  member _.``A jump from a frame to leaf code is a tail call``() =
+    (* The function at 0x140001660 tears its frame down and jumps to the leaf
+       code at 0x140001690, which nothing calls and no frame covers, so the
+       jump leaves the code that its frame covers for another function. *)
+    let bytes = withLeafCode [ "33c0c3" ] (readZippedPE "pe_x64")
+    [ "4883c428" (* 0x140001672: add rsp,0x28 *)
+      "e915000000" ] (* jmp 0x140001690 *)
+    |> String.concat ""
+    |> ByteArray.ofHexString
+    |> fun code -> code.CopyTo(bytes, 0xa72)
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    let kinds = edgeKindsFrom fns[0x140001660UL] 0x140001676UL
+    Assert.AreEqual<bool>(true, Array.contains TailCallEdge kinds)
+
+  [<TestMethod>]
   member _.``A jcc from leaf code to a function is a tail call``() =
     (* An x64 leaf function leaves RSP where its caller put it, so a jne from
        one to the entry of another returns through the other. *)

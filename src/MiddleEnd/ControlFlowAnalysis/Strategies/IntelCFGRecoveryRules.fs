@@ -35,6 +35,18 @@ open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies.CFGRecoveryCommon
 
 [<AutoOpen>]
 module private IntelCFGRecoveryRules =
+  /// Checks if the jump at jmpAddr leaves code that a frame of the function
+  /// table of a PE image covers for code that none covers. The x64 ABI makes
+  /// a frame cover all the code of a function that has one, so the code there
+  /// is another function, a leaf one, and the jump has torn its frame down.
+  let leavesFrameForLeafCode (ctx: CFGBuildingContext<_, _>) jmpAddr target =
+    match ctx.BinHandle.File with
+    | :? PEBinFile as pe ->
+      not (pe.KeepsEntryStackPointer jmpAddr)
+      && pe.KeepsEntryStackPointer target
+    | _ ->
+      false
+
   /// Checks if the call that ends the given block reads the PC, as 32-bit x86
   /// code does by calling the instruction right after the call, which pops the
   /// address that the call pushes.
@@ -117,10 +129,17 @@ module private IntelCFGRecoveryRules =
 /// calls no function, nor does a call to a label of its function, that a gap
 /// that starts with int3 or with data that its function reads holds no code,
 /// that an entry of a jump table of a PE image that holds nothing is empty,
-/// and that a function that jumps to where a function comes to light only
-/// later is built again to call it as its tail.
+/// that a jump from code that a frame of a PE image covers to code that none
+/// covers calls the code there as its tail, and that a function that jumps to
+/// where a function comes to light only later is built again to call it as
+/// its tail.
 type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
+
+  override _.JudgeTailCall(ctx, jmpAddr, target) =
+    match base.JudgeTailCall(ctx, jmpAddr, target) with
+    | NotTailCall when leavesFrameForLeafCode ctx jmpAddr target -> TailCall
+    | judgment -> judgment
 
   override _.JudgeCallee(ctx, bbl, callee) =
     if isGetPCThunk ctx bbl callee then StaysWithin
