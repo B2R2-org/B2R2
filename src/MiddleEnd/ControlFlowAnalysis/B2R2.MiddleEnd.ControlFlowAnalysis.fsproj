@@ -69,6 +69,7 @@
     <Compile Include="Strategies\PPCFunctionIdentification.fs" />
     <Compile Include="Strategies\FunctionIdentificationCommon.fs" />
     <Compile Include="Strategies\IntelCode.fs" />
+    <Compile Include="Strategies\IntelSEH.fs" />
     <Compile Include="Strategies\FrameCoverage.fs" />
     <Compile Include="Strategies\IntelFunctionIdentification.fs" />
     <Compile Include="Strategies\M68KCode.fs" />
@@ -84,7 +85,6 @@
     <Compile Include="Strategies\ICFGRecoveryRules.fs" />
     <Compile Include="Strategies\CFGRecoveryCommon.fs" />
     <Compile Include="Strategies\CFGRecoveryRules.fs" />
-    <Compile Include="Strategies\IntelSEH.fs" />
     <Compile Include="Strategies\IntelCFGRecoveryRules.fs" />
     <Compile Include="Strategies\ARM32CFGRecoveryRules.fs" />
     <Compile Include="Strategies\MIPSCFGRecoveryRules.fs" />

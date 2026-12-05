@@ -35,7 +35,6 @@ open B2R2.FrontEnd.Intel
 open B2R2.MiddleEnd.BinGraph
 open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.MiddleEnd.ControlFlowAnalysis
-open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies.CFGRecoveryCommon
 
 /// Finds the code that the SEH of 32-bit Windows code (EH4) reaches as a call
 /// raises an exception: the filter and the __except block of each __try block
@@ -81,6 +80,21 @@ module internal IntelSEH =
              () |]
     | None ->
       [||]
+
+  /// Returns the pushes of scope tables in the code of the given image.
+  let private getPushes hdl pe =
+    pushesByFile.GetValue(pe, fun pe -> findPushes hdl pe)
+
+  /// Returns the code that the scope tables that the code of the given image
+  /// pushes name: the filters, the __except blocks and the __finally blocks,
+  /// which run as code of the function that pushes the table, within its
+  /// frame, rather than as functions of their own.
+  let findNamedCode hdl pe =
+    getPushes hdl pe
+    |> Array.collect (fun (_, records) ->
+      records
+      |> Array.collect (fun r ->
+        Array.append (Option.toArray r.Filter) [| r.Handler |]))
 
   /// Checks if a block of the function of the given context holds the
   /// instruction at the given address.
@@ -192,16 +206,13 @@ module internal IntelSEH =
           acc
       collectHandlers records acc (defaultArg r.EnclosingLevel NoLevel)
 
-  /// Finds the code that the runtime reaches as the call at the given address
-  /// raises an exception, each with the kind of edge to it.
-  let findHandlers (ctx: CFGBuildingContext<_, _>) pe callsiteAddr =
-    let hdl = ctx.BinHandle
-    let pushes = pushesByFile.GetValue(pe, fun pe -> findPushes hdl pe)
-    match findOwnTable ctx pushes with
+  /// Finds the code that the runtime reaches as the call that ends the given
+  /// vertex raises an exception, each with the kind of edge to it.
+  let findHandlers (ctx: CFGBuildingContext<_, _>) pe callV =
+    match findOwnTable ctx (getPushes ctx.BinHandle pe) with
     | [||] ->
       [||]
     | records ->
-      let callV = getCallerVertex ctx (LeafCallSite callsiteAddr)
       findLevels ctx.CFG records callV
       |> Seq.sort
       |> Seq.fold (collectHandlers records) []

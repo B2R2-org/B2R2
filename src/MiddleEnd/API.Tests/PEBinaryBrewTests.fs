@@ -557,3 +557,31 @@ type PEBinaryBrewTests() =
     let handlerEdges = edgesTo 0x401298UL
     CollectionAssert.AreEqual([| ExceptionFilterEdge |], filterEdges)
     CollectionAssert.AreEqual([| ExceptionFallThroughEdge |], handlerEdges)
+
+  [<TestMethod>]
+  member _.``A filter that an x86 scope table names starts no function``() =
+    (* The code at 0x401100 sets up its SEH frame with the scope table at
+       0x4024b8, which names the filter at 0x40112a and the __except block at
+       0x401130 of its one __try block. A relocation writes each into the
+       table, and the filter starts as cleanly as a function does, yet only
+       the runtime calls it, with EBP pointing to the frame. *)
+    let bytes = readZippedPE "pe_x86"
+    [ "8365fc00" (* 0x401116: and dword [ebp-4],0 *)
+      "e831020000" (* call 0x401350 *)
+      "c745fcfeffffff" (* mov dword [ebp-4],-2 *)
+      "8be5" (* mov esp,ebp *)
+      "5d" (* pop ebp *)
+      "c3" (* ret *)
+      "b801000000" (* 0x40112a: mov eax,1 *)
+      "c3" (* ret *)
+      "8b65e8" (* 0x401130: mov esp,[ebp-0x18] *)
+      "c745fcfeffffff" (* mov dword [ebp-4],-2 *)
+      "8be5" (* mov esp,ebp *)
+      "5d" (* pop ebp *)
+      "c3" ] (* ret *)
+    |> String.concat ""
+    |> ByteArray.ofHexString
+    |> fun code -> code.CopyTo(bytes, 0x516)
+    (ByteArray.ofHexString "2a11400030114000").CopyTo(bytes, 0x16cc)
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x86")).Functions
+    Assert.AreEqual<bool>(false, Seq.contains 0x40112aUL fns.Addresses)

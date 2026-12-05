@@ -26,6 +26,7 @@
 namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
 open System.Collections.Generic
+open B2R2
 open B2R2.FrontEnd.BinFile
 open B2R2.FrontEnd.Intel
 open B2R2.MiddleEnd.BinGraph
@@ -179,8 +180,11 @@ type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   /// of an x86 PE image runs as the call raises an exception.
   override _.FindExceptionHandlers(ctx, callsite) =
     match ctx.BinHandle.File with
-    | :? PEBinFile as pe -> IntelSEH.findHandlers ctx pe callsite
-    | _ -> [||]
+    | :? PEBinFile as pe ->
+      getCallerVertex ctx (LeafCallSite callsite)
+      |> IntelSEH.findHandlers ctx pe
+    | _ ->
+      [||]
 
   override _.RefutesGap(ctx, gapAddr) = startsWithPaddingOrData ctx gapAddr
 

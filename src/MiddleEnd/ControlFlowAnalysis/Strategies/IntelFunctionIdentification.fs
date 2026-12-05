@@ -46,8 +46,10 @@ open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies.FunctionIdentificationCommon
 /// linker keeps does. A function starts there only where its code starts
 /// cleanly, as IntelCode tells, and no frame that the binary tells of covers
 /// it. The pointers are those that the relocations of the binary write in its
-/// data, and the code addresses that recovered code takes, never those that a
-/// sweep of the code reads, as a word of a jump table reads as one too.
+/// data, but those in the scope tables of SEH, whose code runs within the
+/// frame of a function, and the code addresses that recovered code takes,
+/// never those that a sweep of the code reads, as a word of a jump table
+/// reads as one too.
 type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   let metadata = FunctionIdentification(hdl, exnInfo) :> IFunctionIdentifiable
 
@@ -109,17 +111,27 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   let isInData (addr: Addr) =
     codeRanges |> Array.exists (fun r -> r.IsIncluding addr) |> not
 
+  /// Returns the code that the scope tables of the SEH of x86 code in a PE
+  /// image name, which runs as code of the function that pushes the table.
+  let findSEHCode () =
+    match file with
+    | :? PEBinFile as pe -> HashSet(IntelSEH.findNamedCode hdl pe)
+    | _ -> HashSet()
+
   /// Returns the code addresses that the relocations of the binary write in
-  /// its data, where the code starts cleanly.
+  /// its data, where the code starts cleanly, but the code that the scope
+  /// tables of SEH name, which no function starts at.
   let findDataPointers () =
     match file.Relocations with
     | Some relocs ->
+      let sehCode = findSEHCode ()
       relocs.Relocations
       |> Seq.filter (fun reloc -> isInData reloc.Address)
       |> Seq.choose (fun reloc ->
         relocs.TryComputeRelocationValue reloc.Address |> Result.toOption)
       |> Seq.filter isCodePointer
       |> Seq.distinct
+      |> Seq.filter (fun addr -> not (sehCode.Contains addr))
       |> Seq.filter startsCleanly
       |> Seq.toArray
     | None ->
