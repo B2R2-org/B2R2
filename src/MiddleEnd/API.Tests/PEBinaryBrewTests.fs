@@ -215,6 +215,22 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x401030UL fns.Addresses)
 
   [<TestMethod>]
+  member _.``A jump below its function to padded code may call one``() =
+    (* As mainCRTStartup of MSVC jumps to __scrt_common_main_seh, which lies
+       below it, the function at 0x401040 jumps to the code at 0x401030, past
+       the int3 that pads the function before it, which nothing calls. *)
+    let fns =
+      [ "e81b000000" (* 0x401020: call 0x401040 *)
+        "c3" (* ret *)
+        String.replicate 10 "cc" (* int3 *)
+        "33c0c3" (* 0x401030: xor eax,eax; ret *)
+        String.replicate 13 "cc" (* int3 *)
+        "8b4c2404" (* 0x401040: mov ecx,[esp+4] *)
+        "ebea" ] (* jmp 0x401030 *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(true, Seq.contains 0x401030UL fns.Addresses)
+
+  [<TestMethod>]
   member _.``A function past a jump that REX.W marks starts there``() =
     (* MSVC marks an indirect jump that calls a function as its tail with a
        REX.W, which no jump to a case of a switch carries, so the jump at

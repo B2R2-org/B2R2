@@ -47,6 +47,31 @@ module private IntelCFGRecoveryRules =
     | _ ->
       false
 
+  /// Checks if the given address lies outside the function of the given
+  /// context: below its entry, or at or past the entry of the next function.
+  let liesOutside (ctx: CFGBuildingContext<_, _>) addr =
+    let fnAddr = ctx.FunctionAddress
+    addr < fnAddr || not (isWithinFunction ctx fnAddr addr)
+
+  /// Checks if the code right before the given address is int3, which MSVC
+  /// pads code with, or a ret, so that no code runs on into the address.
+  let followsFlowEnd (ctx: CFGBuildingContext<_, _>) addr =
+    match ctx.ScanningUnit.TryParseInstruction(addr - 1UL) with
+    | Ok ins ->
+      ins.Length = 1u
+      && (ins.IsRET || (ins :?> Instruction).Opcode = Opcode.INT3)
+    | Error _ ->
+      false
+
+  /// Checks if a jump to the given target may call a function there as its
+  /// tail in a PE image: the target lies outside the function, right past
+  /// int3 or a ret, and the code there starts cleanly, as IntelCode tells.
+  let mayCallAsTail (ctx: CFGBuildingContext<_, _>) target =
+    ctx.BinHandle.File.Format = FileFormat.PEBinary
+    && liesOutside ctx target
+    && followsFlowEnd ctx target
+    && IntelCode.startsCleanly ctx.BinHandle ctx.ScanningUnit target
+
   /// Checks if the call that ends the given block reads the PC, as 32-bit x86
   /// code does by calling the instruction right after the call, which pops the
   /// address that the call pushes.
@@ -130,15 +155,17 @@ module private IntelCFGRecoveryRules =
 /// that starts with int3 or with data that its function reads holds no code,
 /// that an entry of a jump table of a PE image that holds nothing is empty,
 /// that a jump from code that a frame of a PE image covers to code that none
-/// covers calls the code there as its tail, and that a function that jumps to
-/// where a function comes to light only later is built again to call it as
-/// its tail.
+/// covers calls the code there as its tail, that a jump out of its function
+/// in a PE image to code right past int3 or a ret may call a function there
+/// as its tail, and that a function that jumps to where a function comes to
+/// light only later is built again to call it as its tail.
 type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
   override _.JudgeTailCall(ctx, jmpAddr, target) =
     match base.JudgeTailCall(ctx, jmpAddr, target) with
     | NotTailCall when leavesFrameForLeafCode ctx jmpAddr target -> TailCall
+    | NotTailCall when mayCallAsTail ctx target -> TentativeTailCall
     | judgment -> judgment
 
   override _.JudgeCallee(ctx, bbl, callee) =
