@@ -520,7 +520,7 @@ module internal ExitEvaluation =
   /// Gets the vertices that return to the caller, through a return
   /// instruction, unless a gap analysis made them.
   let private findReturns (ctx: CFGBuildingContext<_, _>) =
-    ctx.CFG.Exits
+    LowUIRCFG.findOwnExits ctx.CFG
     |> Array.filter (fun v ->
       let blk = v.VData.Internals
       not blk.IsAbstract

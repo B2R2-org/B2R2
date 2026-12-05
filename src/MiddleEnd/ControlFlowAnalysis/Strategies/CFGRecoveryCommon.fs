@@ -1538,12 +1538,12 @@ module internal CFGRecoveryCommon =
       Terminator.impossible ()
 
   let hasReturnNode (ctx: CFGBuildingContext<'FnCtx, 'GlCtx>) =
-    ctx.CFG.TryFindVertexBy(fun v ->
+    LowUIRCFG.findOwnVertices ctx.CFG
+    |> Array.exists (fun v ->
       if v.VData.Internals.IsAbstract then
         v.VData.Internals.AbstractContent.ReturningStatus = NotNoRet
       else
         ctx.Returns v.VData.Internals)
-    |> Option.isSome
 
   /// Checks if a block of the function runs on into the given entry, where an
   /// instruction of the block past its first one starts.

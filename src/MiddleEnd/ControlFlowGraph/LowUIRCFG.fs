@@ -24,6 +24,7 @@
 
 namespace B2R2.MiddleEnd.ControlFlowGraph
 
+open System.Collections.Generic
 open B2R2.MiddleEnd.BinGraph
 
 /// Represents a CFG where each node is an IR-level basic block. This is the
@@ -40,3 +41,46 @@ type LowUIRCFG = IMutableDiGraph<LowUIRBasicBlock, CFGEdgeKind>
 module LowUIRCFG =
   /// Creates an empty CFG of the given implementation type.
   let create t: LowUIRCFG = GraphFactory.create t
+
+  /// Collects the vertices that the given CFG reaches from the given ones
+  /// through the edges whose kinds the given predicate admits.
+  let private collectReached (g: LowUIRCFG) admits starts =
+    let reached = HashSet<IVertex<LowUIRBasicBlock>>()
+    let work = Stack<IVertex<LowUIRBasicBlock>>(starts: IVertex<_>[])
+    while work.Count > 0 do
+      let v = work.Pop()
+      if reached.Add v then
+        for e in g.GetSuccEdges v do
+          if admits e.Label then work.Push e.Second else ()
+      else
+        ()
+    reached
+
+  /// Collects the vertices of the given CFG that only an edge to code that
+  /// the runtime calls leads to, as CFGEdgeKind.isRuntimeCallback tells,
+  /// rather than the code that the function runs from its roots.
+  let private collectCallbackCode (g: LowUIRCFG) =
+    let callees =
+      g.Edges
+      |> Array.filter (fun e -> CFGEdgeKind.isRuntimeCallback e.Label)
+      |> Array.map (fun e -> e.Second)
+    if Array.isEmpty callees then
+      HashSet()
+    else
+      let isOwnFlow = CFGEdgeKind.isRuntimeCallback >> not
+      let called = collectReached g (fun _ -> true) callees
+      called.ExceptWith(collectReached g isOwnFlow g.Roots)
+      called
+
+  /// Returns the vertices of the code that the function of the given CFG runs
+  /// itself: all but those of the code that the runtime calls, which returns
+  /// to the runtime rather than to the caller of the function.
+  let findOwnVertices (g: LowUIRCFG) =
+    let callbackCode = collectCallbackCode g
+    g.Vertices |> Array.filter (callbackCode.Contains >> not)
+
+  /// Returns the exits of the code that the function of the given CFG runs
+  /// itself, as findOwnVertices tells, which are those it may leave through.
+  let findOwnExits (g: LowUIRCFG) =
+    let callbackCode = collectCallbackCode g
+    g.Exits |> Array.filter (callbackCode.Contains >> not)

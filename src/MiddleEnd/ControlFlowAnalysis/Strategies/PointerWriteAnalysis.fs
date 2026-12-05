@@ -227,7 +227,7 @@ module private PointerWriteHelper =
   /// an indirect jump to targets that it does not know, which may then write
   /// anything.
   let hasUnknownExit (ctx: CFGBuildingContext<_, _>) =
-    ctx.CFG.Exits
+    LowUIRCFG.findOwnExits ctx.CFG
     |> Array.exists (fun v ->
       let blk = v.VData.Internals
       not blk.IsAbstract

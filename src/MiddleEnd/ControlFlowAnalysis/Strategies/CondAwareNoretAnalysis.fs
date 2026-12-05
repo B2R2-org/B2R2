@@ -744,7 +744,8 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
       returns.Add v
       UnknownNoRet
     let judge = judgeExit ctx dom tryGetCallerLoc deferReturn
-    let status = meetExits judge UnknownNoRet (List.ofArray ctx.CFG.Exits)
+    let exits = LowUIRCFG.findOwnExits ctx.CFG |> List.ofArray
+    let status = meetExits judge UnknownNoRet exits
     (* A return that only a zero argument reaches keeps the function from
        returning on a non-zero one only if another exit never returns, so the
        data flow that tells it waits until one does. *)

@@ -276,7 +276,7 @@ type FunctionSummarizer<'FnCtx, 'GlCtx>() =
   /// "ret NN" instructions are used.
   default _.ComputeUnwindingAmount ctx =
     let mutable amount = 0
-    let exits = ctx.CFG.Exits
+    let exits = LowUIRCFG.findOwnExits ctx.CFG
     let reachableExits =
       exits
       |> Seq.filter (fun v ->
