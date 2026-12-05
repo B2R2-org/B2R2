@@ -11,7 +11,7 @@ PDB path.
 | Fixture | In-zip | Purpose |
 | --- | --- | --- |
 | `pe_x64` | `.exe` | Canonical x64 console exe: metadata, sections, relocations, `.pdata` exceptions, address space. |
-| `pe_x86` | `.exe` | x86 (PE32) header + 32-bit ISA decoding; no exception directory. |
+| `pe_x86` | `.exe` | x86 (PE32) header + 32-bit ISA decoding; no exception directory, but the EH4 scope tables of the CRT's SEH frames. |
 | `pe_x64_pdb` | `.exe` + `.pdb` | PDB-based symbol path (`/NODEFAULTLIB` build keeps the PDB tiny). |
 | `pe_x64_pdb_stripped` | `.exe` + `.pdb` | The same source with a public PDB: no private symbols, so the flags of a public symbol record are all that name a function. `helper` is a leaf, which `.pdata` does not name. |
 | `pe_x64_obj` | `.obj` | COFF object (`IsCoffOnly`): no entry point, object kind, COFF symbol table. |

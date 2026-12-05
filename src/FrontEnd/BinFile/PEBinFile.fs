@@ -441,6 +441,13 @@ type PEBinFile private(path, bytes: byte[], baseAddrOpt, pdb) =
     | Some covered -> not (IntervalSet.containsAddr addr covered)
     | None -> false
 
+  /// Reads the scope table at the given address, as the code of the image
+  /// names it, which a function of x86 code pushes as it sets up the frame
+  /// of its SEH (EH4), and returns the records of its __try blocks, which
+  /// the try level of the function indexes. Returns an empty array where no
+  /// such table is there.
+  member _.ReadScopeTable(addr: Addr) = ScopeRecord.read bytes pe addr
+
   interface IBinFile with
     member _.Reader with get() = pe.BinReader
 

@@ -889,6 +889,17 @@ type PETests() =
     Assert.AreEqual<bool>(false, x86File.KeepsEntryStackPointer 0x401020UL)
 
   [<TestMethod>]
+  member _.``[PE] x86 SEH scope table lists each __try block``() =
+    (* 0x401100 pushes 0x4024b8 as it sets up its SEH frame, and its one
+       __try block has the filter at 0x401283 and the __except block at
+       0x401298. Another table follows right past it, which reads as no
+       record of this one. *)
+    let block =
+      { EnclosingLevel = None; Filter = Some 0x401283UL; Handler = 0x401298UL }
+    let records = x86File.ReadScopeTable 0x4024b8UL
+    CollectionAssert.AreEqual([| block |], records)
+
+  [<TestMethod>]
   member _.``[PE] x64 FH3 C++ catch handlers are parsed``() =
     let frames = (x64ExcFh3File :> IBinFile).ExceptionTable.Value.Frames
     let multiCatch =
