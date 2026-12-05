@@ -1,0 +1,209 @@
+(*
+  B2R2 - the Next-Generation Reversing Platform
+
+  Copyright (c) SoftSec Lab. @ KAIST, since 2016
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+*)
+
+namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
+
+open System.Collections.Generic
+open System.Runtime.CompilerServices
+open B2R2
+open B2R2.FrontEnd
+open B2R2.FrontEnd.BinFile
+open B2R2.FrontEnd.BinFile.PE
+open B2R2.FrontEnd.BinLifter
+open B2R2.FrontEnd.Intel
+open B2R2.MiddleEnd.BinGraph
+open B2R2.MiddleEnd.ControlFlowGraph
+open B2R2.MiddleEnd.ControlFlowAnalysis
+open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies.CFGRecoveryCommon
+
+/// Finds the code that the SEH of 32-bit Windows code (EH4) reaches as a call
+/// raises an exception: the filter and the __except block of each __try block
+/// that the call runs within. A function names its blocks in the scope table
+/// that it pushes as it sets up its frame, and tells which block it runs
+/// within by its try level, which it writes to [EBP-4] as it enters and
+/// leaves each.
+[<RequireQualifiedAccess>]
+module internal IntelSEH =
+  /// The opcode of a push of a 32-bit immediate.
+  let [<Literal>] private PushImm32 = 0x68UL
+
+  /// The offset from EBP of the slot that holds the try level.
+  let [<Literal>] private LevelSlot = -4L
+
+  /// The try level outside every __try block.
+  let [<Literal>] private NoLevel = -2
+
+  /// The pushes of scope tables in the code of each image, kept, as finding
+  /// them takes going through every relocation of the image.
+  let private pushesByFile = ConditionalWeakTable<PEBinFile, _>()
+
+  /// Reads the scope table that a push pushes, if the relocation at the given
+  /// address writes the immediate of a push of one.
+  let private readPushedTable (hdl: BinHandle) (pe: PEBinFile) site =
+    match hdl.TryReadUInt(site - 1UL, 1), hdl.TryReadUInt(site, 4) with
+    | Ok PushImm32, Ok addr -> pe.ReadScopeTable addr
+    | _ -> [||]
+
+  /// Finds the pushes of scope tables in the code of the given image, each
+  /// with the records of its table.
+  let private findPushes hdl (pe: PEBinFile) =
+    let file = pe :> IBinFile
+    match file.Relocations with
+    | Some relocs ->
+      [| for r in relocs.Relocations do
+           let site = r.Address
+           if file.IsExecutableAddr site then
+             match readPushedTable hdl pe site with
+             | [||] -> ()
+             | records -> site - 1UL, records
+           else
+             () |]
+    | None ->
+      [||]
+
+  /// Checks if a block of the function of the given context holds the
+  /// instruction at the given address.
+  let private holds (ctx: CFGBuildingContext<_, _>) addr =
+    match ctx.BBLFactory.TryFindHolder addr with
+    | Ok bbl -> ctx.Vertices.ContainsKey bbl.Internals.PPoint
+    | Error _ -> false
+
+  /// Returns the records of the scope table that the function of the given
+  /// context pushes, or none where it pushes no table, or more than one, as
+  /// code of two functions that the recovery takes for one may.
+  let private findOwnTable ctx pushes =
+    match pushes |> Array.filter (fst >> holds ctx) with
+    | [| _, records |] -> records
+    | _ -> [||]
+
+  /// Checks if the given operand is the slot that holds the try level.
+  let private isLevelSlot opr =
+    match opr with
+    | OprMem(ValueSome Register.EBP, ValueNone, ValueSome LevelSlot, 32<rt>) ->
+      true
+    | _ ->
+      false
+
+  /// Returns the try level that the given instruction writes, if it writes
+  /// one: it moves the level to the slot, or clears the slot by AND, as MSVC
+  /// does for short to enter a first block.
+  let private tryGetWrittenLevel (ins: IInstruction) =
+    let ins = ins :?> Instruction
+    match ins.Opcode, ins.Operands with
+    | Opcode.MOV, TwoOperands(slot, OprImm(v, _)) when isLevelSlot slot ->
+      Some(int v)
+    | Opcode.AND, TwoOperands(slot, OprImm(0L, _)) when isLevelSlot slot ->
+      Some 0
+    | _ ->
+      None
+
+  /// Returns the try level that the given block writes last, if it writes
+  /// one.
+  let private tryFindLastLevel (bbl: ILowUIRBasicBlock) =
+    let inss = bbl.LiftedInstructions
+    let rec find i =
+      if i < 0 then
+        None
+      else
+        match tryGetWrittenLevel inss[i].Original with
+        | Some level -> Some level
+        | None -> find (i - 1)
+    find (inss.Length - 1)
+
+  /// Returns the try level that the runtime leaves as it jumps to the
+  /// __except block at the given address: the one enclosing its __try block.
+  let private levelEntering (records: ScopeRecord[]) addr =
+    records
+    |> Array.tryFind (fun r -> r.Handler = addr)
+    |> Option.bind _.EnclosingLevel
+    |> Option.defaultValue NoLevel
+
+  /// Notes the try level that the code of the given vertex starts at, as the
+  /// given edge to it tells, or goes on to the vertex the edge comes from. The
+  /// runtime enters an __except block at the level enclosing its own, and
+  /// calls a filter, which no __try block of the function guards.
+  let private visitPred records (levels: HashSet<_>) (work: Stack<_>) v e =
+    match (e: Edge<LowUIRBasicBlock, CFGEdgeKind>).Label with
+    | ExceptionFallThroughEdge ->
+      let addr = (v: IVertex<LowUIRBasicBlock>).VData.Internals.PPoint.Address
+      levels.Add(levelEntering records addr) |> ignore
+    | kind when CFGEdgeKind.isRuntimeCallback kind ->
+      ()
+    | _ ->
+      work.Push e.First
+
+  /// Finds the try levels that the call ending the given vertex may run at,
+  /// going back from it over the CFG up to the writes of the level that reach
+  /// it. Code that no write reaches runs outside every __try block.
+  let private findLevels (g: LowUIRCFG) records callV =
+    let levels = HashSet<int>()
+    let visited = HashSet<IVertex<LowUIRBasicBlock>>()
+    let work = Stack<IVertex<LowUIRBasicBlock>>([ callV ])
+    while work.Count > 0 do
+      let v = work.Pop()
+      if visited.Add v then
+        match tryFindLastLevel v.VData.Internals with
+        | Some level ->
+          levels.Add level |> ignore
+        | None ->
+          for e in g.GetPredEdges v do
+            visitPred records levels work v e
+      else
+        ()
+    levels
+
+  /// Collects where the runtime may go from the __try block of the given
+  /// level on out: the filter of each __except block around it, which it
+  /// calls, and the block, which it jumps to once the filter takes the
+  /// exception.
+  let rec private collectHandlers (records: ScopeRecord[]) acc level =
+    if level < 0 || level >= records.Length then
+      acc
+    else
+      let r = records[level]
+      let acc =
+        match r.Filter with
+        | Some filter ->
+          (filter, ExceptionFilterEdge)
+          :: (r.Handler, ExceptionFallThroughEdge)
+          :: acc
+        | None ->
+          acc
+      collectHandlers records acc (defaultArg r.EnclosingLevel NoLevel)
+
+  /// Finds the code that the runtime reaches as the call at the given address
+  /// raises an exception, each with the kind of edge to it.
+  let findHandlers (ctx: CFGBuildingContext<_, _>) pe callsiteAddr =
+    let hdl = ctx.BinHandle
+    let pushes = pushesByFile.GetValue(pe, fun pe -> findPushes hdl pe)
+    match findOwnTable ctx pushes with
+    | [||] ->
+      [||]
+    | records ->
+      let callV = getCallerVertex ctx (LeafCallSite callsiteAddr)
+      findLevels ctx.CFG records callV
+      |> Seq.sort
+      |> Seq.fold (collectHandlers records) []
+      |> List.distinct
+      |> Array.ofList

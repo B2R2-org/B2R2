@@ -193,6 +193,13 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     * callee: Addr
     -> CallJudgment
 
+  /// Finds the code that the runtime reaches as the call at callsite raises
+  /// an exception, which the exception table of the binary names none of.
+  abstract FindExceptionHandlers:
+       CFGBuildingContext<'FnCtx, 'GlCtx>
+    * callsite: Addr
+    -> (Addr * CFGEdgeKind)[]
+
   /// Finds the callee of the indirect call that ends the given vertex.
   abstract TryResolveIndirectCallee:
        CFGBuildingContext<'FnCtx, 'GlCtx>
@@ -320,6 +327,9 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   /// Takes every call for one that enters a function.
   default _.JudgeCallee(_, _, _) = EntersFunction
 
+  /// Finds none, leaving every exception to the exception table.
+  default _.FindExceptionHandlers(_, _) = [||]
+
   /// Leaves every indirect call to the data flow.
   default _.TryResolveIndirectCallee(_, _) = None
 
@@ -398,6 +408,9 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
     member this.JudgeCallee(ctx, bbl, callee) =
       this.JudgeCallee(ctx, bbl, callee)
+
+    member this.FindExceptionHandlers(ctx, callsite) =
+      this.FindExceptionHandlers(ctx, callsite)
 
     member this.TryResolveIndirectCallee(ctx, caller) =
       this.TryResolveIndirectCallee(ctx, caller)

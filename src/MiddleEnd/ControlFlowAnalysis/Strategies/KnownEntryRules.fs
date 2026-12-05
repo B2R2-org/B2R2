@@ -76,6 +76,9 @@ type internal KnownEntryRules<'FnCtx, 'GlCtx>(archRules) =
       elif isOwnCode ctx callee then StaysWithin
       else CallsUnknown
 
+    member _.FindExceptionHandlers(ctx, callsite) =
+      rules.FindExceptionHandlers(ctx, callsite)
+
     member _.TryResolveIndirectCallee(ctx, caller) =
       rules.TryResolveIndirectCallee(ctx, caller)
 

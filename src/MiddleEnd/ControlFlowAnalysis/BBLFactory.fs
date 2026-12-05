@@ -447,6 +447,20 @@ type BBLFactory(hdl: BinHandle,
   /// Finds an existing BBL that is located at the given program point.
   member _.Find(ppoint: ProgramPoint) = bbls[ppoint]
 
+  /// Finds an existing BBL that holds the instruction at the given address,
+  /// which starts no farther before the address than the longest BBL is long.
+  /// If there is no such BBL, then this function will return an error.
+  member _.TryFindHolder(addr: Addr) =
+    let lo = addr - min addr (maxBBLLen - 1UL)
+    interLeaders.GetViewBetween(lo, addr).Reverse()
+    |> Seq.tryPick (fun leader ->
+      match bbls.TryGetValue(ProgramPoint(leader, 0)) with
+      | true, bbl when isInstructionAddress bbl addr -> Some bbl
+      | _ -> None)
+    |> function
+      | Some bbl -> Ok bbl
+      | None -> Error ErrorCase.ItemNotFound
+
 #if DEBUG
   /// Dumps all BBLs in the factory for debugging purposes.
   member _.DumpBBLs() =

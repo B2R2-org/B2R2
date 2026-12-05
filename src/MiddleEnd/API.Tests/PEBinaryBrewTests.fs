@@ -537,3 +537,23 @@ type PEBinaryBrewTests() =
       |> withLeafCode <| readZippedPE "pe_x64"
     let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
     Assert.AreEqual<bool>(false, Seq.contains 0x1400016c0UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``An SEH handler of x86 code joins the function it guards``() =
+    (* The code at 0x401100, which the entry jumps to, pushes the scope table
+       at 0x4024b8 as it sets up its SEH frame, and its one __try block calls
+       0x401350, which may raise an exception that the filter at 0x401283
+       picks the block at 0x401298 for. Only the runtime reaches either, from
+       each call of the block. *)
+    let fns = recover "pe_x86" "x86"
+    let edgesTo addr =
+      fns.Sequence
+      |> Seq.collect _.CFG.Edges
+      |> Seq.filter (fun e -> e.Second.VData.Internals.PPoint.Address = addr)
+      |> Seq.map _.Label
+      |> Seq.distinct
+      |> Seq.toArray
+    let filterEdges = edgesTo 0x401283UL
+    let handlerEdges = edgesTo 0x401298UL
+    CollectionAssert.AreEqual([| ExceptionFilterEdge |], filterEdges)
+    CollectionAssert.AreEqual([| ExceptionFallThroughEdge |], handlerEdges)

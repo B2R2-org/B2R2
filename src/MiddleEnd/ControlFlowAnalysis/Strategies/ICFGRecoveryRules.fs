@@ -62,8 +62,9 @@ type internal CallJudgment =
 /// Represents the rules that the CFG recovery follows where architectures
 /// differ: where a call enters its callee, whether a jump calls a function as
 /// its tail, whether a call calls a function at all, whether an indirect call
-/// returns, whether an indirect jump returns to the caller, which entries of a
-/// jump table are holes, where a jump table ends,
+/// returns, which code the runtime reaches as a call raises an exception,
+/// whether an indirect jump returns to the caller, which entries of a jump
+/// table are holes, where a jump table ends,
 /// whether callers forget the stack slots that their callees write, and
 /// whether a function needs building again. Workers share the rules, so
 /// the rules keep no state; what a function has to remember lives in its
@@ -121,6 +122,16 @@ type internal ICFGRecoveryRules<'FnCtx, 'GlCtx> =
     * ILowUIRBasicBlock
     * callee: Addr
     -> CallJudgment
+
+  /// Finds the code that the runtime reaches as the call at callsite raises
+  /// an exception, which the exception table of the binary names none of,
+  /// each with the kind of edge to it: an exception fall-through edge for
+  /// code that the runtime jumps to, as it does to a landing pad, and a
+  /// filter edge or a termination handler edge for code that it calls.
+  abstract FindExceptionHandlers:
+       CFGBuildingContext<'FnCtx, 'GlCtx>
+    * callsite: Addr
+    -> (Addr * CFGEdgeKind)[]
 
   /// Finds the callee of the indirect call that ends the given vertex from
   /// what the code and the binary fix, such as a slot whose content the binary

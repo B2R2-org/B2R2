@@ -151,7 +151,9 @@ module private IntelCFGRecoveryRules =
 
 /// Represents the rules of the CFG recovery for Intel: the rules of every
 /// architecture, except that a call that 32-bit code makes only to read the PC
-/// calls no function, nor does a call to a label of its function, that a gap
+/// calls no function, nor does a call to a label of its function, that a call
+/// of an x86 PE image within a __try block may raise an exception that the
+/// filter and the __except block of the block handle, that a gap
 /// that starts with int3 or with data that its function reads holds no code,
 /// that an entry of a jump table of a PE image that holds nothing is empty,
 /// that a jump from code that a frame of a PE image covers to code that none
@@ -172,6 +174,13 @@ type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
     if isGetPCThunk ctx bbl callee then StaysWithin
     elif callsLabel ctx bbl callee then CallsUnknown
     else EntersFunction
+
+  /// Finds the filters and the __except blocks that the SEH of the function
+  /// of an x86 PE image runs as the call raises an exception.
+  override _.FindExceptionHandlers(ctx, callsite) =
+    match ctx.BinHandle.File with
+    | :? PEBinFile as pe -> IntelSEH.findHandlers ctx pe callsite
+    | _ -> [||]
 
   override _.RefutesGap(ctx, gapAddr) = startsWithPaddingOrData ctx gapAddr
 

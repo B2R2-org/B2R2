@@ -84,6 +84,7 @@
     <Compile Include="Strategies\ICFGRecoveryRules.fs" />
     <Compile Include="Strategies\CFGRecoveryCommon.fs" />
     <Compile Include="Strategies\CFGRecoveryRules.fs" />
+    <Compile Include="Strategies\IntelSEH.fs" />
     <Compile Include="Strategies\IntelCFGRecoveryRules.fs" />
     <Compile Include="Strategies\ARM32CFGRecoveryRules.fs" />
     <Compile Include="Strategies\MIPSCFGRecoveryRules.fs" />

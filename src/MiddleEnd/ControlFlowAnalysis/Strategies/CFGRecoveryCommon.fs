@@ -939,21 +939,42 @@ module internal CFGRecoveryCommon =
        keep going. *)
     Ok()
 
-  let connectExnEdge (ctx: CFGBuildingContext<_, _>) cfgRec callsiteAddr =
-    match ctx.ExnInfo.TryFindExceptionTarget(callsiteAddr) with
-    | Some(landingPad) ->
-      let abs = getExceptionAbstraction ctx.BinHandle callsiteAddr landingPad
-      let absV = getAbsVertex ctx cfgRec (LeafCallSite callsiteAddr) None abs
-      (* Necessary to lookup the caller again as bbls could be divided *)
-      let callsite = LeafCallSite(callsiteAddr)
-      for caller in ctx.CallerVertices[callsite] do
-        connectEdge ctx cfgRec caller absV ExceptionFallThroughEdge
-      scanBBLsAndConnect ctx cfgRec absV landingPad ExceptionFallThroughEdge
+  /// Finds where the runtime goes as the call at the given address raises an
+  /// exception, each with the kind of edge to it: the landing pad that the
+  /// exception table of the binary names, or the code that the rules find.
+  let private findExceptionTargets ctx rules callsiteAddr =
+    let exnInfo = (ctx: CFGBuildingContext<_, _>).ExnInfo
+    match exnInfo.TryFindExceptionTarget callsiteAddr with
+    | Some landingPad ->
+      [| landingPad, ExceptionFallThroughEdge |]
     | None ->
-      Ok()
+      (rules: ICFGRecoveryRules<_, _>).FindExceptionHandlers(ctx, callsiteAddr)
+
+  /// Connects the call at the given address to an abstract vertex that unwinds
+  /// it, as far as the first of the given targets tells, and the vertex to
+  /// each of the targets by the kind of edge that comes with it.
+  let private connectExnTargets ctx cfgRec callsiteAddr targets =
+    let hdl = (ctx: CFGBuildingContext<_, _>).BinHandle
+    let callsite = LeafCallSite callsiteAddr
+    let lpAddr = fst (Array.head targets)
+    let abs = getExceptionAbstraction hdl callsiteAddr lpAddr
+    let absV = getAbsVertex ctx cfgRec callsite None abs
+    (* Necessary to lookup the caller again as bbls could be divided *)
+    for caller in ctx.CallerVertices[callsite] do
+      connectEdge ctx cfgRec caller absV ExceptionFallThroughEdge
+    targets
+    |> Array.fold (fun res (addr, kind) ->
+      res |> Result.bind (fun _ ->
+        scanBBLsAndConnect ctx cfgRec absV addr kind)) (Ok())
+
+  let connectExnEdge ctx cfgRec rules callsiteAddr =
+    match findExceptionTargets ctx rules callsiteAddr with
+    | [||] -> Ok()
+    | targets -> connectExnTargets ctx cfgRec callsiteAddr targets
 
   let connectCallWithFT ctx
                         (cfgRec: ICFGRecovery<_, _>)
+                        rules
                         caller
                         calleeAddr
                         calleeInfo =
@@ -962,11 +983,12 @@ module internal CFGRecoveryCommon =
     getFunctionSummary ctx cfgRec.Summarizer lastIns calleeAddr calleeInfo
     |> Result.map (connectAbsVertex ctx cfgRec caller calleeAddr false)
     |> Result.bind (connectRet ctx cfgRec)
-    |> Result.bind (fun _ -> connectExnEdge ctx cfgRec lastIns.Address)
+    |> Result.bind (fun _ -> connectExnEdge ctx cfgRec rules lastIns.Address)
     |> toCFGResult
 
   let connectCallWithoutFT ctx
                            (cfgRec: ICFGRecovery<_, _>)
+                           rules
                            caller
                            calleeAddr
                            calleeInfo =
@@ -974,7 +996,7 @@ module internal CFGRecoveryCommon =
       (caller: IVertex<LowUIRBasicBlock>).VData.Internals.LastInstruction
     getFunctionSummary ctx cfgRec.Summarizer lastIns calleeAddr calleeInfo
     |> Result.map (connectAbsVertex ctx cfgRec caller calleeAddr false)
-    |> Result.bind (fun _ -> connectExnEdge ctx cfgRec lastIns.Address)
+    |> Result.bind (fun _ -> connectExnEdge ctx cfgRec rules lastIns.Address)
     |> toCFGResult
 
   let connectCallEdge ctx
@@ -1006,19 +1028,19 @@ module internal CFGRecoveryCommon =
       |> connectRet ctx cfgRec
       |> toCFGResult
     elif rules.RefutesReturn(ctx, caller) then
-      connectCallWithoutFT ctx cfgRec caller callee calleeInfo
+      connectCallWithoutFT ctx cfgRec rules caller callee calleeInfo
     else
       match calleeInfo.Status with
       | NoRet ->
-        connectCallWithoutFT ctx cfgRec caller callee calleeInfo
+        connectCallWithoutFT ctx cfgRec rules caller callee calleeInfo
       | NotNoRet ->
-        connectCallWithFT ctx cfgRec caller callee calleeInfo
+        connectCallWithFT ctx cfgRec rules caller callee calleeInfo
       | ConditionalNoRet loc ->
         let hdl = ctx.BinHandle
         if CondAwareNoretAnalysis.passesNonZero hdl ctx.CFG caller loc then
-          connectCallWithoutFT ctx cfgRec caller callee calleeInfo
+          connectCallWithoutFT ctx cfgRec rules caller callee calleeInfo
         else
-          connectCallWithFT ctx cfgRec caller callee calleeInfo
+          connectCallWithFT ctx cfgRec rules caller callee calleeInfo
       | UnknownNoRet ->
         Terminator.impossible ()
 
@@ -1129,7 +1151,7 @@ module internal CFGRecoveryCommon =
     for caller in ctx.CallerVertices[callsiteAddr] do
       connectEdge ctx cfgRec caller absV CallEdge
     connectIndirectRet ctx cfgRec absV (returnAddressOf ctx callIns)
-    |> Result.bind (fun _ -> connectExnEdge ctx cfgRec callIns.Address)
+    |> Result.bind (fun _ -> connectExnEdge ctx cfgRec rules callIns.Address)
     |> toCFGResult
 
   let connectSyscallEdge ctx syscallAnalysis cfgRec callsiteAddr isExit =
