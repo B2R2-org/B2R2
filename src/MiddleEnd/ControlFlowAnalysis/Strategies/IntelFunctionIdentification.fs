@@ -29,6 +29,7 @@ open System.Runtime.CompilerServices
 open B2R2
 open B2R2.FrontEnd
 open B2R2.FrontEnd.BinFile
+open B2R2.MiddleEnd.BinGraph
 open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.MiddleEnd.ControlFlowAnalysis
 open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies.FunctionIdentificationCommon
@@ -137,12 +138,12 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     |> Array.filter (fun addr ->
       not (AddrRangeUnion.containsAddr addr covered) && startsCleanly addr)
 
-  /// Returns the blocks that the recovery has built for the given function
-  /// from its entry up to the given next entry.
+  /// Returns the vertices of the blocks that the recovery has built for the
+  /// given function from its entry up to the given next entry.
   let findOwnBlocks (fn: Function) next =
     fn.CFG.Vertices
-    |> Array.map (fun v -> v.VData.Internals)
-    |> Array.filter (fun blk ->
+    |> Array.filter (fun v ->
+      let blk = v.VData.Internals
       not blk.IsAbstract
       && fn.EntryPoint <= blk.Range.Min
       && blk.Range.Min < next)
@@ -213,21 +214,21 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       | Ok 0xccUL -> skipInt3 next (addr + 1UL) (count + 1)
       | _ -> addr, count
 
-  /// Tells whether the given blocks branch to the given address or past it,
-  /// before the given next entry, or end with an indirect jump that the
-  /// function has not resolved to a table, which may go anywhere: then the
-  /// code there may yet turn out to be their own.
-  let mayReach (fn: Function) (blocks: ILowUIRBasicBlock[]) start next =
-    let tables = fn.JumpTables |> Array.map (fun t -> t.InsAddr) |> HashSet
-    blocks
-    |> Array.exists (fun blk ->
-      let ins = blk.LastInstruction
+  /// Tells whether the given blocks of the given function branch to the given
+  /// address or past it, before the given next entry, or end with an indirect
+  /// jump that the recovery has resolved neither to a jump table nor to a
+  /// function that it calls as its tail, which may go anywhere: then the code
+  /// there may yet turn out to be their own.
+  let mayReach (fn: Function) (own: IVertex<LowUIRBasicBlock>[]) start next =
+    own
+    |> Array.exists (fun v ->
+      let ins = v.VData.Internals.LastInstruction
       match ins.DirectBranchTarget() with
       | true, target ->
         start <= target && target < next
       | false, _ ->
         ins.IsIndirectBranch && not ins.IsCall && not ins.IsRET
-        && not (tables.Contains ins.Address))
+        && Array.isEmpty (fn.CFG.GetSuccs v))
 
   /// Returns the addresses that the code that the recovery has built for the
   /// function may reach memory at by displacements.
@@ -266,8 +267,8 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     | own ->
       let codeEnd =
         own
-        |> Array.map (fun blk ->
-          let ins = blk.LastInstruction
+        |> Array.map (fun v ->
+          let ins = v.VData.Internals.LastInstruction
           ins.Address + uint64 ins.Length)
         |> Array.max
       let tablesEnd = skipTables fn codeEnd

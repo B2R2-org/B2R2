@@ -203,6 +203,18 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x401040UL fns.Addresses)
 
   [<TestMethod>]
+  member _.``A function past a jump through the IAT starts there``() =
+    (* The function at 0x401020 calls puts as its tail through its slot of
+       the IAT, which tells where the jump goes, so it reaches none of the
+       code past it, where a function that nothing calls starts. *)
+    let fns =
+      [ "ff259c204000" (* 0x401020: jmp [__imp_puts] *)
+        String.replicate 10 "cc" (* int3 *)
+        "b801000000c3" ] (* 0x401030: mov eax,1; ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(true, Seq.contains 0x401030UL fns.Addresses)
+
+  [<TestMethod>]
   member _.``A jcc from leaf code to a function is a tail call``() =
     (* An x64 leaf function leaves RSP where its caller put it, so a jne from
        one to the entry of another returns through the other. *)
