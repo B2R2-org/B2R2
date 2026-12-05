@@ -212,6 +212,15 @@ module internal IntelCode =
     | _ ->
       false
 
+  /// Tells whether the given instruction is a jump that a REX.W marks, as
+  /// MSVC marks an indirect jump that calls a function as its tail, for the
+  /// unwinder to take it for the end of an epilog, and no jump to a case of a
+  /// switch.
+  let isMarkedTailJump (ins: IInstruction) =
+    let ins = ins :?> Instruction
+    ins.Opcode = Opcode.JMP
+    && (ins.REXPrefix &&& REXPrefix.REXW) = REXPrefix.REXW
+
   /// Returns the code address that the given instruction takes, if it takes
   /// one: what LEA puts together through RIP, on x64, or an immediate that a
   /// relocation of the given file writes, on x86, as code passes a callback.

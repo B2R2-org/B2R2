@@ -215,6 +215,21 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x401030UL fns.Addresses)
 
   [<TestMethod>]
+  member _.``A function past a jump that REX.W marks starts there``() =
+    (* MSVC marks an indirect jump that calls a function as its tail with a
+       REX.W, which no jump to a case of a switch carries, so the jump at
+       0x140001683 leaves its function, though nothing tells where to, and a
+       function that nothing calls starts past it. *)
+    let bytes =
+      [ "488bc1" (* 0x140001680: mov rax,rcx *)
+        "48ffe0" (* rex.W jmp rax *)
+        String.replicate 10 "cc" (* int3 *)
+        "b801000000c3" ] (* 0x140001690: mov eax,1; ret *)
+      |> withLeafCode <| readZippedPE "pe_x64"
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    Assert.AreEqual<bool>(true, Seq.contains 0x140001690UL fns.Addresses)
+
+  [<TestMethod>]
   member _.``A jcc from leaf code to a function is a tail call``() =
     (* An x64 leaf function leaves RSP where its caller put it, so a jne from
        one to the entry of another returns through the other. *)

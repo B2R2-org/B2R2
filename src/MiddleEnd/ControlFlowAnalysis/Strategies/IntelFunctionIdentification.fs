@@ -217,8 +217,9 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// Tells whether the given blocks of the given function branch to the given
   /// address or past it, before the given next entry, or end with an indirect
   /// jump that the recovery has resolved neither to a jump table nor to a
-  /// function that it calls as its tail, which may go anywhere: then the code
-  /// there may yet turn out to be their own.
+  /// function that it calls as its tail, and that no REX.W marks for a tail
+  /// call, which may go anywhere: then the code there may yet turn out to be
+  /// their own.
   let mayReach (fn: Function) (own: IVertex<LowUIRBasicBlock>[]) start next =
     own
     |> Array.exists (fun v ->
@@ -228,6 +229,7 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
         start <= target && target < next
       | false, _ ->
         ins.IsIndirectBranch && not ins.IsCall && not ins.IsRET
+        && not (IntelCode.isMarkedTailJump ins)
         && Array.isEmpty (fn.CFG.GetSuccs v))
 
   /// Returns the addresses that the code that the recovery has built for the
