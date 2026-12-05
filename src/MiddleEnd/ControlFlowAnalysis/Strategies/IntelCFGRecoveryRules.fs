@@ -25,10 +25,13 @@
 
 namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
+open System.Collections.Generic
 open B2R2.FrontEnd.BinFile
 open B2R2.FrontEnd.Intel
+open B2R2.MiddleEnd.BinGraph
 open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.MiddleEnd.ControlFlowAnalysis
+open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies.CFGRecoveryCommon
 
 [<AutoOpen>]
 module private IntelCFGRecoveryRules =
@@ -47,6 +50,49 @@ module private IntelCFGRecoveryRules =
         false
     else
       false
+
+  /// Checks if a jump of the function of the given context leads to the given
+  /// address, where the function has built a block.
+  let jumpsTo (ctx: CFGBuildingContext<_, _>) addr =
+    let blocks =
+      ctx.CFG.Vertices
+      |> Array.map (fun v -> v.VData.Internals)
+      |> Array.filter (fun bbl -> not bbl.IsAbstract)
+    blocks |> Array.exists (fun bbl -> bbl.Range.Min = addr)
+    && blocks
+       |> Array.exists (fun bbl ->
+         let ins = bbl.LastInstruction
+         not ins.IsCall && ins.DirectBranchTarget() = (true, addr))
+
+  /// Checks if the code of the function of the given context leads from the
+  /// given address to the given one.
+  let leadsTo (ctx: CFGBuildingContext<_, _>) fromAddr toAddr =
+    let covers addr (v: IVertex<LowUIRBasicBlock>) =
+      let bbl = v.VData.Internals
+      not bbl.IsAbstract && bbl.Range.IsIncluding addr
+    let visited = HashSet<IVertex<LowUIRBasicBlock>>()
+    let stack = Stack(ctx.CFG.Vertices |> Array.filter (covers fromAddr))
+    let mutable found = false
+    while not found && stack.Count > 0 do
+      let v = stack.Pop()
+      if not (visited.Add v) then ()
+      elif covers toAddr v then found <- true
+      else for succ in ctx.CFG.GetSuccs v do stack.Push succ
+    found
+
+  /// Checks if the call that ends the given block reaches a label of the
+  /// function of the given context rather than a function: code past its
+  /// entry and before the call that a jump of the function leads to as well,
+  /// where no function starts, and that leads to no call to it, as _dtol3 of
+  /// the CRT of MSVC jumps to and calls _dtol3_getbits. A function that the
+  /// function has taken in as its own code, as it jumps to it as its tail,
+  /// lies past the call or before the entry, or calls itself.
+  let callsLabel (ctx: CFGBuildingContext<_, _>) bbl callee =
+    let callsite = (bbl: ILowUIRBasicBlock).LastInstruction.Address
+    ctx.FunctionAddress < callee && callee < callsite
+    && not (isFuncEntryPoint ctx callee)
+    && jumpsTo ctx callee
+    && not (leadsTo ctx callee callsite)
 
   /// Checks if the code of the function of the given context reads memory at
   /// the given address by a displacement, as MSVC code reads the bytes that
@@ -68,14 +114,17 @@ module private IntelCFGRecoveryRules =
 
 /// Represents the rules of the CFG recovery for Intel: the rules of every
 /// architecture, except that a call that 32-bit code makes only to read the PC
-/// calls no function, that a gap that starts with int3 or with data that its
-/// function reads holds no code, and that an entry of a jump table of a PE
-/// image that holds nothing is empty.
+/// calls no function, nor does a call to a label of its function, that a gap
+/// that starts with int3 or with data that its function reads holds no code,
+/// and that an entry of a jump table of a PE image that holds nothing is
+/// empty.
 type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
   override _.JudgeCallee(ctx, bbl, callee) =
-    if isGetPCThunk ctx bbl callee then StaysWithin else EntersFunction
+    if isGetPCThunk ctx bbl callee then StaysWithin
+    elif callsLabel ctx bbl callee then CallsUnknown
+    else EntersFunction
 
   override _.RefutesGap(ctx, gapAddr) = startsWithPaddingOrData ctx gapAddr
 

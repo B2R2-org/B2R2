@@ -137,6 +137,57 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x140001b00UL fns.Addresses)
 
   [<TestMethod>]
+  member _.``A call to code that its function jumps to starts no function``() =
+    (* As _dtol3 of the CRT of MSVC does with _dtol3_getbits, the function at
+       0x401020 both jumps to and calls the code at 0x401027, a label within
+       it rather than a function. *)
+    let fns =
+      [ "85c9" (* 0x401020: test ecx,ecx *)
+        "7506" (* jne 0x40102a *)
+        "33c0" (* xor eax,eax *)
+        "c3" (* ret *)
+        "d1e9" (* 0x401027: shr ecx,1 *)
+        "c3" (* ret *)
+        "7cfb" (* 0x40102a: jl 0x401027 *)
+        "e8f6ffffff" (* call 0x401027 *)
+        "8bc1" (* mov eax,ecx *)
+        "c3" ] (* ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(false, Seq.contains 0x401027UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``A call to code its function runs into starts a function``() =
+    (* The function at 0x401020 runs into the code at 0x401025 and calls it,
+       but no jump of it goes there, which alone tells a label. *)
+    let fns =
+      [ "85c9" (* 0x401020: test ecx,ecx *)
+        "7404" (* je 0x401028 *)
+        "49" (* dec ecx *)
+        "d1e9" (* 0x401025: shr ecx,1 *)
+        "c3" (* ret *)
+        "e8f8ffffff" (* 0x401028: call 0x401025 *)
+        "8bc1" (* mov eax,ecx *)
+        "c3" ] (* ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(true, Seq.contains 0x401025UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``A function that its caller also jumps to starts there``() =
+    (* The function at 0x401020 calls the one at 0x401030, and jumps to it as
+       well, as its tail, which takes it in as its own code first. *)
+    let fns =
+      [ "85c9" (* 0x401020: test ecx,ecx *)
+        "7406" (* je 0x40102a *)
+        "e807000000" (* call 0x401030 *)
+        "c3" (* ret *)
+        "e901000000" (* 0x40102a: jmp 0x401030 *)
+        "cc" (* int3 *)
+        "8bc1" (* 0x401030: mov eax,ecx *)
+        "c3" ] (* ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(true, Seq.contains 0x401030UL fns.Addresses)
+
+  [<TestMethod>]
   member _.``A function past sixteen bytes of int3 starts there``() =
     (* The code of the function at 0x401020 ends at a sixteen-byte boundary,
        and MSVC pads it with sixteen bytes of int3 all the same. *)
