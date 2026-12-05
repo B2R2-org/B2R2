@@ -116,8 +116,9 @@ module private IntelCFGRecoveryRules =
 /// architecture, except that a call that 32-bit code makes only to read the PC
 /// calls no function, nor does a call to a label of its function, that a gap
 /// that starts with int3 or with data that its function reads holds no code,
-/// and that an entry of a jump table of a PE image that holds nothing is
-/// empty.
+/// that an entry of a jump table of a PE image that holds nothing is empty,
+/// and that a function that jumps to where a function comes to light only
+/// later is built again to call it as its tail.
 type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
@@ -134,3 +135,6 @@ type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   override _.IsEmptyJumpTableEntry(ctx, jmptbl, target) =
     ctx.BinHandle.File.Format = FileFormat.PEBinary
     && target = jmptbl.JumpBase
+
+  override this.FindFunctionsMissingTailCalls builders =
+    findFunctionsMissingTailCalls this builders

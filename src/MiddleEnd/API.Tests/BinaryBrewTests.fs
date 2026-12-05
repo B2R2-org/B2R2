@@ -422,6 +422,7 @@ type BinaryBrewTests() =
     Assert.AreEqual<bool>(false, Seq.contains 0x401006UL fns.Addresses)
 
   [<TestMethod>]
+  [<Timeout(10000)>]
   member _.``BinaryBrew keeps in its function a jump to a named cold part``() =
     (* clamp runs without a frame, so its jumps to clamp.cold leave as deep in
        its frame as a tail call does, and here clamp.cold is taken for a

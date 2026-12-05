@@ -1762,57 +1762,75 @@ module internal CFGRecoveryCommon =
     | _ ->
       None
 
-  /// Returns where a function would start that the jump ending the given
-  /// vertex goes to, if the building did not take the jump for a tail call:
-  /// it followed the jump within its function, or left out the code there as
-  /// lying past where the next function starts.
-  let tryFindUncalledJumpTarget rules ctx (v: IVertex<LowUIRBasicBlock>) =
+  /// Returns the jump that ends the given vertex, along with where a function
+  /// would start that it goes to, if the building did not take the jump for a
+  /// tail call: it followed the jump within its function, or left out the code
+  /// there as lying past where the next function starts.
+  let tryFindUncalledJump rules ctx (v: IVertex<LowUIRBasicBlock>) =
     match tryFindJumpTarget rules ctx v with
     | Some target ->
       let callee = (rules: ICFGRecoveryRules<_, _>).ToCalleeAddr(ctx, target)
       if callee <> ctx.FunctionAddress
          && (isFollowedWithin ctx v || isLeftOut ctx v target) then
-        Some callee
+        Some(v.VData.Internals.LastInstruction.Address, callee)
       else
         None
     | None ->
       None
 
-  /// Where each built function jumps without calling a function there as its
-  /// tail, by its CFG, with the counts of its vertices and edges and of the
-  /// blocks that it left out, as finding it takes walking the whole CFG,
-  /// while most functions stay the same from round to round of the recovery.
+  /// The jumps of each built function that call no function as their tail,
+  /// by its CFG, with the counts of its vertices and edges and of the blocks
+  /// that it left out, as finding them takes walking the whole CFG, while most
+  /// functions stay the same from round to round of the recovery. Whether a
+  /// function starts where one goes changes from round to round, so it is no
+  /// part of what is kept.
   let private uncalledByCFG = ConditionalWeakTable<LowUIRCFG, _>()
 
-  /// Returns where a function would start that the function of the given
-  /// context jumps to without calling it as its tail, reading the function
-  /// anew only once it has changed.
-  let findUncalledJumpTargets rules (ctx: CFGBuildingContext<_, _>) =
+  /// Returns the jumps of the function of the given context that call no
+  /// function as their tail, each with where a function would start that it
+  /// goes to, reading the function anew only once it has changed.
+  let findUncalledJumps rules (ctx: CFGBuildingContext<_, _>) =
     let cfg = ctx.CFG
     let stamp = cfg.VertexCount, cfg.EdgeCount, ctx.BlocksPastBoundary.Count
     match uncalledByCFG.TryGetValue cfg with
-    | true, (stampOfCache, targets) when stampOfCache = stamp ->
-      targets
+    | true, (stampOfCache, jumps) when stampOfCache = stamp ->
+      jumps
     | _ ->
-      let targets =
+      let jumps =
         cfg.Vertices
         |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
-        |> Array.choose (tryFindUncalledJumpTarget rules ctx)
-      uncalledByCFG.AddOrUpdate(cfg, (stamp, targets))
-      targets
+        |> Array.choose (tryFindUncalledJump rules ctx)
+      uncalledByCFG.AddOrUpdate(cfg, (stamp, jumps))
+      jumps
+
+  /// Checks if the rules take the given jump of the function of the given
+  /// context for one that calls the function at the given callee as its tail.
+  let judgesTailCall ctx (rules: ICFGRecoveryRules<_, _>) jmpAddr callee =
+    match rules.JudgeTailCall(ctx, jmpAddr, callee) with
+    | TailCall -> true
+    | TentativeTailCall | NotTailCall -> false
 
   /// Checks if the function that the given builder has built jumps to a
-  /// function of the given entries without calling it as its tail.
+  /// function of the given entries without calling it as its tail, while the
+  /// rules now take the jump for a tail call. The rules may keep a jump to an
+  /// entry within its function on purpose, as one to a part that a compiler
+  /// split off the function, which building the function again would keep so.
   let missesTailCall rules entries (builder: ICFGBuildable<_, _>) =
-    findUncalledJumpTargets rules builder.Context
-    |> Array.exists (entries: HashSet<Addr>).Contains
+    let ctx = builder.Context
+    findUncalledJumps rules ctx
+    |> Array.exists (fun (jmpAddr, callee) ->
+      (entries: HashSet<Addr>).Contains callee
+      && judgesTailCall ctx rules jmpAddr callee)
 
   /// Finds the functions that jump to another function without calling it as
   /// their tail, as they jumped there before any call told that a function
   /// starts there: they took its code for their own, or left it out as lying
-  /// past the next function. Built again, they call it as their tail. Without
-  /// the call frame information of every function, a function comes to light
-  /// only as code calls it, which may be after a jump there has been built.
+  /// past the next function. Built again, they call it as their tail, as the
+  /// rules take the jump for a tail call now. Without the call frame
+  /// information of every function, a function comes to light only as code
+  /// calls it, which may be after a jump there has been built. The manager
+  /// finds them once every builder is done, answering itself what the rules
+  /// ask it.
   let findFunctionsMissingTailCalls rules (builders: IFunctionBuilder[]) =
     let entries =
       builders
