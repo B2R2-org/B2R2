@@ -689,6 +689,15 @@ module internal CFGRecoveryCommon =
       | Error _ when leavesOutAddr ctx target -> MoveOn
       | result -> toCFGResult result
 
+  /// Connects the given vertex to the code that the runtime reaches as the
+  /// code of the vertex faults, as far as the rules tell. A handler that the
+  /// function cannot take in, as one past where the next function starts, is
+  /// left out rather than fails the function, which runs on without it.
+  let private connectFaultHandlers ctx cfgRec rules v =
+    let handlers = (rules: ICFGRecoveryRules<_, _>).FindFaultHandlers(ctx, v)
+    for addr, kind in handlers do
+      scanBBLsAndConnect ctx cfgRec v addr kind |> ignore
+
   /// Builds a CFG starting from the given program points.
   let buildCFG ctx
                cfgRec
@@ -709,6 +718,7 @@ module internal CFGRecoveryCommon =
         ()
       else
         let srcVertex = getVertex ctx cfgRec ppoint
+        connectFaultHandlers ctx cfgRec rules srcVertex
         let srcBBL = srcVertex.VData
         let srcData = srcBBL :> ILowUIRBasicBlock
         match srcData.Terminator with

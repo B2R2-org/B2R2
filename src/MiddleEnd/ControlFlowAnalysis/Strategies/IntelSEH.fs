@@ -37,11 +37,11 @@ open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.MiddleEnd.ControlFlowAnalysis
 
 /// Finds the code that the SEH of 32-bit Windows code (EH4) reaches as a call
-/// raises an exception: the filter and the __except block, or the __finally
-/// block, of each __try block that the call runs within. A function names
-/// its blocks in the scope table that it pushes as it sets up its frame, and
-/// tells which block it runs within by its try level, which it writes to
-/// [EBP-4] as it enters and leaves each.
+/// raises an exception, or an instruction faults: the filter and the __except
+/// block, or the __finally block, of each __try block that the code runs
+/// within. A function names its blocks in the scope table that it pushes as
+/// it sets up its frame, and tells which block it runs within by its try
+/// level, which it writes to [EBP-4] as it enters and leaves each.
 [<RequireQualifiedAccess>]
 module internal IntelSEH =
   /// The opcode of a push of a 32-bit immediate.
@@ -238,15 +238,34 @@ module internal IntelSEH =
           (r.Handler, TerminationHandlerEdge) :: acc
       collectHandlers records acc (defaultArg r.EnclosingLevel NoLevel)
 
+  /// Lists where the runtime may go from the __try blocks of the given levels
+  /// on out, each place once.
+  let private toHandlers records levels =
+    levels
+    |> Seq.sort
+    |> Seq.fold (collectHandlers records) []
+    |> List.distinct
+    |> Array.ofList
+
   /// Finds the code that the runtime reaches as the call that ends the given
   /// vertex raises an exception, each with the kind of edge to it.
   let findHandlers (ctx: CFGBuildingContext<_, _>) pe callV =
     match getOwnTable ctx pe with
-    | [||] ->
-      [||]
-    | records ->
-      findLevels ctx.CFG records callV
-      |> Seq.sort
-      |> Seq.fold (collectHandlers records) []
-      |> List.distinct
-      |> Array.ofList
+    | [||] -> [||]
+    | records -> findLevels ctx.CFG records callV |> toHandlers records
+
+  /// Returns the try levels of the __try blocks that the given block enters:
+  /// the levels that it writes, but the one outside every block.
+  let private findEnteredLevels (bbl: ILowUIRBasicBlock) =
+    bbl.LiftedInstructions
+    |> Array.choose (fun ins -> tryGetWrittenLevel ins.Original)
+    |> Array.filter (fun level -> level >= 0)
+
+  /// Finds the code that the runtime reaches as the code of the given vertex
+  /// faults within a __try block that the vertex enters, each with the kind of
+  /// edge to it. The edges from the vertex stand for those from the rest of
+  /// the __try block as well, which may fault on into the same code.
+  let findFaultHandlers ctx pe (v: IVertex<LowUIRBasicBlock>) =
+    match findEnteredLevels v.VData.Internals with
+    | [||] -> [||]
+    | levels -> toHandlers (getOwnTable ctx pe) levels

@@ -200,6 +200,13 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     * callsite: Addr
     -> (Addr * CFGEdgeKind)[]
 
+  /// Finds the code that the runtime reaches as the code of the given vertex
+  /// faults.
+  abstract FindFaultHandlers:
+       CFGBuildingContext<'FnCtx, 'GlCtx>
+    * IVertex<LowUIRBasicBlock>
+    -> (Addr * CFGEdgeKind)[]
+
   /// Finds the callee of the indirect call that ends the given vertex.
   abstract TryResolveIndirectCallee:
        CFGBuildingContext<'FnCtx, 'GlCtx>
@@ -330,6 +337,9 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   /// Finds none, leaving every exception to the exception table.
   default _.FindExceptionHandlers(_, _) = [||]
 
+  /// Finds none, as the exception table names landing pads for calls alone.
+  default _.FindFaultHandlers(_, _) = [||]
+
   /// Leaves every indirect call to the data flow.
   default _.TryResolveIndirectCallee(_, _) = None
 
@@ -411,6 +421,9 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
     member this.FindExceptionHandlers(ctx, callsite) =
       this.FindExceptionHandlers(ctx, callsite)
+
+    member this.FindFaultHandlers(ctx, v) =
+      this.FindFaultHandlers(ctx, v)
 
     member this.TryResolveIndirectCallee(ctx, caller) =
       this.TryResolveIndirectCallee(ctx, caller)

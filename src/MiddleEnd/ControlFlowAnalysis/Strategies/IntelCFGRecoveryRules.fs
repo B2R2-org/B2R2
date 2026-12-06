@@ -197,6 +197,14 @@ type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
     | _ ->
       [||]
 
+  /// Finds the filters and the __except blocks, and the __finally blocks,
+  /// that the SEH of the function of an x86 PE image runs as the code of the
+  /// vertex faults within a __try block that the vertex enters.
+  override _.FindFaultHandlers(ctx, v) =
+    match ctx.BinHandle.File with
+    | :? PEBinFile as pe -> IntelSEH.findFaultHandlers ctx pe v
+    | _ -> [||]
+
   override _.RefutesGap(ctx, gapAddr) = startsWithPaddingOrData ctx gapAddr
 
   /// Takes an entry that holds nothing, so that it leads to the base of its

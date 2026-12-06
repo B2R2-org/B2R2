@@ -133,6 +133,16 @@ type internal ICFGRecoveryRules<'FnCtx, 'GlCtx> =
     * callsite: Addr
     -> (Addr * CFGEdgeKind)[]
 
+  /// Finds the code that the runtime reaches as the code of the given vertex
+  /// raises an exception itself, as an instruction that faults does, rather
+  /// than through a call, each with the kind of edge to it, as
+  /// FindExceptionHandlers tells. The rules may name the code only at the
+  /// vertex where the code that may fault starts.
+  abstract FindFaultHandlers:
+       CFGBuildingContext<'FnCtx, 'GlCtx>
+    * IVertex<LowUIRBasicBlock>
+    -> (Addr * CFGEdgeKind)[]
+
   /// Finds the callee of the indirect call that ends the given vertex from
   /// what the code and the binary fix, such as a slot whose content the binary
   /// gives and that the code reads the target from. Returns None when the

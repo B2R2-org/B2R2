@@ -79,6 +79,9 @@ type internal KnownEntryRules<'FnCtx, 'GlCtx>(archRules) =
     member _.FindExceptionHandlers(ctx, callsite) =
       rules.FindExceptionHandlers(ctx, callsite)
 
+    member _.FindFaultHandlers(ctx, v) =
+      rules.FindFaultHandlers(ctx, v)
+
     member _.TryResolveIndirectCallee(ctx, caller) =
       rules.TryResolveIndirectCallee(ctx, caller)
 

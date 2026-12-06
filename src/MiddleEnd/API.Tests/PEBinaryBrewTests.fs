@@ -635,3 +635,23 @@ type PEBinaryBrewTests() =
        runtime enters the block by as it unwinds the frame. *)
     let fns = recover "pe_x86_seh" "x86"
     Assert.AreEqual<bool>(false, Seq.contains 0x401067UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``An x86 SEH handler guarding no call joins its function``() =
+    (* The __try block of the function at 0x40109e only reads memory, which
+       may fault, and the filter at 0x4010b8 picks the __except block at
+       0x4010cb for the fault. *)
+    let fns = recover "pe_x86_seh" "x86"
+    let filterEdges = edgeKindsTo fns 0x4010b8UL
+    let handlerEdges = edgeKindsTo fns 0x4010cbUL
+    CollectionAssert.AreEqual([| ExceptionFilterEdge |], filterEdges)
+    CollectionAssert.AreEqual([| ExceptionFallThroughEdge |], handlerEdges)
+
+  [<TestMethod>]
+  member _.``An x86 __finally block guarding no call joins its function``() =
+    (* The __try block of the function at 0x4010eb only writes memory, which
+       may fault, and the runtime calls the __finally block at 0x401123 as it
+       unwinds the frame past the fault. *)
+    let fns = recover "pe_x86_seh" "x86"
+    let kinds = edgeKindsTo fns 0x401123UL
+    CollectionAssert.AreEqual([| TerminationHandlerEdge |], kinds)
