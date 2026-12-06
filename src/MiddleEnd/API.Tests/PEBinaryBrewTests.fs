@@ -235,6 +235,16 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x401030UL fns.Addresses)
 
   [<TestMethod>]
+  member _.``A function at the start of a code section starts there``() =
+    (* With its only call at 0x40123c gone, nothing reaches the function at
+       0x401000 but that it lies where .text starts, where the linker of MSVC
+       lays a function, as no code runs into it from above. *)
+    let fns =
+      [ "9090909090" ] (* 0x40123c: nop, where call 0x401000 was *)
+      |> recoverWith "pe_x86" "x86" 0x63c
+    Assert.AreEqual<bool>(true, Seq.contains 0x401000UL fns.Addresses)
+
+  [<TestMethod>]
   member _.``A function past sixteen bytes of int3 starts there``() =
     (* The code of the function at 0x401020 ends at a sixteen-byte boundary,
        and MSVC pads it with sixteen bytes of int3 all the same. *)

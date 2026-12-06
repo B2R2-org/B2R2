@@ -39,17 +39,17 @@ open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies.FunctionIdentificationCommon
 /// none, the leaf functions of a 64-bit one, whose .pdata names only the
 /// functions that touch the stack, and an ELF image built without unwind
 /// tables. It takes what the binary tells, as FunctionIdentification does,
-/// and then the code that pointers lead to, and the code that follows the
+/// and then the code that pointers lead to, the code that follows the
 /// functions that the recovery has built past the padding that MSVC lays
 /// between functions, or past the jump tables that MSVC lays at their end,
-/// where a function starts even if nothing reaches it, as one that the
-/// linker keeps does. A function starts there only where its code starts
-/// cleanly, as IntelCode tells, and no frame that the binary tells of covers
-/// it. The pointers are those that the relocations of the binary write in its
-/// data, but those in the scope tables of SEH, whose code runs within the
-/// frame of a function, and the code addresses that recovered code takes,
-/// never those that a sweep of the code reads, as a word of a jump table
-/// reads as one too.
+/// and the code where a code section of a PE image starts, where a function
+/// starts even if nothing reaches it, as one that the linker keeps does. A
+/// function starts there only where its code starts cleanly, as IntelCode
+/// tells, and no frame that the binary tells of covers it. The pointers are
+/// those that the relocations of the binary write in its data, but those in
+/// the scope tables of SEH, whose code runs within the frame of a function,
+/// and the code addresses that recovered code takes, never those that a sweep
+/// of the code reads, as a word of a jump table reads as one too.
 type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   let metadata = FunctionIdentification(hdl, exnInfo) :> IFunctionIdentifiable
 
@@ -136,6 +136,28 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       |> Seq.toArray
     | None ->
       [||]
+
+  /// Skips the int3 that pads code from the given address on, up to the given
+  /// next entry, returning where the padding ends and how long it runs.
+  let rec skipInt3 next (addr: Addr) count =
+    if addr >= next then
+      addr, count
+    else
+      match hdl.TryReadUInt(addr, 1) with
+      | Ok 0xccUL -> skipInt3 next (addr + 1UL) (count + 1)
+      | _ -> addr, count
+
+  /// Returns where the code sections of a PE image start, past the int3 that
+  /// may pad them, where the code starts cleanly: the linker of MSVC lays a
+  /// function right at the start of a section, where no code runs into it from
+  /// above, even one that nothing calls, as a function that the linker keeps.
+  let findSectionEntries () =
+    if file.Format <> FileFormat.PEBinary then
+      [||]
+    else
+      codeRanges
+      |> Array.map (fun r -> fst (skipInt3 (r.Max + 1UL) r.Min 0))
+      |> Array.filter (fun addr -> isCodePointer addr && startsCleanly addr)
 
   /// Returns the code addresses that the code that the recovery has built for
   /// the function takes.
@@ -224,16 +246,6 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
         else skipTables fn tableEnd
       | None ->
         addr
-
-  /// Skips the int3 that pads code from the given address on, up to the given
-  /// next entry, returning where the padding ends and how long it runs.
-  let rec skipInt3 next (addr: Addr) count =
-    if addr >= next then
-      addr, count
-    else
-      match hdl.TryReadUInt(addr, 1) with
-      | Ok 0xccUL -> skipInt3 next (addr + 1UL) (count + 1)
-      | _ -> addr, count
 
   /// Tells whether the given blocks end their code at the given address with
   /// a ret, as MSVC lays the next function right there, with no padding, when
@@ -359,7 +371,9 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
 
   interface IIncrementalFunctionIdentifiable with
     member _.Identify() =
-      Array.append (metadata.Identify()) (findDataPointers ())
+      [| yield! metadata.Identify()
+         yield! findDataPointers ()
+         yield! findSectionEntries () |]
       |> Array.distinct
 
     member _.IdentifyMore recovered =
