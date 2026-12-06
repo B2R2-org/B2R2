@@ -247,6 +247,41 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       | None ->
         addr
 
+  /// The most instructions of the code past a call that never returns that
+  /// the search for the padding past the code goes through.
+  let maxDeadCodeLength = 16
+
+  /// Finds the int3 that pads the code from the given address on, past no
+  /// more than the given number of instructions.
+  let rec tryFindPaddingPast (addr: Addr) n =
+    match hdl.TryReadUInt(addr, 1) with
+    | Ok 0xccUL ->
+      Some addr
+    | _ ->
+      match lu.TryParseInstruction addr with
+      | Ok ins when n > 0 ->
+        tryFindPaddingPast (addr + uint64 ins.Length) (n - 1)
+      | _ ->
+        None
+
+  /// Skips the code of a PE image from the given end of the code of the given
+  /// blocks on, which a call that ends the blocks there leaves past it and
+  /// never returns to, as MSVC leaves code past a call to a function that only
+  /// GCC declares to return never, such as _bfd_abort of BFD, up to the int3
+  /// that pads it. Returns the given end unless such code leads to padding
+  /// within a few instructions.
+  let skipDeadCode (own: IVertex<LowUIRBasicBlock>[]) codeEnd =
+    let callsAtEnd =
+      own
+      |> Array.exists (fun v ->
+        let ins = v.VData.Internals.LastInstruction
+        ins.IsCall && ins.Address + uint64 ins.Length = codeEnd)
+    if file.Format = FileFormat.PEBinary && callsAtEnd then
+      tryFindPaddingPast codeEnd maxDeadCodeLength
+      |> Option.defaultValue codeEnd
+    else
+      codeEnd
+
   /// Tells whether the given blocks end their code at the given address with
   /// a ret, as MSVC lays the next function right there, with no padding, when
   /// the code of a function ends aligned with sixteen bytes, or when it aligns
@@ -347,10 +382,11 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
 
   /// Finds where the function that follows the given one starts, if one does
   /// past the int3 that MSVC pads functions with, right past the code that
-  /// the given one has built and its jump tables, before the next entry, in
-  /// code that no function covers: the code there has to lie at a word
-  /// boundary, as the alignment of a function asks, start cleanly, hold no
-  /// relocation, which marks data among the code, and lie where no code of
+  /// the given one has built and its jump tables, or the code that a call
+  /// that ends its code leaves past it and never returns to, before the next
+  /// entry, in code that no function covers: the code there has to lie at a
+  /// word boundary, as the alignment of a function asks, start cleanly, hold
+  /// no relocation, which marks data among the code, and lie where no code of
   /// the given one may reach or reads as data, and before none of its jump
   /// tables, which MSVC lays past all of its code. The padding may run past
   /// the boundary that the alignment asks for, as MSVC pads x64 code with up
@@ -374,7 +410,9 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
           ins.Address + uint64 ins.Length)
         |> Array.max
       let tablesEnd = skipTables fn codeEnd
-      let start, padding = skipInt3 next tablesEnd 0
+      let padStart =
+        if tablesEnd > codeEnd then tablesEnd else skipDeadCode own codeEnd
+      let start, padding = skipInt3 next padStart 0
       let isRelocated () =
         match file.Relocations with
         | Some relocs -> relocs.IsRelocationAddr start

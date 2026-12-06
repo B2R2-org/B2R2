@@ -320,6 +320,25 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x401030UL fns.Addresses)
 
   [<TestMethod>]
+  member _.``A function past code left after exit starts there``() =
+    (* As MSVC does past a call to _bfd_abort, which only GCC knows to return
+       never, the function at 0x401020 keeps code past its call to exit that
+       never runs, before the int3 that pads it, past which a function that
+       nothing calls starts. *)
+    let fns =
+      [ "85c9" (* 0x401020: test ecx,ecx *)
+        "7403" (* je 0x401027 *)
+        "33c0" (* xor eax,eax *)
+        "c3" (* ret *)
+        "ff1558204000" (* 0x401027: call [__imp_exit] *)
+        "83c404" (* 0x40102d: add esp,4 *)
+        "c3" (* ret *)
+        String.replicate 15 "cc" (* 0x401031: int3 *)
+        "b801000000c3" ] (* 0x401040: mov eax,1; ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(true, Seq.contains 0x401040UL fns.Addresses)
+
+  [<TestMethod>]
   member _.``A function past a jump through a pointer starts there``() =
     (* As the functions of BFD call the methods of their target as their tail,
        the function at 0x401020 jumps through a pointer that it reads off its
