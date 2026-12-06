@@ -37,11 +37,11 @@ open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.MiddleEnd.ControlFlowAnalysis
 
 /// Finds the code that the SEH of 32-bit Windows code (EH4) reaches as a call
-/// raises an exception: the filter and the __except block of each __try block
-/// that the call runs within. A function names its blocks in the scope table
-/// that it pushes as it sets up its frame, and tells which block it runs
-/// within by its try level, which it writes to [EBP-4] as it enters and
-/// leaves each.
+/// raises an exception: the filter and the __except block, or the __finally
+/// block, of each __try block that the call runs within. A function names
+/// its blocks in the scope table that it pushes as it sets up its frame, and
+/// tells which block it runs within by its try level, which it writes to
+/// [EBP-4] as it enters and leaves each.
 [<RequireQualifiedAccess>]
 module internal IntelSEH =
   /// The opcode of a push of a 32-bit immediate.
@@ -111,6 +111,18 @@ module internal IntelSEH =
     | [| _, records |] -> records
     | _ -> [||]
 
+  /// Returns the records of the scope table that the function of the given
+  /// context pushes, as findOwnTable tells.
+  let private getOwnTable (ctx: CFGBuildingContext<_, _>) pe =
+    getPushes ctx.BinHandle pe |> findOwnTable ctx
+
+  /// Checks if the code at the given address is a __finally block of the
+  /// function of the given context, which the function calls itself as it
+  /// leaves the __try block, besides the runtime as it unwinds the frame.
+  let isTerminationHandler ctx pe addr =
+    getOwnTable ctx pe
+    |> Array.exists (fun r -> Option.isNone r.Filter && r.Handler = addr)
+
   /// Checks if the given operand is the slot that holds the try level.
   let private isLevelSlot opr =
     match opr with
@@ -156,7 +168,8 @@ module internal IntelSEH =
   /// Notes the try level that the code of the given vertex starts at, as the
   /// given edge to it tells, or goes on to the vertex the edge comes from. The
   /// runtime enters an __except block at the level enclosing its own, and
-  /// calls a filter, which no __try block of the function guards.
+  /// calls a filter or a __finally block, which no __try block of the
+  /// function guards.
   let private visitPred records (levels: HashSet<_>) (work: Stack<_>) v e =
     match (e: Edge<LowUIRBasicBlock, CFGEdgeKind>).Label with
     | ExceptionFallThroughEdge ->
@@ -190,7 +203,8 @@ module internal IntelSEH =
   /// Collects where the runtime may go from the __try block of the given
   /// level on out: the filter of each __except block around it, which it
   /// calls, and the block, which it jumps to once the filter takes the
-  /// exception.
+  /// exception, and each __finally block around it, which it calls as it
+  /// unwinds the frame.
   let rec private collectHandlers (records: ScopeRecord[]) acc level =
     if level < 0 || level >= records.Length then
       acc
@@ -203,13 +217,13 @@ module internal IntelSEH =
           :: (r.Handler, ExceptionFallThroughEdge)
           :: acc
         | None ->
-          acc
+          (r.Handler, TerminationHandlerEdge) :: acc
       collectHandlers records acc (defaultArg r.EnclosingLevel NoLevel)
 
   /// Finds the code that the runtime reaches as the call that ends the given
   /// vertex raises an exception, each with the kind of edge to it.
   let findHandlers (ctx: CFGBuildingContext<_, _>) pe callV =
-    match findOwnTable ctx (getPushes ctx.BinHandle pe) with
+    match getOwnTable ctx pe with
     | [||] ->
       [||]
     | records ->

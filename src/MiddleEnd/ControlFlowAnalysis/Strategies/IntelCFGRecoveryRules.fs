@@ -132,6 +132,14 @@ module private IntelCFGRecoveryRules =
     && jumpsTo ctx callee
     && not (leadsTo ctx callee callsite)
 
+  /// Checks if the call reaches a __finally block of the function of the
+  /// given context in an x86 PE image, which the function calls itself as it
+  /// leaves the __try block of the __finally block.
+  let callsTerminationHandler (ctx: CFGBuildingContext<_, _>) callee =
+    match ctx.BinHandle.File with
+    | :? PEBinFile as pe -> IntelSEH.isTerminationHandler ctx pe callee
+    | _ -> false
+
   /// Checks if the code of the function of the given context reads memory at
   /// the given address by a displacement, as MSVC code reads the bytes that
   /// pick the entry of a jump table, which it keeps right past the table.
@@ -152,9 +160,10 @@ module private IntelCFGRecoveryRules =
 
 /// Represents the rules of the CFG recovery for Intel: the rules of every
 /// architecture, except that a call that 32-bit code makes only to read the PC
-/// calls no function, nor does a call to a label of its function, that a call
-/// of an x86 PE image within a __try block may raise an exception that the
-/// filter and the __except block of the block handle, that a gap
+/// calls no function, nor does a call to a label of its function or to a
+/// __finally block of an x86 PE image, that a call of an x86 PE image within a
+/// __try block may raise an exception that the filter and the __except block,
+/// or the __finally block, of the block handle, that a gap
 /// that starts with int3 or with data that its function reads holds no code,
 /// that an entry of a jump table of a PE image that holds nothing is empty,
 /// that a jump from code that a frame of a PE image covers to code that none
@@ -174,10 +183,12 @@ type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   override _.JudgeCallee(ctx, bbl, callee) =
     if isGetPCThunk ctx bbl callee then StaysWithin
     elif callsLabel ctx bbl callee then CallsUnknown
+    elif callsTerminationHandler ctx callee then CallsUnknown
     else EntersFunction
 
-  /// Finds the filters and the __except blocks that the SEH of the function
-  /// of an x86 PE image runs as the call raises an exception.
+  /// Finds the filters and the __except blocks, and the __finally blocks,
+  /// that the SEH of the function of an x86 PE image runs as the call raises
+  /// an exception.
   override _.FindExceptionHandlers(ctx, callsite) =
     match ctx.BinHandle.File with
     | :? PEBinFile as pe ->

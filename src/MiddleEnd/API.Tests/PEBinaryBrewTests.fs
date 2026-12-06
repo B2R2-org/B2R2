@@ -80,6 +80,38 @@ type PEBinaryBrewTests() =
     (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0xa80)
     bytes
 
+  /// Rewrites the code that sets up the SEH frame at 0x401100 of the x86
+  /// fixture, which pushes the scope table at 0x4024b8, to call 0x401350
+  /// within a __try block and to call its __finally block at 0x401130 as it
+  /// leaves the block, and the record of the block to name it.
+  let withFinally (bytes: byte[]) =
+    let bytes = Array.copy bytes
+    [ "8365fc00" (* 0x401116: and dword [ebp-4],0 *)
+      "e831020000" (* call 0x401350 *)
+      "c745fcfeffffff" (* mov dword [ebp-4],-2 *)
+      "e805000000" (* call 0x401130 *)
+      "8be5" (* mov esp,ebp *)
+      "5d" (* pop ebp *)
+      "c3" (* ret *)
+      "cc" (* int3 *)
+      "e81b020000" (* 0x401130: call 0x401350 *)
+      "c3" ] (* ret *)
+    |> String.concat ""
+    |> ByteArray.ofHexString
+    |> fun code -> code.CopyTo(bytes, 0x516)
+    (ByteArray.ofHexString "0000000030114000").CopyTo(bytes, 0x16cc)
+    bytes
+
+  /// Lists the kinds of the edges that reach the code at the given address in
+  /// any of the given functions.
+  let edgeKindsTo (fns: FunctionCollection) addr =
+    fns.Sequence
+    |> Seq.collect _.CFG.Edges
+    |> Seq.filter (fun e -> e.Second.VData.Internals.PPoint.Address = addr)
+    |> Seq.map _.Label
+    |> Seq.distinct
+    |> Seq.toArray
+
   /// Lists the kinds of the edges that leave the block ending at insAddr.
   let edgeKindsFrom (fn: Function) insAddr =
     let v =
@@ -546,15 +578,8 @@ type PEBinaryBrewTests() =
        picks the block at 0x401298 for. Only the runtime reaches either, from
        each call of the block. *)
     let fns = recover "pe_x86" "x86"
-    let edgesTo addr =
-      fns.Sequence
-      |> Seq.collect _.CFG.Edges
-      |> Seq.filter (fun e -> e.Second.VData.Internals.PPoint.Address = addr)
-      |> Seq.map _.Label
-      |> Seq.distinct
-      |> Seq.toArray
-    let filterEdges = edgesTo 0x401283UL
-    let handlerEdges = edgesTo 0x401298UL
+    let filterEdges = edgeKindsTo fns 0x401283UL
+    let handlerEdges = edgeKindsTo fns 0x401298UL
     CollectionAssert.AreEqual([| ExceptionFilterEdge |], filterEdges)
     CollectionAssert.AreEqual([| ExceptionFallThroughEdge |], handlerEdges)
 
@@ -585,3 +610,20 @@ type PEBinaryBrewTests() =
     (ByteArray.ofHexString "2a11400030114000").CopyTo(bytes, 0x16cc)
     let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x86")).Functions
     Assert.AreEqual<bool>(false, Seq.contains 0x40112aUL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``A __finally block of x86 code joins the function it guards``() =
+    (* The runtime calls the __finally block at 0x401130 as it unwinds the
+       frame past the call to 0x401350, and only the runtime calls it so. *)
+    let bytes = withFinally (readZippedPE "pe_x86")
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x86")).Functions
+    let kinds = edgeKindsTo fns 0x401130UL
+    CollectionAssert.AreEqual([| TerminationHandlerEdge |], kinds)
+
+  [<TestMethod>]
+  member _.``A call to a __finally block of x86 code starts no function``() =
+    (* The function calls its own __finally block at 0x401130 as it leaves
+       the __try block, as MSVC makes x86 code do. *)
+    let bytes = withFinally (readZippedPE "pe_x86")
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x86")).Functions
+    Assert.AreEqual<bool>(false, Seq.contains 0x401130UL fns.Addresses)
