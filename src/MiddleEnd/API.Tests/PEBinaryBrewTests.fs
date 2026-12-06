@@ -265,6 +265,39 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x401030UL fns.Addresses)
 
   [<TestMethod>]
+  member _.``A function right past a ret off a boundary starts there``() =
+    (* As MSVC lays the functions that it builds for size, and those of the
+       CRT, the function at 0x401026 starts right past the ret of the one at
+       0x401020, at no boundary, with no padding. *)
+    let fns =
+      [ "8b442404" (* 0x401020: mov eax,[esp+4] *)
+        "40" (* inc eax *)
+        "c3" (* ret *)
+        "b801000000c3" ] (* 0x401026: mov eax,1; ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(true, Seq.contains 0x401026UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``Code right past a ret before a jump table is its own``() =
+    (* The function at 0x401020 keeps code that none of its code reaches right
+       past its last ret, before the table of its switch, which MSVC lays past
+       all the code of its function, as it keeps a call to abort that only an
+       entry of the table leads to, which the recovery reads only once gap
+       analysis runs, past the identification. *)
+    let fns =
+      [ "83f902" (* 0x401020: cmp ecx,2 *)
+        "7713" (* ja 0x401038 *)
+        "ff248d40104000" (* jmp [ecx*4+0x401040] *)
+        "b80a000000c3" (* 0x40102c: mov eax,10; ret *)
+        "b80b000000c3" (* 0x401032: mov eax,11; ret *)
+        "8d44090ac3" (* 0x401038: lea eax,[ecx+ecx+10]; ret *)
+        "33c0c3" (* 0x40103d: xor eax,eax; ret *)
+        "2c1040003210400038104000" (* 0x401040: the cases *)
+        "b801000000c3" ] (* 0x40104c: mov eax,1; ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(false, Seq.contains 0x40103dUL fns.Addresses)
+
+  [<TestMethod>]
   member _.``A function past a jump through the IAT starts there``() =
     (* The function at 0x401020 calls puts as its tail through its slot of
        the IAT, which tells where the jump goes, so it reaches none of the

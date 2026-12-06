@@ -236,14 +236,14 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       | _ -> addr, count
 
   /// Tells whether the given blocks end their code at the given address with
-  /// a ret, where a sixteen-byte boundary lies, as MSVC lays the next function
-  /// right there, with no padding, when the code of a function ends aligned.
-  let returnsAtBoundary (own: IVertex<LowUIRBasicBlock>[]) codeEnd =
-    codeEnd % 16UL = 0UL
-    && own
-       |> Array.exists (fun v ->
-         let ins = v.VData.Internals.LastInstruction
-         ins.IsRET && ins.Address + uint64 ins.Length = codeEnd)
+  /// a ret, as MSVC lays the next function right there, with no padding, when
+  /// the code of a function ends aligned with sixteen bytes, or when it aligns
+  /// nothing, as it does when it builds for size, and in the CRT.
+  let returnsAt (own: IVertex<LowUIRBasicBlock>[]) codeEnd =
+    own
+    |> Array.exists (fun v ->
+      let ins = v.VData.Internals.LastInstruction
+      ins.IsRET && ins.Address + uint64 ins.Length = codeEnd)
 
   /// Tells whether the given blocks of the given function branch to the given
   /// address or past it, before the given next entry, or end with an indirect
@@ -262,6 +262,15 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
         ins.IsIndirectBranch && not ins.IsCall && not ins.IsRET
         && not (IntelCode.isMarkedTailJump ins)
         && Array.isEmpty (fn.CFG.GetSuccs v))
+
+  /// Tells whether the given function has a jump table past the given address,
+  /// before the given next entry, as MSVC lays the tables of a function past
+  /// all of its code, so that the code there is its own even if none of its
+  /// code reaches it yet: gap analysis, which takes in the cases that entries
+  /// of a table not yet read lead to, waits for the identification to end.
+  let laysTablePast (fn: Function) start next =
+    fn.JumpTables
+    |> Array.exists (fun t -> start < t.TableAddress && t.TableAddress < next)
 
   /// Returns the addresses that the code that the recovery has built for the
   /// function may reach memory at by displacements.
@@ -287,16 +296,17 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// code that no function covers: the code there has to lie at a word
   /// boundary, as the alignment of a function asks, start cleanly, hold no
   /// relocation, which marks data among the code, and lie where no code of
-  /// the given one may reach or reads as data. The padding may run past the
-  /// boundary that the alignment asks for, as MSVC pads x64 code with up to
-  /// six bytes more, and code that ends aligned with sixteen bytes. Jump
+  /// the given one may reach or reads as data, and before none of its jump
+  /// tables, which MSVC lays past all of its code. The padding may run past
+  /// the boundary that the alignment asks for, as MSVC pads x64 code with up
+  /// to six bytes more, and code that ends aligned with sixteen bytes. Jump
   /// tables end the code of their function as well as padding does, as MSVC
   /// lays them past all of it, so none is needed past them, nor any
   /// alignment, as MSVC aligns nothing when it builds for size. So does a
   /// frame that ends right past the code where no other frame starts, as
   /// code that MSVC does not align may start right where the frame of the
-  /// code before it ends, and a ret that ends the code at a sixteen-byte
-  /// boundary, past which MSVC has nothing to pad.
+  /// code before it ends, and a ret that ends the code, past which MSVC pads
+  /// nothing when the code ends aligned or when it aligns nothing.
   let tryFindStartPast covered (fn: Function, next) =
     match findOwnBlocks fn next with
     | [||] ->
@@ -316,7 +326,7 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
         | None -> false
       let endsCode =
         padding > 0 || tablesEnd > codeEnd || frameEnds.Contains codeEnd
-        || returnsAtBoundary own codeEnd
+        || returnsAt own codeEnd
       let isStart =
         endsCode
         && (padding = 0 || start % 4UL = 0UL)
@@ -325,6 +335,7 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
         && not (AddrRangeUnion.containsAddr start covered)
         && not (isRelocated ())
         && not (mayReach fn own start next)
+        && not (laysTablePast fn start next)
         && startsCleanly start
         && not (readsAt fn start)
       if isStart then Some start else None
