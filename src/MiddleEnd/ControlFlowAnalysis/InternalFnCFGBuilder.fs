@@ -64,6 +64,9 @@ type InternalFnCFGBuilder<'FnCtx, 'GlCtx>
         member _.GuessTailCallee(callee) =
           manager.PostAndReply(fun _ ch -> GuessTailCallee(callee, ch))
 
+        member _.MayGuessTailCallee(callee) =
+          manager.PostAndReply(fun _ ch -> MayGuessTailCallee(callee, ch))
+
         member _.AddTailCallDependency(caller, callee) =
           manager.PostAndReply(fun _ ch ->
             AddTailCallDependency(caller, callee, ch))

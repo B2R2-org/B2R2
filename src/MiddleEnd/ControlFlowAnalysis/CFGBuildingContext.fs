@@ -617,6 +617,13 @@ and IManagerAccessible<'FnCtx, 'GlCtx> =
        callee: Addr
     -> bool
 
+  /// Checks if the code at the given address may be taken for a function on
+  /// the guess that a jump calls it as its tail, as GuessTailCallee tells,
+  /// without taking it so.
+  abstract MayGuessTailCallee:
+       callee: Addr
+    -> bool
+
   /// Updates the dependency between two functions, of which the caller calls
   /// the callee as its tail, and returns the current status of the callee,
   /// telling whether the callee is a function only on a guess.

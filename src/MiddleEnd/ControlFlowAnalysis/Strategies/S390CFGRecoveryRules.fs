@@ -221,4 +221,4 @@ type internal S390CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   override _.RefutesReturn(ctx, v) = callsBeforeSave ctx v
 
   override this.FindFunctionsMissingTailCalls builders =
-    findFunctionsMissingTailCalls this builders
+    findFunctionsMissingTailCalls this false builders

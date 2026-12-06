@@ -363,6 +363,28 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Array.contains TailCallEdge kinds)
 
   [<TestMethod>]
+  member _.``A jump over a function found later is a tail call``() =
+    (* As __security_check_cookie of MSVC jumps to __report_gsfailure past
+       __raise_securityfailure, the function at 0x401020 jumps to the code at
+       0x40102d past the function at 0x40102a, which only that code calls, so
+       that the jump looks within its function until the call comes to light.
+       *)
+    let fns =
+      [ "85c9" (* 0x401020: test ecx,ecx *)
+        "7501" (* jne 0x401025 *)
+        "c3" (* ret *)
+        "e903000000" (* 0x401025: jmp 0x40102d *)
+        "33c0" (* 0x40102a: xor eax,eax *)
+        "c3" (* ret *)
+        "55" (* 0x40102d: push ebp *)
+        "8bec" (* mov ebp,esp *)
+        "e8f5ffffff" (* call 0x40102a *)
+        "5d" (* pop ebp *)
+        "c3" ] (* ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(true, Seq.contains 0x40102dUL fns.Addresses)
+
+  [<TestMethod>]
   member _.``Code right past the jump table of a function starts one``() =
     (* As MSVC does, the function at 0x401020 keeps the table of its switch
        past its cases and a nop that aligns the table, and a function that

@@ -214,5 +214,8 @@ type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
     ctx.BinHandle.File.Format = FileFormat.PEBinary
     && target = jmptbl.JumpBase
 
+  /// Builds again also the functions that jump to code that the rules take
+  /// for a function on a guess now, as one that a jump calls as its tail
+  /// past a function that came to light after the jump was built.
   override this.FindFunctionsMissingTailCalls builders =
-    findFunctionsMissingTailCalls this builders
+    findFunctionsMissingTailCalls this true builders

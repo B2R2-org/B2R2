@@ -248,6 +248,17 @@ type TaskScheduler<'FnCtx, 'GlCtx>
   let isRefutedGuess addr =
     guessedEntries.Contains addr && refutedEntries.Contains addr
 
+  /// Checks if the code at the given address may be taken for a function on
+  /// the guess that a jump calls it as its tail: no guess there has been
+  /// given up, and no builder there has failed.
+  let mayGuessEntry addr =
+    if refutedEntries.Contains addr then
+      false
+    else
+      match builders.TryGetBuilder addr with
+      | Ok builder -> builder.BuilderState <> Invalid
+      | Error _ -> true
+
   let getAllStoppedCycle (cycleAddrs: Addr[]) =
     let tuples = Array.zeroCreate cycleAddrs.Length
     let mutable isAllStopped = true
@@ -468,6 +479,7 @@ type TaskScheduler<'FnCtx, 'GlCtx>
         member _.NoteEntryMode(_, _) = invalidOp changes
         member _.AddDependency(_, _) = invalidOp changes
         member _.GuessTailCallee _ = invalidOp changes
+        member _.MayGuessTailCallee addr = mayGuessEntry addr
         member _.AddTailCallDependency(_, _) = invalidOp changes
         member _.RefuteTailCallee _ = invalidOp changes
         member _.GetCalleeStatus addr =
@@ -803,18 +815,15 @@ type TaskScheduler<'FnCtx, 'GlCtx>
     toCalleeStatus builder
 
   /// Takes the code at the given address for a function on the guess that a
-  /// jump calls it as its tail, telling whether it may: no guess there has
-  /// been given up, and no builder there has failed.
+  /// jump calls it as its tail, telling whether it may, as mayGuessEntry
+  /// tells. Where no builder is, the guess is all that makes it a function.
   let guessEntry addr =
-    if refutedEntries.Contains addr then
-      false
-    else
-      match builders.TryGetBuilder addr with
-      | Ok builder ->
-        builder.BuilderState <> Invalid
-      | Error _ ->
-        guessedEntries.Add addr |> ignore
-        true
+    match builders.TryGetBuilder addr with
+    | Error _ when not (refutedEntries.Contains addr) ->
+      guessedEntries.Add addr |> ignore
+      true
+    | _ ->
+      mayGuessEntry addr
 
   /// Tells the given status of a function that a jump calls as its tail, and
   /// whether it is a function only on a guess.
@@ -843,6 +852,8 @@ type TaskScheduler<'FnCtx, 'GlCtx>
         addDependency caller callee |> ch.Reply
       | GuessTailCallee(callee, ch) ->
         guessEntry callee |> ch.Reply
+      | MayGuessTailCallee(callee, ch) ->
+        mayGuessEntry callee |> ch.Reply
       | AddTailCallDependency(caller, callee, ch) ->
         addDependency caller callee
         |> toTailCalleeStatus callee

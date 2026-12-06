@@ -300,7 +300,7 @@ type internal SH4CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     || leadsBelowFunction ctx jmptbl idx
 
   override this.FindFunctionsMissingTailCalls builders =
-    findFunctionsMissingTailCalls this builders
+    findFunctionsMissingTailCalls this false builders
 
   override _.FindFunctionsSharingCode builders =
     findFunctionsSharingCode<'FnCtx, 'GlCtx> builders

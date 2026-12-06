@@ -1835,44 +1835,70 @@ module internal CFGRecoveryCommon =
       uncalledByCFG.AddOrUpdate(cfg, (stamp, jumps))
       jumps
 
+  /// Judges the given jump of the function of the given context, which goes
+  /// to the code at the given callee.
+  let private judgeJump ctx rules (jmp, callee) =
+    (rules: ICFGRecoveryRules<_, _>).JudgeTailCall(ctx, jmp, callee)
+
   /// Checks if the rules take the given jump of the function of the given
-  /// context for one that calls the function at the given callee as its tail.
-  let judgesTailCall ctx (rules: ICFGRecoveryRules<_, _>) jmpAddr callee =
-    match rules.JudgeTailCall(ctx, jmpAddr, callee) with
-    | TailCall -> true
-    | TentativeTailCall | NotTailCall -> false
+  /// context for one that calls the function of the given entries at the
+  /// given callee as its tail.
+  let callsEntryAsTail ctx rules (entries: HashSet<Addr>) (jmp, callee) =
+    entries.Contains callee && judgeJump ctx rules (jmp, callee) = TailCall
 
-  /// Checks if the function that the given builder has built jumps to a
-  /// function of the given entries without calling it as its tail, while the
-  /// rules now take the jump for a tail call. The rules may keep a jump to an
-  /// entry within its function on purpose, as one to a part that a compiler
-  /// split off the function, which building the function again would keep so.
-  let missesTailCall rules entries (builder: ICFGBuildable<_, _>) =
+  /// Checks if the rules take the given jump of the function of the given
+  /// context for one that may call a function at the given callee as its
+  /// tail, past the given next function, where the manager may take the code
+  /// for a function on the guess that the jump calls it so. Code past the
+  /// next function is all that the rules may take so only now, as the next
+  /// function came to light after the jump was built.
+  let callsGuessAsTail ctx rules next (jmp, callee) =
+    callee > next
+    && judgeJump ctx rules (jmp, callee) = TentativeTailCall
+    && ctx.ManagerChannel.MayGuessTailCallee callee
+
+  /// Checks if the function of the given context jumps to code past the next
+  /// function without calling it as its tail, while the rules now take one of
+  /// the given jumps for one that may do so on a guess.
+  let missesGuessedTailCall rules (ctx: CFGBuildingContext<_, _>) jumps =
+    match ctx.ManagerChannel.GetNextFunctionAddress ctx.FunctionAddress with
+    | Some next -> Array.exists (callsGuessAsTail ctx rules next) jumps
+    | None -> false
+
+  /// Checks if the function that the given builder has built jumps to code
+  /// without calling it as its tail, while the rules now take the jump for a
+  /// tail call, to a function of the given entries, or on a guess where
+  /// guesses count. The rules may keep a jump to an entry within its function
+  /// on purpose, as one to a part that a compiler split off the function,
+  /// which building the function again would keep so.
+  let missesTailCall rules guesses entries (builder: ICFGBuildable<_, _>) =
     let ctx = builder.Context
-    findUncalledJumps rules ctx
-    |> Array.exists (fun (jmpAddr, callee) ->
-      (entries: HashSet<Addr>).Contains callee
-      && judgesTailCall ctx rules jmpAddr callee)
+    let jumps = findUncalledJumps rules ctx
+    Array.exists (callsEntryAsTail ctx rules entries) jumps
+    || (guesses && missesGuessedTailCall rules ctx jumps)
 
-  /// Finds the functions that jump to another function without calling it as
-  /// their tail, as they jumped there before any call told that a function
-  /// starts there: they took its code for their own, or left it out as lying
-  /// past the next function. Built again, they call it as their tail, as the
-  /// rules take the jump for a tail call now. Without the call frame
-  /// information of every function, a function comes to light only as code
-  /// calls it, which may be after a jump there has been built. The manager
-  /// finds them once every builder is done, answering itself what the rules
-  /// ask it.
-  let findFunctionsMissingTailCalls rules (builders: IFunctionBuilder[]) =
+  /// Finds the functions that jump to code without calling it as their tail,
+  /// as they jumped there before the code past which it lies came to light:
+  /// they took its code for their own, or left it out as lying past the next
+  /// function. Built again, they call it as their tail, as the rules take the
+  /// jump for a tail call now, as a call has told that a function starts
+  /// there, or, where guesses count, that one starts between the jump and the
+  /// code. Without the call frame information of every function, a function
+  /// comes to light only as code calls it, which may be after a jump there
+  /// has been built. The manager finds them once every builder is done,
+  /// answering itself what the rules ask it.
+  let findFunctionsMissingTailCalls rules guesses builders =
     let entries =
       builders
-      |> Array.filter (fun builder -> builder.BuilderState <> Invalid)
+      |> Array.filter (fun (builder: IFunctionBuilder) ->
+        builder.BuilderState <> Invalid)
       |> Array.map (fun builder -> builder.EntryPoint)
       |> HashSet
     let isToRebuild (builder: IFunctionBuilder) =
       match builder with
       | :? ICFGBuildable<'FnCtx, 'GlCtx> as built ->
-        built.BuilderState = Finished && missesTailCall rules entries built
+        built.BuilderState = Finished
+        && missesTailCall rules guesses entries built
       | _ ->
         false
     builders
