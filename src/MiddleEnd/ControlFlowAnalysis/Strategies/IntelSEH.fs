@@ -27,6 +27,7 @@ namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 open System.Collections.Generic
 open System.Runtime.CompilerServices
 open B2R2
+open B2R2.BinIR.LowUIR
 open B2R2.FrontEnd
 open B2R2.FrontEnd.BinFile
 open B2R2.FrontEnd.BinFile.PE
@@ -149,31 +150,102 @@ module internal IntelSEH =
     | _ ->
       false
 
-  /// Returns the try level that the given instruction writes, if it writes
-  /// one: it moves the level to the slot, or clears the slot by AND, as MSVC
-  /// does for short to enter a first block.
-  let private tryGetWrittenLevel (ins: IInstruction) =
+  /// What an instruction writes to the slot that holds the try level: a level
+  /// that the code of its block tells, or one that the code does not tell.
+  type private LevelWrite =
+    | KnownLevel of int
+    | UnknownLevel
+
+  /// Checks if the given instruction writes a register of the given ones.
+  let private writesAny (rids: HashSet<RegisterID>) (ins: LiftedInstruction) =
+    ins.Stmts
+    |> Array.exists (fun stmt ->
+      match stmt with
+      | Put(Dst = Var(RegisterID = rid)) -> rids.Contains rid
+      | _ -> false)
+
+  /// Returns the immediate that the given instruction pushes, if it pushes
+  /// one.
+  let private tryGetPushedImm (ins: IInstruction) =
     let ins = ins :?> Instruction
     match ins.Opcode, ins.Operands with
-    | Opcode.MOV, TwoOperands(slot, OprImm(v, _)) when isLevelSlot slot ->
+    | Opcode.PUSH, OneOperand(OprImm(v, _)) -> Some(int v)
+    | _ -> None
+
+  /// Returns the value that the instruction at the given index sets the given
+  /// register to, if the instruction tells: it moves an immediate there,
+  /// clears the register by XOR or SUB, or pops what a push of an immediate
+  /// right before it pushes, as MSVC does for short.
+  let private tryGetSetValue (inss: LiftedInstruction[]) i reg =
+    let ins = inss[i].Original :?> Instruction
+    match ins.Opcode, ins.Operands with
+    | Opcode.MOV, TwoOperands(OprReg r, OprImm(v, _)) when r = reg ->
       Some(int v)
-    | Opcode.AND, TwoOperands(slot, OprImm(0L, _)) when isLevelSlot slot ->
+    | (Opcode.XOR | Opcode.SUB), TwoOperands(OprReg r1, OprReg r2)
+      when r1 = reg && r2 = reg ->
       Some 0
+    | Opcode.POP, OneOperand(OprReg r) when r = reg && i > 0 ->
+      tryGetPushedImm inss[i - 1].Original
     | _ ->
       None
 
-  /// Returns the try level that the given block writes last, if it writes
-  /// one.
-  let private tryFindLastLevel (bbl: ILowUIRBasicBlock) =
+  /// Returns the value that the given register holds right past the
+  /// instruction at the given index, if the last of the instructions up to
+  /// there that writes the register, or a part of it, which the given
+  /// registers stand for, sets a value of its own.
+  let rec private tryFindRegValue (inss: LiftedInstruction[]) rids reg i =
+    if i < 0 then
+      None
+    elif writesAny rids inss[i] then
+      tryGetSetValue inss i reg
+    else
+      tryFindRegValue inss rids reg (i - 1)
+
+  /// Reads the try level that the instruction at the given index writes from
+  /// the given register.
+  let private readLevelFrom (hdl: BinHandle) inss reg i =
+    let rid = Register.toRegID reg
+    let rids = HashSet(hdl.RegisterFactory.GetRegisterIDAliases rid)
+    rids.Add rid |> ignore
+    match tryFindRegValue inss rids reg (i - 1) with
+    | Some level -> KnownLevel level
+    | None -> UnknownLevel
+
+  /// Returns what the instruction at the given index writes to the slot that
+  /// holds the try level, if it writes the slot: it moves a level there, as
+  /// an immediate or from a register, or clears the slot by AND, as MSVC does
+  /// for short to enter a first block.
+  let private tryGetLevelWrite hdl (inss: LiftedInstruction[]) i =
+    let ins = inss[i].Original :?> Instruction
+    match ins.Opcode, ins.Operands with
+    | Opcode.MOV, TwoOperands(slot, OprImm(v, _)) when isLevelSlot slot ->
+      Some(KnownLevel(int v))
+    | Opcode.MOV, TwoOperands(slot, OprReg reg) when isLevelSlot slot ->
+      Some(readLevelFrom hdl inss reg i)
+    | Opcode.AND, TwoOperands(slot, OprImm(0L, _)) when isLevelSlot slot ->
+      Some(KnownLevel 0)
+    | _ ->
+      None
+
+  /// Returns what the given block writes last to the slot that holds the try
+  /// level, if it writes the slot.
+  let private tryFindLastLevel hdl (bbl: ILowUIRBasicBlock) =
     let inss = bbl.LiftedInstructions
     let rec find i =
       if i < 0 then
         None
       else
-        match tryGetWrittenLevel inss[i].Original with
-        | Some level -> Some level
+        match tryGetLevelWrite hdl inss i with
+        | Some write -> Some write
         | None -> find (i - 1)
     find (inss.Length - 1)
+
+  /// Returns the try levels that the given write may leave: the one that the
+  /// code tells, or any of the given records where it does not.
+  let private toLevels (records: ScopeRecord[]) write =
+    match write with
+    | KnownLevel level -> [ level ]
+    | UnknownLevel -> [ 0 .. records.Length - 1 ]
 
   /// Returns the try level that the runtime leaves as it jumps to the
   /// __except block at the given address: the one enclosing its __try block.
@@ -201,18 +273,19 @@ module internal IntelSEH =
   /// Finds the try levels that the call ending the given vertex may run at,
   /// going back from it over the CFG up to the writes of the level that reach
   /// it. Code that no write reaches runs outside every __try block.
-  let private findLevels (g: LowUIRCFG) records callV =
+  let private findLevels (ctx: CFGBuildingContext<_, _>) records callV =
     let levels = HashSet<int>()
     let visited = HashSet<IVertex<LowUIRBasicBlock>>()
     let work = Stack<IVertex<LowUIRBasicBlock>>([ callV ])
     while work.Count > 0 do
       let v = work.Pop()
       if visited.Add v then
-        match tryFindLastLevel v.VData.Internals with
-        | Some level ->
-          levels.Add level |> ignore
+        match tryFindLastLevel ctx.BinHandle v.VData.Internals with
+        | Some write ->
+          for level in toLevels records write do
+            levels.Add level |> ignore
         | None ->
-          for e in g.GetPredEdges v do
+          for e in ctx.CFG.GetPredEdges v do
             visitPred records levels work v e
       else
         ()
@@ -252,20 +325,26 @@ module internal IntelSEH =
   let findHandlers (ctx: CFGBuildingContext<_, _>) pe callV =
     match getOwnTable ctx pe with
     | [||] -> [||]
-    | records -> findLevels ctx.CFG records callV |> toHandlers records
+    | records -> findLevels ctx records callV |> toHandlers records
 
-  /// Returns the try levels of the __try blocks that the given block enters:
-  /// the levels that it writes, but the one outside every block.
-  let private findEnteredLevels (bbl: ILowUIRBasicBlock) =
-    bbl.LiftedInstructions
-    |> Array.choose (fun ins -> tryGetWrittenLevel ins.Original)
-    |> Array.filter (fun level -> level >= 0)
+  /// Returns what the given block writes to the slot that holds the try
+  /// level, write by write.
+  let private findLevelWrites hdl (bbl: ILowUIRBasicBlock) =
+    let inss = bbl.LiftedInstructions
+    [| 0 .. inss.Length - 1 |] |> Array.choose (tryGetLevelWrite hdl inss)
 
   /// Finds the code that the runtime reaches as the code of the given vertex
   /// faults within a __try block that the vertex enters, each with the kind of
   /// edge to it. The edges from the vertex stand for those from the rest of
   /// the __try block as well, which may fault on into the same code.
-  let findFaultHandlers ctx pe (v: IVertex<LowUIRBasicBlock>) =
-    match findEnteredLevels v.VData.Internals with
-    | [||] -> [||]
-    | levels -> toHandlers (getOwnTable ctx pe) levels
+  let findFaultHandlers (ctx: CFGBuildingContext<_, _>) pe v =
+    let bbl = (v: IVertex<LowUIRBasicBlock>).VData.Internals
+    match findLevelWrites ctx.BinHandle bbl with
+    | [||] ->
+      [||]
+    | writes ->
+      let records = getOwnTable ctx pe
+      writes
+      |> Seq.collect (toLevels records)
+      |> Seq.filter (fun level -> level >= 0)
+      |> toHandlers records

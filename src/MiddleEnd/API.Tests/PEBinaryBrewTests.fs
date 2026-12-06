@@ -120,6 +120,21 @@ type PEBinaryBrewTests() =
         && v.VData.Internals.LastInstruction.Address = insAddr)
     fn.CFG.GetSuccEdges v |> Array.map _.Label
 
+  /// Lists where the runtime goes as the call at callAddr of the given
+  /// function raises an exception: the code that the vertex standing for the
+  /// callee leads to, but where the call returns to.
+  let exceptionTargetsOf (fn: Function) callAddr =
+    let v =
+      fn.CFG.FindVertexBy(fun v ->
+        not v.VData.Internals.IsAbstract
+        && v.VData.Internals.LastInstruction.Address = callAddr)
+    fn.CFG.GetSuccEdges v
+    |> Array.filter (fun e -> e.Label = CallEdge)
+    |> Array.collect (fun e -> fn.CFG.GetSuccEdges e.Second)
+    |> Array.filter (fun e -> e.Label <> RetEdge)
+    |> Array.map _.Second.VData.Internals.PPoint.Address
+    |> Array.sort
+
   [<TestMethod>]
   member _.``A thunk through the IAT to exit never returns``() =
     (* jmp [rip+__imp_exit], which the linker makes for a call to exit that
@@ -655,3 +670,15 @@ type PEBinaryBrewTests() =
     let fns = recover "pe_x86_seh" "x86"
     let kinds = edgeKindsTo fns 0x401123UL
     CollectionAssert.AreEqual([| TerminationHandlerEdge |], kinds)
+
+  [<TestMethod>]
+  member _.``A call reads an x86 try level written from a register``() =
+    (* The function at 0x401030 clears ECX, enters its outer __try block by
+       writing ECX to [EBP-4] and its inner one by writing 1, then leaves the
+       inner one by writing ECX again before it calls 0x401067. The call runs
+       within the outer block alone, so the runtime may go to its filter at
+       0x401072 and its __except block at 0x401085, but not to the __finally
+       block of the inner one at 0x401064. *)
+    let fns = recover "pe_x86_seh" "x86"
+    let targets = exceptionTargetsOf fns[0x401030UL] 0x401056UL
+    CollectionAssert.AreEqual([| 0x401072UL; 0x401085UL |], targets)
