@@ -137,7 +137,7 @@ module private IntelCFGRecoveryRules =
   /// leaves the __try block of the __finally block.
   let callsTerminationHandler (ctx: CFGBuildingContext<_, _>) callee =
     match ctx.BinHandle.File with
-    | :? PEBinFile as pe -> IntelSEH.isTerminationHandler ctx pe callee
+    | :? PEBinFile as pe -> IntelSEH.isInTerminationHandler ctx pe callee
     | _ -> false
 
   /// Checks if the code of the function of the given context reads memory at

@@ -116,12 +116,30 @@ module internal IntelSEH =
   let private getOwnTable (ctx: CFGBuildingContext<_, _>) pe =
     getPushes ctx.BinHandle pe |> findOwnTable ctx
 
-  /// Checks if the code at the given address is a __finally block of the
-  /// function of the given context, which the function calls itself as it
-  /// leaves the __try block, besides the runtime as it unwinds the frame.
-  let isTerminationHandler ctx pe addr =
+  /// Checks if the code at the given address runs on into the code at the
+  /// other, with no branch between them.
+  let rec private runsInto (lu: LiftingUnit) src dst =
+    if src = dst then
+      true
+    elif src > dst then
+      false
+    else
+      match lu.TryParseInstruction(src: Addr) with
+      | Ok ins when not ins.IsBranch ->
+        runsInto lu (src + uint64 ins.Length) dst
+      | _ ->
+        false
+
+  /// Checks if the code at the given address belongs to a __finally block of
+  /// the function of the given context, which the function calls itself as
+  /// it leaves the __try block, besides the runtime as it unwinds the frame.
+  /// The function may call the block past the code that only the runtime
+  /// needs, as MSVC makes it skip a reload of a register that it holds.
+  let isInTerminationHandler (ctx: CFGBuildingContext<_, _>) pe addr =
+    let lu = ctx.ScanningUnit
     getOwnTable ctx pe
-    |> Array.exists (fun r -> Option.isNone r.Filter && r.Handler = addr)
+    |> Array.exists (fun r ->
+      Option.isNone r.Filter && runsInto lu r.Handler addr)
 
   /// Checks if the given operand is the slot that holds the try level.
   let private isLevelSlot opr =

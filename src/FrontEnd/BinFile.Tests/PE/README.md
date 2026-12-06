@@ -12,6 +12,7 @@ PDB path.
 | --- | --- | --- |
 | `pe_x64` | `.exe` | Canonical x64 console exe: metadata, sections, relocations, `.pdata` exceptions, address space. |
 | `pe_x86` | `.exe` | x86 (PE32) header + 32-bit ISA decoding; no exception directory, but the EH4 scope tables of the CRT's SEH frames. |
+| `pe_x86_seh` | `.exe` | x86 SEH (EH4) of user code: `__try` blocks that run no call, guarded by `__except` and `__finally`, one nested in the other. |
 | `pe_x64_pdb` | `.exe` + `.pdb` | PDB-based symbol path (`/NODEFAULTLIB` build keeps the PDB tiny). |
 | `pe_x64_pdb_stripped` | `.exe` + `.pdb` | The same source with a public PDB: no private symbols, so the flags of a public symbol record are all that name a function. `helper` is a leaf, which `.pdata` does not name. |
 | `pe_x64_obj` | `.obj` | COFF object (`IsCoffOnly`): no entry point, object kind, COFF symbol table. |
@@ -27,7 +28,8 @@ Build notes: most fixtures are built with `cl /O2`; `pe_x64_pdb` uses
 `pe_x64_pdb_stripped` is that same build with `/PDB:full.pdb` and
 `/PDBSTRIPPED:pe_x64_pdb_stripped.pdb` added, keeping only the stripped PDB;
 the exception fixtures use `cl /EHsc /O1 /MD` (the `/MD` dynamic CRT keeps
-them tiny); `pe_x64_guardcf` uses `cl /O1 /MD /guard:cf` with
+them tiny); `pe_x86_seh` uses `cl /O1 /MD` from an x86 prompt;
+`pe_x64_guardcf` uses `cl /O1 /MD /guard:cf` with
 `/link /guard:cf`, and `pe_x64_tls` uses `cl /O1 /MD` over a source putting
 its callbacks in `.CRT$XLB`. Neither of those two can drop the CRT: the
 guard table rides on `_load_config_used` and the callback array on

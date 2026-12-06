@@ -627,3 +627,11 @@ type PEBinaryBrewTests() =
     let bytes = withFinally (readZippedPE "pe_x86")
     let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x86")).Functions
     Assert.AreEqual<bool>(false, Seq.contains 0x401130UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``A call into an x86 __finally block starts no function``() =
+    (* The function at 0x401030 leaves its inner __try block by calling its
+       __finally block at 0x401067, past the load of EAX at 0x401064 that the
+       runtime enters the block by as it unwinds the frame. *)
+    let fns = recover "pe_x86_seh" "x86"
+    Assert.AreEqual<bool>(false, Seq.contains 0x401067UL fns.Addresses)
