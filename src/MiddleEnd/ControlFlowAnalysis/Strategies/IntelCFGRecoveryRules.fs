@@ -48,6 +48,37 @@ module private IntelCFGRecoveryRules =
     | _ ->
       false
 
+  /// Checks if the code from the given address up to the target is int3
+  /// alone, which MSVC pads code with, if any.
+  let rec padsUpTo (ctx: CFGBuildingContext<_, _>) addr target =
+    if addr >= target then
+      addr = target
+    else
+      match ctx.ScanningUnit.TryParseInstruction(addr: Addr) with
+      | Ok ins when (ins :?> Instruction).Opcode = Opcode.INT3 ->
+        padsUpTo ctx (addr + uint64 ins.Length) target
+      | _ ->
+        false
+
+  /// Checks if the jump at jmpAddr reaches the given target of a PE image in
+  /// its near form, which holds a four-byte displacement, past nothing but
+  /// int3. A compiler takes the short form for a jump within its function
+  /// that goes as near as that, as it knows how far the jump goes, so only the
+  /// linker makes a near jump reach the code right past it: a function that
+  /// the jump calls as its tail, as adler32 of zlib does adler32_z.
+  let jumpsNearPastPadding (ctx: CFGBuildingContext<_, _>) jmpAddr target =
+    if ctx.BinHandle.File.Format <> FileFormat.PEBinary then
+      false
+    else
+      match ctx.BBLFactory.PeekInstruction jmpAddr with
+      | Ok ins ->
+        (ins :?> Instruction).Opcode = Opcode.JMP
+        && ins.Length >= 5u
+        && ins.DirectBranchTarget() = (true, target)
+        && padsUpTo ctx (jmpAddr + uint64 ins.Length) target
+      | Error _ ->
+        false
+
   /// Checks if the given address lies outside the function of the given
   /// context: below its entry, or at or past the entry of the next function.
   let liesOutside (ctx: CFGBuildingContext<_, _>) addr =
@@ -167,18 +198,24 @@ module private IntelCFGRecoveryRules =
 /// that starts with int3 or with data that its function reads holds no code,
 /// that an entry of a jump table of a PE image that holds nothing is empty,
 /// that a jump from code that a frame of a PE image covers to code that none
-/// covers calls the code there as its tail, that a jump out of its function
-/// in a PE image to code right past int3 or a ret may call a function there
-/// as its tail, and that a function that jumps to where a function comes to
-/// light only later is built again to call it as its tail.
+/// covers calls the code there as its tail, that a near jump of a PE image
+/// past nothing but int3 may call a function there as its tail, as may a jump
+/// out of its function in a PE image to code right past int3 or a ret, and
+/// that a function that jumps to where a function comes to light only later
+/// is built again to call it as its tail.
 type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
   override _.JudgeTailCall(ctx, jmpAddr, target) =
     match base.JudgeTailCall(ctx, jmpAddr, target) with
-    | NotTailCall when leavesFrameForLeafCode ctx jmpAddr target -> TailCall
-    | NotTailCall when mayCallAsTail ctx target -> TentativeTailCall
-    | judgment -> judgment
+    | NotTailCall when leavesFrameForLeafCode ctx jmpAddr target ->
+      TailCall
+    | NotTailCall when jumpsNearPastPadding ctx jmpAddr target ->
+      TentativeTailCall
+    | NotTailCall when mayCallAsTail ctx target ->
+      TentativeTailCall
+    | judgment ->
+      judgment
 
   override _.JudgeCallee(ctx, bbl, callee) =
     if isGetPCThunk ctx bbl callee then StaysWithin

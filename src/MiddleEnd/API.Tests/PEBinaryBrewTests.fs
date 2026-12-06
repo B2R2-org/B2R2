@@ -385,6 +385,23 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x40102dUL fns.Addresses)
 
   [<TestMethod>]
+  member _.``A near jump past nothing but int3 is a tail call``() =
+    (* As coff_find_nearest_line of BFD does, the function at 0x401020 ends
+       with a near jump past its padding to the code at 0x401030, which only
+       the linker makes, as a compiler takes the short form for a jump that
+       goes as near within its function. *)
+    let fns =
+      [ "85c9" (* 0x401020: test ecx,ecx *)
+        "7401" (* je 0x401025 *)
+        "49" (* dec ecx *)
+        "e906000000" (* 0x401025: jmp 0x401030 *)
+        "cccccccccccc" (* int3 *)
+        "8bc1" (* 0x401030: mov eax,ecx *)
+        "c3" ] (* ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(true, Seq.contains 0x401030UL fns.Addresses)
+
+  [<TestMethod>]
   member _.``Code right past the jump table of a function starts one``() =
     (* As MSVC does, the function at 0x401020 keeps the table of its switch
        past its cases and a nop that aligns the table, and a function that
