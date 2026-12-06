@@ -104,6 +104,23 @@ module private IntelCFGRecoveryRules =
     && followsFlowEnd ctx target
     && IntelCode.startsCleanly ctx.BinHandle ctx.ScanningUnit target
 
+  /// Checks if the conditional jump at jmpAddr may call a function at the
+  /// given target as its tail in a PE image: the target lies below the entry
+  /// of the function, the jump runs where no frame of the function table
+  /// covers it, so that RSP holds the return address of the function, as the
+  /// x64 ABI makes it in leaf code, and the target may start a function, as
+  /// mayCallAsTail tells. Only a target below the entry counts, as telling
+  /// whether one past the entry lies out of the function would ask the
+  /// manager for the next function at every conditional jump.
+  let mayCallAsCondTail (ctx: CFGBuildingContext<_, _>) jmpAddr target =
+    match ctx.BinHandle.File with
+    | :? PEBinFile as pe ->
+      target < ctx.FunctionAddress
+      && pe.KeepsEntryStackPointer jmpAddr
+      && mayCallAsTail ctx target
+    | _ ->
+      false
+
   /// Checks if the call that ends the given block reads the PC, as 32-bit x86
   /// code does by calling the instruction right after the call, which pops the
   /// address that the call pushes.
@@ -201,9 +218,10 @@ module private IntelCFGRecoveryRules =
 /// that a jump from code that a frame of a PE image covers to code that none
 /// covers calls the code there as its tail, that a near jump of a PE image
 /// past nothing but int3 may call a function there as its tail, as may a jump
-/// out of its function in a PE image to code right past int3 or a ret, and
-/// that a function that jumps to where a function comes to light only later
-/// is built again to call it as its tail.
+/// out of its function in a PE image to code right past int3 or a ret, or a
+/// conditional jump of leaf code of a PE image to such code, and that a
+/// function that jumps to where a function comes to light only later is built
+/// again to call it as its tail.
 type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
@@ -217,6 +235,22 @@ type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
       TentativeTailCall
     | judgment ->
       judgment
+
+  /// Refutes the guess as the rules of every architecture do, but for the
+  /// conditional jumps that may call the function there as their tail, as
+  /// mayCallAsCondTail tells, which a guess rests on rather than refutes.
+  override _.RefutesTailCall(ctx, callee) =
+    let mayCallIt jmpAddr = mayCallAsCondTail ctx jmpAddr callee
+    reachesOtherwiseBut mayCallIt ctx callee
+
+  /// Takes a conditional jump also for one that calls a function as its tail
+  /// on the guess that a function starts at its target, as mayCallAsCondTail
+  /// tells, which the guessed function bears out once built, as write_reloc
+  /// of BFD jumps to bfd_putb24 on a condition and to bfd_putl24 otherwise.
+  override _.IsCondTailCall(ctx, jmpAddr, target) =
+    base.IsCondTailCall(ctx, jmpAddr, target)
+    || (mayCallAsCondTail ctx jmpAddr target
+        && ctx.ManagerChannel.GuessTailCallee target)
 
   override _.JudgeCallee(ctx, bbl, callee) =
     if isGetPCThunk ctx bbl callee then StaysWithin

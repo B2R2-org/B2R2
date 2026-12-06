@@ -562,14 +562,16 @@ module internal CFGRecoveryCommon =
     |> Seq.exists (fun (range: AddrRange) -> range.IsIncluding addr)
 
   /// Checks if a block that the function has built branches to the given
-  /// address on a condition.
-  let branchesOnConditionTo (ctx: CFGBuildingContext<_, _>) addr =
+  /// address on a condition, but the conditional jumps that the given
+  /// predicate exempts by their addresses.
+  let branchesOnConditionToBut exempts (ctx: CFGBuildingContext<_, _>) addr =
     ctx.CFG.Vertices
     |> Array.exists (fun v ->
       let bbl = v.VData.Internals
       not bbl.IsAbstract
       && bbl.LastInstruction.IsCondBranch
-      && bbl.LastInstruction.DirectBranchTarget() = (true, addr))
+      && bbl.LastInstruction.DirectBranchTarget() = (true, addr)
+      && not (exempts bbl.LastInstruction.Address))
 
   /// Checks if a block that the function has built runs on into the given
   /// address, ending right before it in an instruction that does not branch.
@@ -583,13 +585,19 @@ module internal CFGRecoveryCommon =
 
   /// Checks if the function reaches the given address otherwise than by a jump
   /// that calls a function there as its tail: its code covers the address, or
-  /// branches there on a condition, or runs on into it, right up to it or past
-  /// where the next function starts.
-  let reachesOtherwise ctx addr =
+  /// branches there on a condition, but by the conditional jumps that the
+  /// given predicate exempts, or runs on into it, right up to it or past where
+  /// the next function starts.
+  let reachesOtherwiseBut exempts ctx addr =
     coversAddr ctx addr
     || leavesOutAddr ctx addr
-    || branchesOnConditionTo ctx addr
+    || branchesOnConditionToBut exempts ctx addr
     || runsOnInto ctx addr
+
+  /// Checks if the function reaches the given address otherwise than by a jump
+  /// that calls a function there as its tail, as reachesOtherwiseBut tells,
+  /// exempting no conditional jump.
+  let reachesOtherwise ctx addr = reachesOtherwiseBut (fun _ -> false) ctx addr
 
   /// Connects the given vertex to the true target of the conditional jump that
   /// ends it, or calls the function there when the jump is a tail call.

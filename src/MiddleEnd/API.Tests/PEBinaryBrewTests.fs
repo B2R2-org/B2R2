@@ -433,6 +433,21 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Array.contains TailCallEdge kinds)
 
   [<TestMethod>]
+  member _.``A jcc from leaf code to code below it may be a tail call``() =
+    (* As write_reloc of BFD jumps to bfd_putb24 on a condition, the leaf
+       function at 0x140001680 jumps on a condition to the leaf code at
+       0x14000167b, which lies below it, right past the ret of the function
+       before it, and which nothing else reaches. *)
+    let bytes =
+      [ "85c9" (* 0x140001680: test ecx,ecx *)
+        "74f7" (* je 0x14000167b *)
+        "33c0c3" ] (* xor eax,eax; ret *)
+      |> withLeafCode <| readZippedPE "pe_x64"
+    (ByteArray.ofHexString "b001c3").CopyTo(bytes, 0xa7b) (* mov al,1; ret *)
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    Assert.AreEqual<bool>(true, Seq.contains 0x14000167bUL fns.Addresses)
+
+  [<TestMethod>]
   member _.``A jump to a function found later calls it as its tail``() =
     (* The function at 0x401020 jumps to the code at 0x401029, which only the
        function at 0x401030 calls, and the identification finds that one only
