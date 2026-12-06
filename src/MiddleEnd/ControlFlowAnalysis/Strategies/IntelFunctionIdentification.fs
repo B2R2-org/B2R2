@@ -235,6 +235,16 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       | Ok 0xccUL -> skipInt3 next (addr + 1UL) (count + 1)
       | _ -> addr, count
 
+  /// Tells whether the given blocks end their code at the given address with
+  /// a ret, where a sixteen-byte boundary lies, as MSVC lays the next function
+  /// right there, with no padding, when the code of a function ends aligned.
+  let returnsAtBoundary (own: IVertex<LowUIRBasicBlock>[]) codeEnd =
+    codeEnd % 16UL = 0UL
+    && own
+       |> Array.exists (fun v ->
+         let ins = v.VData.Internals.LastInstruction
+         ins.IsRET && ins.Address + uint64 ins.Length = codeEnd)
+
   /// Tells whether the given blocks of the given function branch to the given
   /// address or past it, before the given next entry, or end with an indirect
   /// jump that the recovery has resolved neither to a jump table nor to a
@@ -285,7 +295,8 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// alignment, as MSVC aligns nothing when it builds for size. So does a
   /// frame that ends right past the code where no other frame starts, as
   /// code that MSVC does not align may start right where the frame of the
-  /// code before it ends.
+  /// code before it ends, and a ret that ends the code at a sixteen-byte
+  /// boundary, past which MSVC has nothing to pad.
   let tryFindStartPast covered (fn: Function, next) =
     match findOwnBlocks fn next with
     | [||] ->
@@ -303,8 +314,11 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
         match file.Relocations with
         | Some relocs -> relocs.IsRelocationAddr start
         | None -> false
+      let endsCode =
+        padding > 0 || tablesEnd > codeEnd || frameEnds.Contains codeEnd
+        || returnsAtBoundary own codeEnd
       let isStart =
-        (padding > 0 || tablesEnd > codeEnd || frameEnds.Contains codeEnd)
+        endsCode
         && (padding = 0 || start % 4UL = 0UL)
         && start < next
         && isCodePointer start

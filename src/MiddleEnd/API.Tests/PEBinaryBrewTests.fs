@@ -250,6 +250,21 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x401040UL fns.Addresses)
 
   [<TestMethod>]
+  member _.``A function right past a ret at a boundary starts there``() =
+    (* The code of the function at 0x401020 ends with a ret at a sixteen-byte
+       boundary, which MSVC lays the next function right past, with no
+       padding, as it has nothing left to align. *)
+    let fns =
+      [ "8b442404" (* 0x401020: mov eax,[esp+4] *)
+        "0faf442408" (* imul eax,[esp+8] *)
+        "0faf44240c" (* imul eax,[esp+12] *)
+        "40" (* inc eax *)
+        "c3" (* ret *)
+        "b801000000c3" ] (* 0x401030: mov eax,1; ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(true, Seq.contains 0x401030UL fns.Addresses)
+
+  [<TestMethod>]
   member _.``A function past a jump through the IAT starts there``() =
     (* The function at 0x401020 calls puts as its tail through its slot of
        the IAT, which tells where the jump goes, so it reaches none of the
