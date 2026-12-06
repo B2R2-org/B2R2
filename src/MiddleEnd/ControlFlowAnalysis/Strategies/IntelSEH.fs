@@ -156,14 +156,6 @@ module internal IntelSEH =
     | KnownLevel of int
     | UnknownLevel
 
-  /// Checks if the given instruction writes a register of the given ones.
-  let private writesAny (rids: HashSet<RegisterID>) (ins: LiftedInstruction) =
-    ins.Stmts
-    |> Array.exists (fun stmt ->
-      match stmt with
-      | Put(Dst = Var(RegisterID = rid)) -> rids.Contains rid
-      | _ -> false)
-
   /// Returns the immediate that the given instruction pushes, if it pushes
   /// one.
   let private tryGetPushedImm (ins: IInstruction) =
@@ -196,7 +188,7 @@ module internal IntelSEH =
   let rec private tryFindRegValue (inss: LiftedInstruction[]) rids reg i =
     if i < 0 then
       None
-    elif writesAny rids inss[i] then
+    elif IntelCode.writesAny rids inss[i] then
       tryGetSetValue inss i reg
     else
       tryFindRegValue inss rids reg (i - 1)

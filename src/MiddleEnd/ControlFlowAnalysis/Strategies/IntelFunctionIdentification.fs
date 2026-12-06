@@ -257,12 +257,55 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       let ins = v.VData.Internals.LastInstruction
       ins.IsRET && ins.Address + uint64 ins.Length = codeEnd)
 
+  /// Tells whether the given registers hold, as the code of the given vertex
+  /// of the given function ends, a pointer that the code reads, as IntelCode
+  /// tells: the last instruction of the vertex that writes one of them reads
+  /// one, or none writes one, and each vertex that leads to the vertex holds
+  /// one, up to the given number of vertices back.
+  let rec holdsPointer (fn: Function) rids depth v =
+    let blk = (v: IVertex<LowUIRBasicBlock>).VData.Internals
+    if blk.IsAbstract then
+      false
+    else
+      let writer =
+        blk.LiftedInstructions |> Array.tryFindBack (IntelCode.writesAny rids)
+      match writer with
+      | Some ins ->
+        IntelCode.readsPointer ins.Original
+      | None ->
+        let preds = fn.CFG.GetPreds v
+        depth > 0
+        && not (Array.isEmpty preds)
+        && Array.forall (holdsPointer fn rids (depth - 1)) preds
+
+  /// Tells whether the indirect jump that ends the given vertex of the given
+  /// function goes through a pointer to a function, which no jump table of
+  /// 32-bit code that MSVC reads by a scaled index does: it reads the pointer
+  /// itself, or it goes to where a register holds one that the code reads, up
+  /// to two vertices back, as code checks the pointer for null first, or
+  /// reads it before a loop and pops the registers that it saved past it.
+  let jumpsThroughPointer (fn: Function) (v: IVertex<LowUIRBasicBlock>) =
+    let ins = v.VData.Internals.LastInstruction
+    match IntelCode.tryGetJumpRegisters hdl ins with
+    | Some rids -> holdsPointer fn rids 2 v
+    | None -> IntelCode.readsPointerToJump ins
+
+  /// Tells whether the indirect jump that ends the given vertex of the given
+  /// function calls a function as its tail: a REX.W marks it, as MSVC marks
+  /// one of x64 code, or it goes through a pointer to a function in the
+  /// 32-bit code of a PE image.
+  let isTailJump fn (v: IVertex<LowUIRBasicBlock>) =
+    IntelCode.isMarkedTailJump v.VData.Internals.LastInstruction
+    || (file.Format = FileFormat.PEBinary
+        && hdl.ISA.IsX86
+        && jumpsThroughPointer fn v)
+
   /// Tells whether the given blocks of the given function branch to the given
   /// address or past it, before the given next entry, or end with an indirect
   /// jump that the recovery has resolved neither to a jump table nor to a
-  /// function that it calls as its tail, and that no REX.W marks for a tail
-  /// call, which may go anywhere: then the code there may yet turn out to be
-  /// their own.
+  /// function that it calls as its tail, and that calls no function as its
+  /// tail by its form, which may go anywhere: then the code there may yet turn
+  /// out to be their own.
   let mayReach (fn: Function) (own: IVertex<LowUIRBasicBlock>[]) start next =
     own
     |> Array.exists (fun v ->
@@ -272,7 +315,7 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
         start <= target && target < next
       | false, _ ->
         ins.IsIndirectBranch && not ins.IsCall && not ins.IsRET
-        && not (IntelCode.isMarkedTailJump ins)
+        && not (isTailJump fn v)
         && Array.isEmpty (fn.CFG.GetSuccs v))
 
   /// Tells whether the given function has a jump table past the given address,

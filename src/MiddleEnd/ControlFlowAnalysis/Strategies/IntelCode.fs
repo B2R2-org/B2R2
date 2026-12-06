@@ -32,11 +32,12 @@ open B2R2.Collections
 open B2R2.FrontEnd
 open B2R2.FrontEnd.BinLifter
 open B2R2.FrontEnd.Intel
+open B2R2.MiddleEnd.ControlFlowGraph
 
 /// Provides what the function identification and the CFG recovery of Intel
 /// code read off the code itself: whether the code at an address may start a
-/// function, what pads code, which code addresses instructions take, and which
-/// functions fail fast.
+/// function, what pads code, which code addresses instructions take, which
+/// jumps go through pointers to functions, and which functions fail fast.
 [<RequireQualifiedAccess>]
 module internal IntelCode =
   /// The most instructions that the check of a start goes through.
@@ -221,6 +222,46 @@ module internal IntelCode =
     let ins = ins :?> Instruction
     ins.Opcode = Opcode.JMP
     && (ins.REXPrefix &&& REXPrefix.REXW) = REXPrefix.REXW
+
+  /// Tells whether the given instruction is an indirect jump that reads where
+  /// it goes from memory by no scaled index, as one through a pointer to a
+  /// function does, unlike one through a jump table of 32-bit code, which
+  /// MSVC reads by a scaled index.
+  let readsPointerToJump (ins: IInstruction) =
+    let ins = ins :?> Instruction
+    match ins.Opcode, ins.Operands with
+    | Opcode.JMP, OneOperand(OprMem(_, ValueNone, _, _)) -> true
+    | _ -> false
+
+  /// Returns the IDs of the register, and of its parts, where the given
+  /// indirect jump finds where it goes, if it is one that a register tells.
+  let tryGetJumpRegisters (hdl: BinHandle) (ins: IInstruction) =
+    let ins = ins :?> Instruction
+    match ins.Opcode, ins.Operands with
+    | Opcode.JMP, OneOperand(OprReg r) ->
+      let rid = Register.toRegID r
+      let rids = HashSet(hdl.RegisterFactory.GetRegisterIDAliases rid)
+      rids.Add rid |> ignore
+      Some rids
+    | _ ->
+      None
+
+  /// Tells whether the given instruction writes a register of the given ones.
+  let writesAny (rids: HashSet<RegisterID>) (ins: LiftedInstruction) =
+    ins.Stmts
+    |> Array.exists (fun stmt ->
+      match stmt with
+      | Put(Dst = Var(RegisterID = rid)) -> rids.Contains rid
+      | _ -> false)
+
+  /// Tells whether the given instruction reads a pointer into a register: it
+  /// moves there what it reads from memory by no scaled index, as code reads
+  /// a pointer to a function off an object, unlike an entry of a jump table.
+  let readsPointer (ins: IInstruction) =
+    let ins = ins :?> Instruction
+    match ins.Opcode, ins.Operands with
+    | Opcode.MOV, TwoOperands(OprReg _, OprMem(_, ValueNone, _, _)) -> true
+    | _ -> false
 
   /// Returns the code address that the given instruction takes, if it takes
   /// one: what LEA puts together through RIP, on x64, or an immediate that a

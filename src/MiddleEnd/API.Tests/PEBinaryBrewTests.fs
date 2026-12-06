@@ -320,6 +320,35 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x401030UL fns.Addresses)
 
   [<TestMethod>]
+  member _.``A function past a jump through a pointer starts there``() =
+    (* As the functions of BFD call the methods of their target as their tail,
+       the function at 0x401020 jumps through a pointer that it reads off its
+       argument, which no jump table of MSVC does, as it reads its entry by a
+       scaled index, so the jump reaches none of the code past it. *)
+    let fns =
+      [ "8b442404" (* 0x401020: mov eax,[esp+4] *)
+        "8b4004" (* mov eax,[eax+4] *)
+        "ffe0" (* jmp eax *)
+        String.replicate 7 "cc" (* int3 *)
+        "b801000000c3" ] (* 0x401030: mov eax,1; ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(true, Seq.contains 0x401030UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``A jump to an address that its code computes may reach on``() =
+    (* The function at 0x401020 jumps to where its argument tells, off an
+       address of its own, which reads no pointer to a function, so that the
+       jump may yet reach the code past it, which starts no function. *)
+    let fns =
+      [ "8b442404" (* 0x401020: mov eax,[esp+4] *)
+        "0500104000" (* add eax,0x401000 *)
+        "ffe0" (* jmp eax *)
+        String.replicate 5 "cc" (* int3 *)
+        "b801000000c3" ] (* 0x401030: mov eax,1; ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(false, Seq.contains 0x401030UL fns.Addresses)
+
+  [<TestMethod>]
   member _.``A jump below its function to padded code may call one``() =
     (* As mainCRTStartup of MSVC jumps to __scrt_common_main_seh, which lies
        below it, the function at 0x401040 jumps to the code at 0x401030, past
