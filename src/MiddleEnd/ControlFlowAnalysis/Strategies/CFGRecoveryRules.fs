@@ -254,6 +254,10 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     * IVertex<LowUIRBasicBlock>
     -> bool
 
+  /// Checks if the function of the given context never returns, whatever the
+  /// recovery finds of its code.
+  abstract NeverReturns: CFGBuildingContext<'FnCtx, 'GlCtx> -> bool
+
   /// Checks if the entries of a jump table that point to the given target are
   /// holes, which lead to no code.
   abstract IsJumpTableHole:
@@ -364,6 +368,10 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   /// callee.
   default _.RefutesReturn(_, _) = false
 
+  /// Leaves whether the function returns to what the recovery finds of its
+  /// code.
+  default _.NeverReturns _ = false
+
   /// Takes no target for a hole, leaving the padding at the end of a function
   /// to the recovery itself.
   default _.IsJumpTableHole(_, _) = false
@@ -442,6 +450,8 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     member this.TryFindReturnOfJump(ctx, v) = this.TryFindReturnOfJump(ctx, v)
 
     member this.RefutesReturn(ctx, v) = this.RefutesReturn(ctx, v)
+
+    member this.NeverReturns ctx = this.NeverReturns ctx
 
     member this.IsJumpTableHole(ctx, target) =
       this.IsJumpTableHole(ctx, target)

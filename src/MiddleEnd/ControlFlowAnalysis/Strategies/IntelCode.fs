@@ -33,9 +33,10 @@ open B2R2.FrontEnd
 open B2R2.FrontEnd.BinLifter
 open B2R2.FrontEnd.Intel
 
-/// Provides what the function identification of Intel code reads off the code
-/// itself: whether the code at an address may start a function, what pads
-/// code, and which code addresses instructions take.
+/// Provides what the function identification and the CFG recovery of Intel
+/// code read off the code itself: whether the code at an address may start a
+/// function, what pads code, which code addresses instructions take, and which
+/// functions fail fast.
 [<RequireQualifiedAccess>]
 module internal IntelCode =
   /// The most instructions that the check of a start goes through.
@@ -241,3 +242,134 @@ module internal IntelCode =
       Some(uint64 v)
     | _ ->
       None
+
+  /// The most bytes past its entry within which a fail-fast routine issues
+  /// __fastfail.
+  let [<Literal>] private FastFailReach = 64
+
+  /// The most instructions that a fail-fast routine runs before it first
+  /// branches, on whether the system ends a process on __fastfail.
+  let [<Literal>] private MaxFastFailLead = 8
+
+  /// The most instructions that a fail-fast routine runs to set the code that
+  /// it passes __fastfail.
+  let [<Literal>] private MaxFastFailSetup = 2
+
+  /// The feature, PF_FASTFAIL_AVAILABLE, by which IsProcessorFeaturePresent
+  /// tells whether the system ends a process on __fastfail.
+  let [<Literal>] private FastFailFeature = 0x17L
+
+  /// The vector of the interrupt by which __fastfail ends the process.
+  let [<Literal>] private FastFailVector = 0x29L
+
+  /// Tells whether the bytes of int 0x29 lie within reach of the given entry,
+  /// which rules out cheaply the functions that issue no __fastfail.
+  let private holdsFastFail (hdl: BinHandle) (entry: Addr) =
+    match hdl.TryReadBytes(entry, FastFailReach) with
+    | Ok bytes ->
+      let rec scan i =
+        i + 1 < bytes.Length
+        && ((bytes[i] = 0xcduy && bytes[i + 1] = 0x29uy) || scan (i + 1))
+      scan 0
+    | Error _ ->
+      false
+
+  /// Returns the slot that the given file imports IsProcessorFeaturePresent
+  /// through, if it does.
+  let private tryFindFeatureQuerySlot (file: BinFile.IBinFile) =
+    BinFile.BinFileOps.getImports file
+    |> Seq.tryFind (fun imp -> imp.Name = "IsProcessorFeaturePresent")
+    |> Option.map (fun imp -> imp.TableAddress)
+
+  /// Parses the instructions from the given address on, up to the first that
+  /// branches, but no more than the given number, returning them from the
+  /// last back.
+  let rec private parseLeadBackward (lu: LiftingUnit) addr n acc =
+    match lu.TryParseInstruction(addr: Addr) with
+    | Ok ins when n > 0 ->
+      if ins.IsBranch then ins :: acc
+      else parseLeadBackward lu (addr + uint64 ins.Length) (n - 1) (ins :: acc)
+    | _ ->
+      acc
+
+  /// Tells whether the given instruction calls through the given slot.
+  let private callsThrough (hdl: BinHandle) slot (ins: IInstruction) =
+    ins.IsCall
+    && addrsByDisplacement hdl.File.BaseAddress ins |> Array.contains slot
+
+  /// Tells whether the given instruction passes PF_FASTFAIL_AVAILABLE, as x86
+  /// code pushes it, and as x64 code puts it in ECX.
+  let private passesFastFailFeature (ins: IInstruction) =
+    let ins = ins :?> Instruction
+    match ins.Opcode, ins.Operands with
+    | Opcode.PUSH, OneOperand(OprImm(v, _)) ->
+      v = FastFailFeature
+    | Opcode.MOV, TwoOperands(OprReg Register.ECX, OprImm(v, _)) ->
+      v = FastFailFeature
+    | _ ->
+      false
+
+  /// Tells whether the given instruction tests EAX against itself, as code
+  /// tests what a call returns.
+  let private testsEAX (ins: IInstruction) =
+    let ins = ins :?> Instruction
+    match ins.Opcode, ins.Operands with
+    | Opcode.TEST, TwoOperands(OprReg Register.EAX, OprReg Register.EAX) ->
+      true
+    | _ ->
+      false
+
+  /// Tells whether the code from the given address on issues __fastfail by
+  /// int 0x29, past no more than the given number of instructions, which set
+  /// the code that it passes.
+  let rec private issuesFastFail (lu: LiftingUnit) addr n =
+    match lu.TryParseInstruction(addr: Addr) with
+    | Ok ins ->
+      match (ins :?> Instruction).Opcode, (ins :?> Instruction).Operands with
+      | Opcode.INT, OneOperand(OprImm(v, _)) ->
+        v = FastFailVector
+      | _ ->
+        n > 0
+        && not ins.IsBranch
+        && issuesFastFail lu (addr + uint64 ins.Length) (n - 1)
+    | Error _ ->
+      false
+
+  /// Tells whether the code from the given address on, right past a call to
+  /// IsProcessorFeaturePresent, tests what the call returns, jumps elsewhere
+  /// when it is false, and issues __fastfail right away when it is true.
+  let private failsFastOnFeature (lu: LiftingUnit) addr =
+    match lu.TryParseInstruction(addr: Addr) with
+    | Ok test when testsEAX test ->
+      let jzAddr = addr + uint64 test.Length
+      match lu.TryParseInstruction jzAddr with
+      | Ok jz when (jz :?> Instruction).Opcode = Opcode.JZ ->
+        issuesFastFail lu (jzAddr + uint64 jz.Length) MaxFastFailSetup
+      | _ ->
+        false
+    | _ ->
+      false
+
+  /// Tells whether the code at the given entry, before it first branches,
+  /// passes PF_FASTFAIL_AVAILABLE to IsProcessorFeaturePresent through the
+  /// given slot, and issues __fastfail when the call returns true.
+  let private failsFastAt hdl lu slot entry =
+    match parseLeadBackward lu entry MaxFastFailLead [] with
+    | call :: arg :: _ when callsThrough hdl slot call ->
+      passesFastFailFeature arg
+      && failsFastOnFeature lu (call.Address + uint64 call.Length)
+    | _ ->
+      false
+
+  /// Tells whether the function at the given entry is a fail-fast routine of
+  /// the CRT of MSVC, such as __scrt_fastfail, which only a PE image holds:
+  /// right as it starts, it asks IsProcessorFeaturePresent whether the system
+  /// ends a process on __fastfail, and if so, it issues __fastfail by int 0x29.
+  /// MSVC declares such a routine to return never, although its code goes on,
+  /// for a system that lacks __fastfail, to report the failure otherwise and
+  /// to return.
+  let isFailFastRoutine (hdl: BinHandle) (lu: LiftingUnit) entry =
+    hdl.File.Format = BinFile.FileFormat.PEBinary
+    && holdsFastFail hdl entry
+    && tryFindFeatureQuerySlot hdl.File
+       |> Option.exists (fun slot -> failsFastAt hdl lu slot entry)

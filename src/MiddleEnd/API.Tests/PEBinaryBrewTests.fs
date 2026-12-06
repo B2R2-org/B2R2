@@ -435,6 +435,25 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x401030UL fns.Addresses)
 
   [<TestMethod>]
+  member _.``A call to a fail-fast routine of the CRT never returns``() =
+    (* As __scrt_fastfail of the CRT of MSVC does, the routine at 0x401028
+       issues __fastfail by int 0x29 when IsProcessorFeaturePresent tells that
+       the system has it, and returns otherwise, although MSVC declares it to
+       return never, so that the function at 0x401020 never returns either. *)
+    let fns =
+      [ "e803000000" (* 0x401020: call 0x401028 *)
+        "33c0c3" (* xor eax,eax; ret *)
+        "6a17" (* 0x401028: push 0x17 *)
+        "ff151c204000" (* call [IsProcessorFeaturePresent] *)
+        "85c0" (* test eax,eax *)
+        "7406" (* je 0x40103a *)
+        "8b4c2404" (* mov ecx,[esp+4] *)
+        "cd29" (* int 0x29 *)
+        "c3" ] (* 0x40103a: ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<NonReturningStatus>(NoRet, fns[0x401020UL].NoRet)
+
+  [<TestMethod>]
   member _.``Code right past the jump table of a function starts one``() =
     (* As MSVC does, the function at 0x401020 keeps the table of its switch
        past its cases and a nop that aligns the table, and a function that

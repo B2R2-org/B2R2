@@ -1621,10 +1621,17 @@ module internal CFGRecoveryCommon =
               for edge in recoveredEdges do
                 connectEdge ctx cfgRec waitingVertex edge.Second edge.Label
 
-  let finalizeRecovery ctx (cfgRec: ICFGRecovery<_, _>) postAnalysis =
+  /// Runs the analysis that follows the recovery, which judges whether the
+  /// function returns, and takes the function for one that never returns,
+  /// whatever the analysis finds, when the rules tell so.
+  let runPostAnalysis ctx (rules: ICFGRecoveryRules<_, _>) postAnalysis =
+    ICFGAnalysis.run { Context = ctx } postAnalysis
+    if rules.NeverReturns ctx then ctx.NonReturningStatus <- NoRet else ()
+
+  let finalizeRecovery ctx (cfgRec: ICFGRecovery<_, _>) rules postAnalysis =
     connectDelayedJumpTableEdges ctx cfgRec
     let oldNoRetStatus = ctx.NonReturningStatus
-    ICFGAnalysis.run { Context = ctx } postAnalysis
+    runPostAnalysis ctx rules postAnalysis
     let newNoRetStatus = ctx.NonReturningStatus
     ctx.UnwindingBytes <- cfgRec.Summarizer.ComputeUnwindingAmount ctx
     ctx.ExitDefs <- ExitEvaluation.computeExitDefs ctx
@@ -1687,11 +1694,11 @@ module internal CFGRecoveryCommon =
         ctx.JumpTableChannel.NotifyBogusEntry(fnAddr, tblAddr, idx)
         |> function
           | true -> StopAndReload
-          | false -> finalizeRecovery ctx cfgRec postAnalysis
+          | false -> finalizeRecovery ctx cfgRec rules postAnalysis
       | None ->
-        finalizeRecovery ctx cfgRec postAnalysis
+        finalizeRecovery ctx cfgRec rules postAnalysis
     | _ ->
-      finalizeRecovery ctx cfgRec postAnalysis
+      finalizeRecovery ctx cfgRec rules postAnalysis
 
   /// Refutes the guesses that the built function finds wrong: it calls the code
   /// at an address as its tail on the guess that a function starts there, yet

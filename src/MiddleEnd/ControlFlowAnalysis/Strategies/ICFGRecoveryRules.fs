@@ -203,6 +203,11 @@ type internal ICFGRecoveryRules<'FnCtx, 'GlCtx> =
     * IVertex<LowUIRBasicBlock>
     -> bool
 
+  /// Checks if the function of the given context never returns, whatever the
+  /// recovery finds of its code, as one that its compiler takes to return
+  /// never, although its code may return all the same.
+  abstract NeverReturns: CFGBuildingContext<'FnCtx, 'GlCtx> -> bool
+
   /// Checks if the entries of a jump table that point to the given target are
   /// holes, which lead to no code. A compiler points the entries of the cases
   /// that never come to the end of their function, and what lies there besides

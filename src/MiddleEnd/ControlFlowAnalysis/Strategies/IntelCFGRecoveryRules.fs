@@ -192,7 +192,8 @@ module private IntelCFGRecoveryRules =
 /// Represents the rules of the CFG recovery for Intel: the rules of every
 /// architecture, except that a call that 32-bit code makes only to read the PC
 /// calls no function, nor does a call to a label of its function or to a
-/// __finally block of an x86 PE image, that a call of an x86 PE image within a
+/// __finally block of an x86 PE image, that a fail-fast routine of the CRT of
+/// MSVC never returns, that a call of an x86 PE image within a
 /// __try block may raise an exception that the filter and the __except block,
 /// or the __finally block, of the block handle, that a gap
 /// that starts with int3 or with data that its function reads holds no code,
@@ -241,6 +242,13 @@ type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
     match ctx.BinHandle.File with
     | :? PEBinFile as pe -> IntelSEH.findFaultHandlers ctx pe v
     | _ -> [||]
+
+  /// Takes a fail-fast routine of the CRT of MSVC for a function that never
+  /// returns, as MSVC declares it, although its code returns on a system that
+  /// lacks __fastfail.
+  override _.NeverReturns ctx =
+    let fnAddr = ctx.FunctionAddress
+    IntelCode.isFailFastRoutine ctx.BinHandle ctx.ScanningUnit fnAddr
 
   override _.RefutesGap(ctx, gapAddr) = startsWithPaddingOrData ctx gapAddr
 

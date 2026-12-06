@@ -100,6 +100,8 @@ type internal KnownEntryRules<'FnCtx, 'GlCtx>(archRules) =
 
     member _.RefutesReturn(ctx, v) = rules.RefutesReturn(ctx, v)
 
+    member _.NeverReturns ctx = rules.NeverReturns ctx
+
     member _.IsJumpTableHole(ctx, target) = rules.IsJumpTableHole(ctx, target)
 
     member _.RefutesGap(ctx, gapAddr) = rules.RefutesGap(ctx, gapAddr)
