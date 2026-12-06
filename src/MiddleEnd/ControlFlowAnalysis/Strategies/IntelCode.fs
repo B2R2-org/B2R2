@@ -49,8 +49,10 @@ module internal IntelCode =
     ins.IsNop || (ins :?> Instruction).Opcode = Opcode.INT3
 
   /// Returns the registers that a function may read memory through as it
-  /// starts: the stack pointer, and the registers that pass arguments, ECX
-  /// and EDX for fastcall and thiscall on x86, and the four of x64.
+  /// starts: the stack pointer, the bases of FS and GS, which the system sets
+  /// for each thread, for any code to reach the block of its thread, and the
+  /// registers that pass arguments, ECX and EDX for fastcall and thiscall on
+  /// x86, and the four of x64.
   let private entryPointerRegs (hdl: BinHandle) =
     let regs =
       match hdl.ISA with
@@ -58,7 +60,9 @@ module internal IntelCode =
         [ Register.RSP; Register.RCX; Register.RDX; Register.R8; Register.R9 ]
       | _ ->
         [ Register.ESP; Register.ECX; Register.EDX ]
-    regs |> List.map Register.toRegID |> HashSet
+    Register.FSBase :: Register.GSBase :: regs
+    |> List.map Register.toRegID
+    |> HashSet
 
   /// Collects the address expressions of the loads in the given expression.
   let rec private collectLoadAddrs acc e =

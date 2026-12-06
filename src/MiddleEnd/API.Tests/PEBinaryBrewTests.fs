@@ -320,6 +320,20 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x401030UL fns.Addresses)
 
   [<TestMethod>]
+  member _.``A function that first reads through FS starts there``() =
+    (* As code that reads a variable local to its thread does, the function
+       at 0x401030, which nothing calls, reads memory through FS as it starts,
+       which the system sets to the block of the thread for all its code. *)
+    let fns =
+      [ "ff259c204000" (* 0x401020: jmp [__imp_puts] *)
+        String.replicate 10 "cc" (* int3 *)
+        "64a12c000000" (* 0x401030: mov eax,fs:[0x2c] *)
+        "8b00" (* mov eax,[eax] *)
+        "c3" ] (* ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(true, Seq.contains 0x401030UL fns.Addresses)
+
+  [<TestMethod>]
   member _.``A function past code left after exit starts there``() =
     (* As MSVC does past a call to _bfd_abort, which only GCC knows to return
        never, the function at 0x401020 keeps code past its call to exit that
