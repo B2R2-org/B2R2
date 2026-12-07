@@ -36,11 +36,11 @@ open B2R2.MiddleEnd.ControlFlowAnalysis
 open B2R2.RearEnd.BinExplore
 
 type MainWindow<'FnCtx, 'GlCtx>
-  public(arbiter: Arbiter<'FnCtx, 'GlCtx>, useDarkTheme) as this =
+  public(arbiter: Arbiter<'FnCtx, 'GlCtx>, theme, recent) as this =
   inherit HostWindow()
 
   let init () =
-    let themeMode = if useDarkTheme then Builtin Dark else Builtin Light
+    let themeMode = Builtin theme
     let customThemes = Map.empty
     let rootPane = Pane.createLeaf ()
     { Binaries = Map.empty
@@ -49,6 +49,7 @@ type MainWindow<'FnCtx, 'GlCtx>
       BinaryListHeight = None
       SelectedBinaryID = None
       BinaryLoads = []
+      RecentBinaries = recent
       RootPane = rootPane
       FocusedPaneID = Some rootPane.ID
       DraggingTab = None

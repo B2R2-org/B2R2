@@ -34,14 +34,22 @@ type App<'FnCtx, 'GlCtx>
   public(arbiter: Arbiter<'FnCtx, 'GlCtx>, useDarkTheme) =
   inherit Application()
 
+  let preferences = UserPreferences.load preferencePath
+
+  let theme =
+    if useDarkTheme then defaultArg preferences.Theme Dark else Light
+
   override this.Initialize() =
     this.Styles.Add(FluentTheme())
-    if useDarkTheme then this.RequestedThemeVariant <- Styling.ThemeVariant.Dark
-    else this.RequestedThemeVariant <- Styling.ThemeVariant.Light
+    this.RequestedThemeVariant <-
+      match theme with
+      | Dark -> Styling.ThemeVariant.Dark
+      | Light -> Styling.ThemeVariant.Light
 
   override this.OnFrameworkInitializationCompleted() =
     match this.ApplicationLifetime with
     | :? IClassicDesktopStyleApplicationLifetime as desktopLifetime ->
-      desktopLifetime.MainWindow <- MainWindow(arbiter, useDarkTheme)
+      let recent = UserPreferences.recentBinaries preferences
+      desktopLifetime.MainWindow <- MainWindow(arbiter, theme, recent)
     | _ ->
       ()

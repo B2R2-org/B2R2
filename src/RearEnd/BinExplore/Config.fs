@@ -25,7 +25,16 @@
 [<AutoOpen>]
 module internal B2R2.RearEnd.BinExplore.Config
 
+open System
+open System.IO
+
 let encoding = System.Text.Encoding.UTF8
+
+let preferencePath =
+  let folder = Environment.SpecialFolder.LocalApplicationData
+  let options = Environment.SpecialFolderOption.DoNotVerify
+  let directory = Environment.GetFolderPath(folder, options)
+  Path.Combine(directory, "B2R2", "BinExplore", "b2r2.json")
 
 let [<Literal>] DefaultPrompt = "B2R2> "
 
