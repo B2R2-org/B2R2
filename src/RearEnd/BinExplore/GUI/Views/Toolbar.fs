@@ -27,11 +27,15 @@ module B2R2.RearEnd.BinExplore.GUI.Toolbar
 open System
 open Avalonia
 open Avalonia.Controls
+open Avalonia.Controls.Documents
 open Avalonia.Controls.Primitives
+open Avalonia.Controls.Primitives.PopupPositioning
+open Avalonia.Data
 open Avalonia.Input
 open Avalonia.Layout
 open Avalonia.Media
 open Avalonia.FuncUI
+open Avalonia.FuncUI.Builder
 open Avalonia.FuncUI.DSL
 open Avalonia.FuncUI.Types
 open B2R2.FrontEnd.BinLifter
@@ -54,6 +58,7 @@ let private mkIcon (img: IImage) size =
 /// The search box component of the toolbar.
 module internal SearchBox = begin
 
+  let [<Literal>] SearchWidth = 240.0
   let [<Literal>] SearchItemHeight = 28.0
   let [<Literal>] MaxSearchResults = 50
 
@@ -367,7 +372,7 @@ module internal SearchBox = begin
   let searchInputView model dispatch localState (results: _[]) =
     let hasSearchText = not (String.IsNullOrEmpty localState.SearchText.Current)
     TextBox.create [
-      TextBox.width 240.0
+      TextBox.width SearchWidth
       TextBox.height ToolbarHeight
       TextBox.text localState.SearchText.Current
       TextBox.fontSize model.Theme.Font.Scale.Small
@@ -449,56 +454,94 @@ module internal SearchBox = begin
   let searchResultFontWeight isMatch =
     if isMatch then FontWeight.Bold else FontWeight.Regular
 
-  let searchResultDecorated model query result =
-    StringUtils.splitByMatch query result
-    |> List.map (fun (isMatch, segment) ->
-      TextBlock.create [
-        TextBlock.text segment
-        TextBlock.fontFamily model.Theme.Font.Monospace.FontFamily
-        TextBlock.foreground (searchResultColor model isMatch)
-        TextBlock.fontWeight (searchResultFontWeight isMatch)
-        TextBlock.fontSize model.Theme.Font.Monospace.FontSize
-      ] :> IView)
+  let searchResultInlines model query result =
+    let inlines = InlineCollection()
+    for isMatch, segment in StringUtils.splitByMatch query result do
+      let brush = Brush.Parse(searchResultColor model isMatch)
+      let weight = searchResultFontWeight isMatch
+      inlines.Add(Run(segment, Foreground = brush, FontWeight = weight))
+    AttrBuilder<TextBlock>.CreateProperty<InlineCollection>(
+      TextBlock.InlinesProperty,
+      inlines,
+      ValueNone
+    )
 
-  let searchResultItemView model query result =
-    StackPanel.create [
-      StackPanel.orientation Orientation.Horizontal
-      StackPanel.children (searchResultDecorated model query result)
+  let searchResultItemView model query result expanded =
+    TextBlock.create [
+      TextBlock.fontFamily model.Theme.Font.Monospace.FontFamily
+      TextBlock.fontSize model.Theme.Font.Monospace.FontSize
+      TextBlock.verticalAlignment VerticalAlignment.Center
+      searchResultInlines model query result
+      if expanded then TextBlock.textWrapping TextWrapping.Wrap
+      else TextBlock.textTrimming TextTrimming.CharacterEllipsis
     ]
+
+  let bindSearchResultHover (popup: Popup) =
+    let source = RelativeSource(AncestorType = typeof<Grid>)
+    let binding = ReflectionBinding("IsPointerOver", RelativeSource = source)
+    popup.PlacementAnchor <- PopupAnchor.TopLeft
+    popup.PlacementGravity <- PopupGravity.BottomRight
+    popup.TakesFocusFromNativeControl <- false
+    popup.Bind(Popup.IsOpenProperty, binding) |> ignore
+
+  let searchResultPreview model query result (background: string) =
+    Popup.create [
+      Popup.placement PlacementMode.AnchorAndGravity
+      Popup.minWidth SearchWidth
+      Popup.maxWidth 560.0
+      Popup.isHitTestVisible false
+      Popup.child (
+        Border.create [
+          Border.minHeight SearchItemHeight
+          Border.background background
+          Border.padding (8.0, 0.0, 8.0, 0.0)
+          Border.child (searchResultItemView model query result true)
+        ]
+      )
+    ]
+    |> View.withOutlet bindSearchResultHover
 
   let searchResultBgColor model i selectedIdx =
     if i = selectedIdx then model.Theme.Search.SelectedBackground
     else model.Theme.Search.Background
 
-  let searchResultsToButtons model dispatch localState results =
+  let searchResultRows model dispatch localState results =
     let selectedIdx = localState.SelectedIdx.Current
     let query = localState.SearchText.Current
     results
     |> Array.toList
     |> List.mapi (fun i result ->
       let patch = OnChangeOf result.Target
-      Button.create [
-          Button.height SearchItemHeight
-          Button.verticalContentAlignment VerticalAlignment.Center
-          Button.background (searchResultBgColor model i selectedIdx)
-          Button.foreground model.Theme.Search.Foreground
-          Button.borderThickness 0.0
-          Button.horizontalAlignment HorizontalAlignment.Stretch
-          Button.content (searchResultItemView model query result.Label)
-          Button.onClick (
-            onSearchItemSelect dispatch localState result.Target, patch
-          )
-      ] :> IView
-    )
+      let background = searchResultBgColor model i selectedIdx
+      let content = searchResultItemView model query result.Label false
+      Grid.create [
+        Grid.children [
+          Button.create [
+            Button.height SearchItemHeight
+            Button.verticalContentAlignment VerticalAlignment.Center
+            Button.horizontalContentAlignment HorizontalAlignment.Stretch
+            Button.background background
+            Button.foreground model.Theme.Search.Foreground
+            Button.borderThickness 0.0
+            Button.horizontalAlignment HorizontalAlignment.Stretch
+            Button.content content
+            Button.onClick (
+              onSearchItemSelect dispatch localState result.Target, patch
+            )
+          ]
+          searchResultPreview model query result.Label background
+        ]
+      ] :> IView)
 
   let searchResultListView model dispatch localState results =
     ScrollViewer.create [
       ScrollViewer.maxHeight 300.0
+      ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Disabled
       ScrollViewer.content (
         StackPanel.create [
           StackPanel.background model.Theme.Search.Background
           StackPanel.children (
-            searchResultsToButtons model dispatch localState results
+            searchResultRows model dispatch localState results
           )
         ]
       )
@@ -509,7 +552,7 @@ module internal SearchBox = begin
       Popup.isOpen (localState.IsOpen.Current && results.Length > 0)
       Popup.placement PlacementMode.Bottom
       Popup.verticalOffset 4.0
-      Popup.width 240.0
+      Popup.width SearchWidth
       Popup.isLightDismissEnabled false
       Popup.onClosed (fun _ -> localState.IsOpen.Set false)
       Popup.child (searchResultListView model dispatch localState results)
@@ -555,7 +598,7 @@ module internal SearchBox = begin
           ScrollViewer = ctx.useState None }
       let results = search model localState.SearchText.Current
       Grid.create [
-        Grid.width 240.0
+        Grid.width SearchWidth
         Grid.height ToolbarHeight
         Grid.children [
           searchInputView model dispatch localState results
