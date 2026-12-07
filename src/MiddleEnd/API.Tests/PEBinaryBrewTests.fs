@@ -353,6 +353,33 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x401040UL fns.Addresses)
 
   [<TestMethod>]
+  member _.``A function past code left after exit and a jump table starts``() =
+    (* The code that the function at 0x401020 keeps past its call to exit,
+       which never runs, goes on up to the table of its switch, which MSVC
+       lays past all of the code of the function, and int3 pads the table up
+       to a function that nothing calls. *)
+    let fns =
+      [ "83f902" (* 0x401020: cmp ecx,2 *)
+        "7707" (* ja 0x40102c *)
+        "ff248d54104000" (* jmp [ecx*4+0x401054] *)
+        "b80a000000c3" (* 0x40102c: mov eax,10; ret *)
+        "b80b000000c3" (* 0x401032: mov eax,11; ret *)
+        "6a01" (* 0x401038: push 1 *)
+        "ff1558204000" (* call [__imp_exit] *)
+        "8b4c2450" (* 0x401040: mov ecx,[esp+0x50] *)
+        "83c404" (* add esp,4 *)
+        "32c0" (* xor al,al *)
+        "5f5e5d5b" (* pop edi; pop esi; pop ebp; pop ebx *)
+        "83c44c" (* add esp,0x4c *)
+        "c3" (* ret *)
+        "0f1f00" (* nop dword [eax] *)
+        "2c1040003210400038104000" (* 0x401054: the cases *)
+        String.replicate 16 "cc" (* int3 *)
+        "b801000000c3" ] (* 0x401070: mov eax,1; ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(true, Seq.contains 0x401070UL fns.Addresses)
+
+  [<TestMethod>]
   member _.``A function past a jump through a pointer starts there``() =
     (* As the functions of BFD call the methods of their target as their tail,
        the function at 0x401020 jumps through a pointer that it reads off its

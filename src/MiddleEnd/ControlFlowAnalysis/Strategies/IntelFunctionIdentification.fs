@@ -191,6 +191,19 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       && fn.EntryPoint <= blk.Range.Min
       && blk.Range.Min < next)
 
+  /// Finds where the jump tables of the given function start from the given
+  /// end of its code on, before the given next entry: at the first of them,
+  /// as MSVC lays them past all of the code of the function, even past the
+  /// code that the recovery leaves out, such as that past a call that never
+  /// returns. Returns the given end if no table lies there.
+  let findTablesStart (fn: Function) codeEnd next =
+    let starts =
+      fn.JumpTables
+      |> Array.filter (fun t ->
+        t.NumEntries > 0 && codeEnd <= t.TableAddress && t.TableAddress < next)
+      |> Array.map _.TableAddress
+    if Array.isEmpty starts then codeEnd else Array.min starts
+
   /// Finds the jump table of the given function that lies at the given
   /// address, or past the padding there that aligns it. The first entry of a
   /// table may read as padding too, so a table where the padding would start
@@ -391,22 +404,23 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
 
   /// Finds where the function that follows the given one starts, if one does
   /// past the int3 that MSVC pads functions with, right past the code that
-  /// the given one has built and its jump tables, or the code that a call
-  /// that ends its code leaves past it and never returns to, before the next
-  /// entry, in code that no function covers: the code there has to lie at a
-  /// word boundary, as the alignment of a function asks, start cleanly, hold
-  /// no relocation, which marks data among the code, and lie where no code of
-  /// the given one may reach or reads as data, and before none of its jump
-  /// tables, which MSVC lays past all of its code. The padding may run past
-  /// the boundary that the alignment asks for, as MSVC pads x64 code with up
-  /// to six bytes more, and code that ends aligned with sixteen bytes. Jump
-  /// tables end the code of their function as well as padding does, as MSVC
-  /// lays them past all of it, so none is needed past them, nor any
-  /// alignment, as MSVC aligns nothing when it builds for size. So does a
-  /// frame that ends right past the code where no other frame starts, as
-  /// code that MSVC does not align may start right where the frame of the
-  /// code before it ends, and a ret that ends the code, past which MSVC pads
-  /// nothing when the code ends aligned or when it aligns nothing.
+  /// the given one has built and its jump tables, which may lie past code
+  /// that it leaves out, or the code that a call that ends its code leaves
+  /// past it and never returns to, before the next entry, in code that no
+  /// function covers: the code there has to lie at a word boundary, as the
+  /// alignment of a function asks, start cleanly, hold no relocation, which
+  /// marks data among the code, and lie where no code of the given one may
+  /// reach or reads as data, and before none of its jump tables, which MSVC
+  /// lays past all of its code. The padding may run past the boundary that
+  /// the alignment asks for, as MSVC pads x64 code with up to six bytes more,
+  /// and code that ends aligned with sixteen bytes. Jump tables end the code
+  /// of their function as well as padding does, as MSVC lays them past all
+  /// of it, so none is needed past them, nor any alignment, as MSVC aligns
+  /// nothing when it builds for size. So does a frame that ends right past
+  /// the code where no other frame starts, as code that MSVC does not align
+  /// may start right where the frame of the code before it ends, and a ret
+  /// that ends the code, past which MSVC pads nothing when the code ends
+  /// aligned or when it aligns nothing.
   let tryFindStartPast covered (fn: Function, next) =
     match findOwnBlocks fn next with
     | [||] ->
@@ -418,7 +432,7 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
           let ins = v.VData.Internals.LastInstruction
           ins.Address + uint64 ins.Length)
         |> Array.max
-      let tablesEnd = skipTables fn codeEnd
+      let tablesEnd = skipTables fn (findTablesStart fn codeEnd next)
       let padStart =
         if tablesEnd > codeEnd then tablesEnd else skipDeadCode own codeEnd
       let start, padding = skipInt3 next padStart 0
