@@ -34,27 +34,42 @@ open System.Threading
 
 let [<Literal>] private RecentBinariesKey = "recentBinaries"
 
+let [<Literal>] private ThemeKey = "theme"
+
 [<CLIMutable>]
 type Preferences =
   { [<JsonPropertyName(RecentBinariesKey)>]
     RecentBinaries: string array
+    [<JsonPropertyName(ThemeKey)>]
+    [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+    Theme: BuiltinTheme option
     [<JsonExtensionData>]
     Extra: Dictionary<string, JsonElement> }
 
 let [<Literal>] private MaxRecentBinaries = 10
 
 let private empty =
-  { RecentBinaries = [||]; Extra = null }
+  { RecentBinaries = [||]; Theme = None; Extra = null }
+
+let private jsonOptions =
+  JsonSerializerOptions(PropertyNamingPolicy = JsonNamingPolicy.CamelCase)
+
+let private discardInvalid<'T> (preferences: JsonObject) (key: string) =
+  try
+    preferences[key].Deserialize<'T>(jsonOptions) |> ignore
+  with :? JsonException ->
+    preferences.Remove key |> ignore
 
 let private deserialize (json: string) =
   try
-    let preferences = JsonSerializer.Deserialize<Preferences> json
+    let preferences = JsonSerializer.Deserialize<Preferences>(json, jsonOptions)
     if isNull (box preferences) then empty else preferences
   with :? JsonException ->
     match JsonNode.Parse json with
     | :? JsonObject as preferences ->
-      preferences.Remove RecentBinariesKey |> ignore
-      preferences.Deserialize<Preferences>()
+      discardInvalid<string array> preferences RecentBinariesKey
+      discardInvalid<BuiltinTheme option> preferences ThemeKey
+      preferences.Deserialize<Preferences>(jsonOptions)
     | _ ->
       empty
 
@@ -72,7 +87,7 @@ let private addRecent path recent =
   |> List.insertAt 0 path
   |> List.truncate MaxRecentBinaries
 
-let private readRecent preferences =
+let internal recentBinaries preferences =
   match preferences.RecentBinaries with
   | null ->
     []
@@ -86,16 +101,17 @@ let private readRecent preferences =
 
 let internal load path =
   try
-    readFile path |> readRecent
+    readFile path
   with
   | :? IOException
-  | :? UnauthorizedAccessException -> []
+  | :? UnauthorizedAccessException -> empty
 
 let private writeFile (path: string) (preferences: Preferences) =
   let tempPath = $"{path}.{Guid.NewGuid():N}.tmp"
   Directory.CreateDirectory(Path.GetDirectoryName path) |> ignore
   try
-    File.WriteAllText(tempPath, JsonSerializer.Serialize preferences)
+    let json = JsonSerializer.Serialize(preferences, jsonOptions)
+    File.WriteAllText(tempPath, json)
     File.Move(tempPath, path, true)
   finally
     File.Delete tempPath
@@ -104,9 +120,7 @@ let private tryAcquire (mutex: Mutex) =
   try mutex.WaitOne(250)
   with :? AbandonedMutexException -> true
 
-/// Write the user preferences to a file. If the file is locked by another
-/// process, it waits until acquiring the lock. If it fails, it will call the
-/// onTimeout.
+/// Waits up to 250 ms for the named mutex and runs the corresponding callback.
 let private withPreferencesLock onAcquired onTimeout =
   use mutex = new Mutex(false, "B2R2.BinExplore.UserPreferences")
   if tryAcquire mutex then
@@ -115,9 +129,15 @@ let private withPreferencesLock onAcquired onTimeout =
   else
     onTimeout ()
 
-let private updateFile path opened recent =
-  let preferences = readFile path
-  let stored = readRecent preferences
+let private updatePreferences path update fallback =
+  try
+    withPreferencesLock (fun () -> update (readFile path)) fallback
+  with
+  | :? IOException
+  | :? UnauthorizedAccessException -> fallback ()
+
+let private updateRecent path opened recent preferences =
+  let stored = recentBinaries preferences
   let updated = List.foldBack addRecent (opened @ stored) recent
   if updated = stored then
     stored
@@ -129,10 +149,18 @@ let internal record path opened recent =
   if List.isEmpty opened then
     recent
   else
-    let defaultCase = List.foldBack addRecent opened recent
-    try
-      withPreferencesLock (fun () -> updateFile path opened recent)
-                          (fun () -> defaultCase)
-    with
-    | :? IOException
-    | :? UnauthorizedAccessException -> defaultCase
+    let update = updateRecent path opened recent
+    let fallback () = List.foldBack addRecent opened recent
+    updatePreferences path update fallback
+
+let internal saveTheme path mode =
+  match mode with
+  | Builtin theme ->
+    let update preferences =
+      if preferences.Theme = Some theme then
+        ()
+      else
+        writeFile path { preferences with Theme = Some theme }
+    updatePreferences path update ignore
+  | Custom _ ->
+    ()

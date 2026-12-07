@@ -1517,6 +1517,7 @@ let private applyThemeVariant (window: Window) mode =
 let setThemeMode window arbiter model mode =
   let arbiter: Arbiter<_, _> = arbiter
   applyThemeVariant window mode
+  UserPreferences.saveTheme preferencePath mode
   let theme = Theme.resolve mode model.CustomThemes
   let binaries =
     model.Binaries
