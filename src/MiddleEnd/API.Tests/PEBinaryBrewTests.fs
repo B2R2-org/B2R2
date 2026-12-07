@@ -413,6 +413,23 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x140001690UL fns.Addresses)
 
   [<TestMethod>]
+  member _.``An x64 function whose first instruction heads a loop starts``() =
+    (* MSVC starts the function at 0x140001690, which nothing calls, with
+       xchg ax,ax, as its first instruction heads a loop, so that a hot patch,
+       which writes over the first two bytes of a function, leaves the loop
+       alone. *)
+    let bytes =
+      [ "33c0c3" (* 0x140001680: xor eax,eax; ret *)
+        String.replicate 13 "cc" (* int3 *)
+        "6690" (* 0x140001690: xchg ax,ax *)
+        "ffc9" (* 0x140001692: dec ecx *)
+        "75fc" (* jne 0x140001692 *)
+        "c3" ] (* ret *)
+      |> withLeafCode <| readZippedPE "pe_x64"
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    Assert.AreEqual<bool>(true, Seq.contains 0x140001690UL fns.Addresses)
+
+  [<TestMethod>]
   member _.``A function right where a frame ends starts there``() =
     (* The frame of the function at 0x140001660 ends right past its ret, at
        0x14000167b, where leaf code that nothing calls starts with no padding

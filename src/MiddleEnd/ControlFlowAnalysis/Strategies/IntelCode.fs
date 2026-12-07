@@ -48,6 +48,19 @@ module internal IntelCode =
   let isPadding (ins: IInstruction) =
     ins.IsNop || (ins :?> Instruction).Opcode = Opcode.INT3
 
+  /// Tells whether the instruction is the nop of two bytes, xchg ax,ax, that
+  /// MSVC starts a function of x64 with when its first instruction heads a
+  /// loop, so that a hot patch, which writes over the first two bytes of a
+  /// function, leaves the loop alone.
+  let private isHotPatchNop (hdl: BinHandle) (ins: IInstruction) =
+    match hdl.ISA with
+    | X64 ->
+      hdl.File.Format = BinFile.FileFormat.PEBinary
+      && ins.IsNop
+      && ins.Length = 2u
+    | _ ->
+      false
+
   /// Returns the registers that a function may read memory through as it
   /// starts: the stack pointer, the bases of FS and GS, which the system sets
   /// for each thread, for any code to reach the block of its thread, and the
@@ -179,10 +192,11 @@ module internal IntelCode =
         false
 
   /// Tells whether the code at the given address may start a function: it is
-  /// no padding, and its first block checks out, as checkLead tells.
+  /// no padding, but for the nop that guards a loop from a hot patch, and its
+  /// first block checks out, as checkLead tells.
   let startsCleanly hdl (lu: LiftingUnit) addr =
     match lu.TryParseInstruction(addr: Addr) with
-    | Ok ins when not (isPadding ins) ->
+    | Ok ins when not (isPadding ins) || isHotPatchNop hdl ins ->
       let allowed = entryPointerRegs hdl
       let written = HashSet<RegisterID>()
       let temps = Dictionary<int, RegisterSet>()
