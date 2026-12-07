@@ -686,6 +686,32 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x401524UL fns.Addresses)
 
   [<TestMethod>]
+  member _.``The bytes indexing a table end at the nop aligning another``() =
+    (* The bytes that pick the entry of the first table of the function at
+       0x401020 end where the nop that aligns its second table starts, whose
+       first byte, 0x0f, picks one of the sixteen entries of the first too. *)
+    let fns =
+      [ "83f910" (* 0x401020: cmp ecx,16 *)
+        "7720" (* ja 0x401045 *)
+        "0fb6818c104000" (* movzx eax,byte [ecx+0x40108c] *)
+        "ff24854c104000" (* jmp [eax*4+0x40104c] *)
+        "83fa01" (* 0x401033: cmp edx,1 *)
+        "770d" (* ja 0x401045 *)
+        "ff2495a0104000" (* jmp [edx*4+0x4010a0] *)
+        "b80a000000c3" (* 0x40103f: mov eax,10; ret *)
+        "b80b000000c3" (* 0x401045: mov eax,11; ret *)
+        "90" (* nop *)
+        "33104000" (* 0x40104c: the cases of ECX *)
+        String.replicate 15 "3f104000"
+        "000102030405060708090a0b0c0d0e0f01" (* 0x40108c: the case of ECX *)
+        "0f1f00" (* nop dword [eax] *)
+        "3f10400045104000" (* 0x4010a0: the cases of EDX *)
+        String.replicate 8 "cc" (* int3 *)
+        "b801000000c3" ] (* 0x4010b0: mov eax,1; ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(true, Seq.contains 0x4010b0UL fns.Addresses)
+
+  [<TestMethod>]
   member _.``Bytes indexing a table for biased cases start no function``() =
     (* The cases of the switch of the function at 0x401020 start at five, and
        its movzx takes them out of the displacement, which then holds no

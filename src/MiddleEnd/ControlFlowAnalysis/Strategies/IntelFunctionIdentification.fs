@@ -219,12 +219,21 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       && blk.LastInstruction.Address = table.InsAddr
       && blk.Instructions |> Array.exists IntelCode.readsByteByDisplacement)
 
+  /// Tells whether a jump table of the given function starts at the given
+  /// address, or past the padding there that aligns it with the size of its
+  /// entries, which is shorter than an entry.
+  let startsTableAt (fn: Function) (addr: Addr) =
+    fn.JumpTables
+    |> Array.exists (fun t ->
+      addr <= t.TableAddress && t.TableAddress < addr + uint64 t.EntrySize)
+    && Option.isSome (tryFindTable fn addr)
+
   /// Skips the bytes from the given address on that each pick one of the
   /// entries of the given jump table, up to where another table of the given
-  /// function starts, whose first byte may pick one too.
+  /// function starts, or the padding that aligns it, whose first byte may
+  /// pick one too, as 0x0f of a nop does.
   let rec skipIndices (fn: Function) (table: JmpTableInfo) (addr: Addr) =
-    let startsTable =
-      fn.JumpTables |> Array.exists (fun t -> t.TableAddress = addr)
+    let startsTable = startsTableAt fn addr
     match hdl.TryReadUInt(addr, 1) with
     | Ok idx when idx < uint64 table.NumEntries && not startsTable ->
       skipIndices fn table (addr + 1UL)
