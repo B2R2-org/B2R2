@@ -160,8 +160,7 @@ let private menuView model dispatch =
             MenuItem.foreground model.Theme.Menu.ItemForeground
             MenuItem.toggleType MenuItemToggleType.Radio
             MenuItem.isChecked (isCustomSelected model)
-            MenuItem.onClick (fun _ ->
-              dispatch (UpdateStatusMsg "Not implemented yet."))
+            MenuItem.isEnabled false
           ]
         ]
       ]
