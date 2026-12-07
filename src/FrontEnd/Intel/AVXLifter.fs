@@ -110,18 +110,22 @@ let private vexedScalarFPBinOp (ins: Instruction) bld sz op =
     fillZeroFromVLToMaxVL bld dst (getOperationSize ins) 512
   }
 
-let vsqrtps ins bld =
+/// Takes the square root element by element, which is what brings the write
+/// mask, the embedded broadcast and every width with it.
+let private vsqrtPacked ins bld packSz =
   lift bld ins {
     let oprSize = getOperationSize ins
-    let packNum = 64<rt> / 32<rt>
+    let packNum = 64<rt> / packSz
     let struct (dst, src) = getTwoOprs ins
-    let src = transOprToArr ins bld false 32<rt> packNum oprSize src
+    let src = transOprToArr ins bld false packSz packNum oprSize src
     let result = Array.map (AST.unop UnOpType.FSQRT) src
-    assignEVEXPacked ins bld 32<rt> oprSize dst result
+    assignEVEXPacked ins bld packSz oprSize dst result
     fillZeroFromVLToMaxVL bld dst oprSize 512
   }
 
-let vsqrtpd ins bld =
+let vsqrtps ins bld = vsqrtPacked ins bld 32<rt>
+
+let private vsqrtpdVEX ins bld =
   lift bld ins {
     let struct (dst, src) = getTwoOprs ins
     let oprSz = getOperationSize ins
@@ -146,41 +150,69 @@ let vsqrtpd ins bld =
     fillZeroFromVLToMaxVL bld dst oprSz 512
   }
 
-/// A VEX form whose operation is answered by a host call, over one 128-bit
-/// lane or two: the call takes a lane at a time, so a 256-bit form makes two
-/// of them and the lanes share nothing. A VEX.128 form clears everything above
-/// the lane it writes.
-///
-/// The AES rounds and the field multiply are both of this shape, and both make
-/// the same call the legacy encodings make.
-let private vexLaneCall (ins: Instruction) bld name =
+/// VSQRTPD reads whole quadwords in its VEX forms. An EVEX form takes its
+/// elements one by one, as VSQRTPS does, since the mask, the broadcast and the
+/// 512-bit width all come with EVEX.
+let vsqrtpd ins bld =
+  if isEVEXEncoded ins then vsqrtPacked ins bld 64<rt>
+  else vsqrtpdVEX ins bld
+
+/// Reads the 64-bit pieces of a vector operand of the given width, low piece
+/// first.
+let private piecesOf ins bld oprSz opr =
+  match oprSz with
+  | 128<rt> ->
+    let struct (oB, oA) = transOpr128 ins bld false opr
+    [| oA; oB |]
+  | 256<rt> ->
+    let struct (oD, oC, oB, oA) = transOpr256 ins bld false opr
+    [| oA; oB; oC; oD |]
+  | 512<rt> ->
+    let struct (oH, oG, oF, oE, oD, oC, oB, oA) =
+      transOpr512 ins bld false opr
+    [| oA; oB; oC; oD; oE; oF; oG; oH |]
+  | _ ->
+    raise InvalidOperandSizeException
+
+/// Reads the 128-bit lanes of a vector operand of the given width, low lane
+/// first. An embedded broadcast reads one quadword, and every piece is it.
+let private lanesOf (ins: Instruction) bld oprSz opr =
+  let p =
+    match opr, ins.BroadcastElemSize with
+    | OprMem _, ValueSome _ -> transOprToArr ins bld false 64<rt> 1 oprSz opr
+    | _ -> piecesOf ins bld oprSz opr
+  Array.init (p.Length / 2) (fun i -> AST.concat p[2 * i + 1] p[2 * i])
+
+/// Calls name on each 128-bit lane: each call takes the lane of both sources,
+/// then the arguments every lane shares, and the lanes share nothing else.
+/// Gives back the temporaries the lanes went to, low lane first.
+let private callLanes ins bld name oprSz s1 s2 shared =
+  let a = lanesOf ins bld oprSz s1
+  let b = lanesOf ins bld oprSz s2
+  let t = Array.init a.Length (fun _ -> tmpVar bld 128<rt>)
+  for i in 0 .. t.Length - 1 do
+    append bld { direct t[i] := AST.app name (a[i] :: b[i] :: shared) 128<rt> }
+  t
+
+/// Lifts a form whose operation a host call answers per 128-bit lane, and
+/// which writes every lane it computes. Whatever lies above the vector length
+/// comes back zero.
+let private laneCalls (ins: Instruction) bld name dst s1 s2 shared =
   lift bld ins {
-    let struct (dst, src1, src2) = getThreeOprs ins
     let oprSz = getOperationSize ins
-    match oprSz with
-    | 128<rt> ->
-      let struct (dstB, dstA) = transOpr128 ins bld false dst
-      let struct (aB, aA) = transOpr128 ins bld false src1
-      let struct (bB, bA) = transOpr128 ins bld false src2
-      let t = tmpVar bld 128<rt>
-      direct t := AST.app name [ AST.concat aB aA; AST.concat bB bA ] 128<rt>
-      direct dstA := AST.xtlo 64<rt> t
-      direct dstB := AST.xthi 64<rt> t
-    | 256<rt> ->
-      let struct (dstD, dstC, dstB, dstA) = transOpr256 ins bld false dst
-      let struct (a4, a3, a2, a1) = transOpr256 ins bld false src1
-      let struct (b4, b3, b2, b1) = transOpr256 ins bld false src2
-      let struct (lo, hi) = tmpVars2 bld 128<rt>
-      direct lo := AST.app name [ AST.concat a2 a1; AST.concat b2 b1 ] 128<rt>
-      direct hi := AST.app name [ AST.concat a4 a3; AST.concat b4 b3 ] 128<rt>
-      direct dstA := AST.xtlo 64<rt> lo
-      direct dstB := AST.xthi 64<rt> lo
-      direct dstC := AST.xtlo 64<rt> hi
-      direct dstD := AST.xthi 64<rt> hi
-    | _ ->
-      raise InvalidOperandSizeException
+    let t = callLanes ins bld name oprSz s1 s2 shared
+    let d = piecesOf ins bld oprSz dst
+    for i in 0 .. t.Length - 1 do
+      direct d[2 * i] := AST.xtlo 64<rt> t[i]
+      direct d[2 * i + 1] := AST.xthi 64<rt> t[i]
     fillZeroFromVLToMaxVL bld dst oprSz 512
   }
+
+/// Lifts the AES rounds, a call per lane each, which is the same call the
+/// legacy encodings make.
+let private vexLaneCall (ins: Instruction) bld name =
+  let struct (dst, src1, src2) = getThreeOprs ins
+  laneCalls ins bld name dst src1 src2 []
 
 let vaesenc ins bld = vexLaneCall ins bld "AESENC"
 
@@ -190,43 +222,32 @@ let vaesdec ins bld = vexLaneCall ins bld "AESDEC"
 
 let vaesdeclast ins bld = vexLaneCall ins bld "AESDECLAST"
 
-/// The GFNI affine transforms in their VEX forms: a call per 128-bit lane,
-/// each lane meeting the matrix quadwords of its own lane, with the immediate
-/// the same throughout.
-let private vgfniAffine (ins: Instruction) bld name =
-  lift bld ins {
-    let struct (dst, s1, s2, imm) = getDstSrcsImm ins
-    let oprSz = getOperationSize ins
-    let control = numU64 (uint64 (getImmValue imm) &&& 0xFFUL) 8<rt>
-    match oprSz with
-    | 128<rt> ->
-      let struct (dstB, dstA) = transOpr128 ins bld false dst
-      let struct (aB, aA) = transOpr128 ins bld false s1
-      let struct (bB, bA) = transOpr128 ins bld false s2
-      let t = tmpVar bld 128<rt>
-      let args = [ AST.concat aB aA; AST.concat bB bA; control ]
-      direct t := AST.app name args 128<rt>
-      direct dstA := AST.xtlo 64<rt> t
-      direct dstB := AST.xthi 64<rt> t
-    | 256<rt> ->
-      let struct (dstD, dstC, dstB, dstA) = transOpr256 ins bld false dst
-      let struct (a4, a3, a2, a1) = transOpr256 ins bld false s1
-      let struct (b4, b3, b2, b1) = transOpr256 ins bld false s2
-      let struct (lo, hi) = tmpVars2 bld 128<rt>
-      let loArgs = [ AST.concat a2 a1; AST.concat b2 b1; control ]
-      let hiArgs = [ AST.concat a4 a3; AST.concat b4 b3; control ]
-      direct lo := AST.app name loArgs 128<rt>
-      direct hi := AST.app name hiArgs 128<rt>
-      direct dstA := AST.xtlo 64<rt> lo
-      direct dstB := AST.xthi 64<rt> lo
-      direct dstC := AST.xtlo 64<rt> hi
-      direct dstD := AST.xthi 64<rt> hi
-    | _ ->
-      raise InvalidOperandSizeException
-    fillZeroFromVLToMaxVL bld dst oprSz 512
-  }
+/// Lifts a GFNI form, a call per lane as laneCalls makes. Its EVEX forms take
+/// an opmask, which picks bytes: under one, each lane goes to the destination
+/// a byte at a time.
+let private gfniLaneCalls (ins: Instruction) bld name dst s1 s2 shared =
+  if (opMaskVar bld ins).IsNone then
+    laneCalls ins bld name dst s1 s2 shared
+  else
+    lift bld ins {
+      let oprSz = getOperationSize ins
+      let t = callLanes ins bld name oprSz s1 s2 shared
+      let bytesOf v = Array.init 16 (fun i -> AST.extract v 8<rt> (8 * i))
+      assignEVEXPacked ins bld 8<rt> oprSz dst (Array.collect bytesOf t)
+      fillZeroFromVLToMaxVL bld dst oprSz 512
+    }
 
-let vgf2p8mulb ins bld = vexLaneCall ins bld "GF2P8MULB"
+/// Lifts the GFNI affine transforms: a call per lane, each lane meeting the
+/// matrix quadwords of its own lane, with the immediate the same throughout.
+let private vgfniAffine (ins: Instruction) bld name =
+  let struct (dst, s1, s2, imm) = getDstSrcsImm ins
+  let control = numU64 (uint64 (getImmValue imm) &&& 0xFFUL) 8<rt>
+  gfniLaneCalls ins bld name dst s1 s2 [ control ]
+
+/// Lifts VGF2P8MULB, the byte multiply in the field AES is built on.
+let vgf2p8mulb ins bld =
+  let struct (dst, src1, src2) = getThreeOprs ins
+  gfniLaneCalls ins bld "GF2P8MULB" dst src1 src2 []
 
 let vgf2p8affineqb ins bld = vgfniAffine ins bld "GF2P8AFFINEQB"
 
@@ -262,40 +283,12 @@ let vaeskeygenassist (ins: Instruction) bld =
     fillZeroFromVLToMaxVL bld dst 128<rt> 512
   }
 
-/// VPCLMULQDQ: the carry-less multiply over one lane or two, its immediate
-/// picking a quadword from each source within every lane it runs on.
+/// Lifts VPCLMULQDQ, the carry-less multiply, as a call per 128-bit lane: its
+/// immediate picks a quadword from each source within every lane it runs on.
 let vpclmulqdq (ins: Instruction) bld =
-  lift bld ins {
-    let struct (dst, src1, src2, imm) = getFourOprs ins
-    let oprSz = getOperationSize ins
-    let control = numU64 (uint64 (getImmValue imm) &&& 0x11UL) 8<rt>
-    match oprSz with
-    | 128<rt> ->
-      let struct (dstB, dstA) = transOpr128 ins bld false dst
-      let struct (aB, aA) = transOpr128 ins bld false src1
-      let struct (bB, bA) = transOpr128 ins bld false src2
-      let t = tmpVar bld 128<rt>
-      let args = [ AST.concat aB aA; AST.concat bB bA; control ]
-      direct t := AST.app "PCLMULQDQ" args 128<rt>
-      direct dstA := AST.xtlo 64<rt> t
-      direct dstB := AST.xthi 64<rt> t
-    | 256<rt> ->
-      let struct (dstD, dstC, dstB, dstA) = transOpr256 ins bld false dst
-      let struct (a4, a3, a2, a1) = transOpr256 ins bld false src1
-      let struct (b4, b3, b2, b1) = transOpr256 ins bld false src2
-      let struct (lo, hi) = tmpVars2 bld 128<rt>
-      let loArgs = [ AST.concat a2 a1; AST.concat b2 b1; control ]
-      let hiArgs = [ AST.concat a4 a3; AST.concat b4 b3; control ]
-      direct lo := AST.app "PCLMULQDQ" loArgs 128<rt>
-      direct hi := AST.app "PCLMULQDQ" hiArgs 128<rt>
-      direct dstA := AST.xtlo 64<rt> lo
-      direct dstB := AST.xthi 64<rt> lo
-      direct dstC := AST.xtlo 64<rt> hi
-      direct dstD := AST.xthi 64<rt> hi
-    | _ ->
-      raise InvalidOperandSizeException
-    fillZeroFromVLToMaxVL bld dst oprSz 512
-  }
+  let struct (dst, src1, src2, imm) = getFourOprs ins
+  let control = numU64 (uint64 (getImmValue imm) &&& 0x11UL) 8<rt>
+  laneCalls ins bld "PCLMULQDQ" dst src1 src2 [ control ]
 
 let private vsqrts (ins: Instruction) bld sz =
   lift bld ins {
@@ -512,7 +505,23 @@ let vmovups ins bld = buildVectorMove ins bld 32<rt>
 
 let vmovupd ins bld = buildVectorMove ins bld 64<rt>
 
-let vmovddup (ins: Instruction) bld =
+/// Lifts an EVEX form of VMOVDDUP, VMOVSHDUP or VMOVSLDUP element by element:
+/// each element copies the source element `pick` names, and the mask and the
+/// 512-bit width come with it. A source in memory is read at its own width,
+/// which for the 128-bit VMOVDDUP is the one quadword it duplicates.
+let private dupEVEX (ins: Instruction) bld packSz pick =
+  lift bld ins {
+    let oprSize = getOperationSize ins
+    let packNum = 64<rt> / packSz
+    let struct (dst, src) = getTwoOprs ins
+    let srcSz = if isMemOpr src then src.Size else oprSize
+    let s = transOprToArr ins bld true packSz packNum srcSz src
+    let result = Array.init (oprSize / packSz) (fun i -> s[pick i])
+    assignEVEXPacked ins bld packSz oprSize dst result
+    fillZeroFromVLToMaxVL bld dst oprSize 512
+  }
+
+let private vmovddupVEX (ins: Instruction) bld =
   lift bld ins {
     let struct (dst, src) = getTwoOprs ins
     let oprSize = getOperationSize ins
@@ -535,6 +544,10 @@ let vmovddup (ins: Instruction) bld =
       raise InvalidOperandSizeException
     fillZeroFromVLToMaxVL bld dst oprSize 512
   }
+
+let vmovddup ins bld =
+  if isEVEXEncoded ins then dupEVEX ins bld 64<rt> (fun i -> i &&& ~~~1)
+  else vmovddupVEX ins bld
 
 let vmovntps ins bld = buildMove ins bld
 
@@ -678,7 +691,7 @@ let vmovsd (ins: Instruction) bld =
   | _ ->
     raise InvalidOperandException
 
-let vmovshdup ins bld =
+let private vmovshdupVEX ins bld =
   lift bld ins {
     let struct (dst, src) = getTwoOprs ins
     let oprSize = getOperationSize ins
@@ -708,7 +721,11 @@ let vmovshdup ins bld =
     fillZeroFromVLToMaxVL bld dst oprSize 512
   }
 
-let vmovsldup ins bld =
+let vmovshdup ins bld =
+  if isEVEXEncoded ins then dupEVEX ins bld 32<rt> (fun i -> i ||| 1)
+  else vmovshdupVEX ins bld
+
+let private vmovsldupVEX ins bld =
   lift bld ins {
     let struct (dst, src) = getTwoOprs ins
     let oprSize = getOperationSize ins
@@ -737,6 +754,10 @@ let vmovsldup ins bld =
       raise InvalidOperandSizeException
     fillZeroFromVLToMaxVL bld dst oprSize 512
   }
+
+let vmovsldup ins bld =
+  if isEVEXEncoded ins then dupEVEX ins bld 32<rt> (fun i -> i &&& ~~~1)
+  else vmovsldupVEX ins bld
 
 let vmovss (ins: Instruction) bld =
   match ins.Operands with
@@ -793,206 +814,60 @@ let private vshufLanes512 bld pNum packSz imm8 (src1, tmpSrc2) =
     copyLanes bld parts[i] src ((((imm8 >>> (i * 2)) &&& 0b11L) |> int) * pNum)
   Array.concat parts
 
-let private doShuf bld cond dst e1 e2 =
-  append bld {
-    direct dst := AST.num0 32<rt>
-    direct dst := AST.ite (cond == AST.num0 8<rt>) (AST.xtlo 32<rt> e1) dst
-    direct dst := AST.ite (cond == AST.num1 8<rt>) (AST.xthi 32<rt> e1) dst
-    direct dst := AST.ite (cond == numI32 2 8<rt>) (AST.xtlo 32<rt> e2) dst
-    direct dst := AST.ite (cond == numI32 3 8<rt>) (AST.xthi 32<rt> e2) dst
-  }
-
-let private makeShufCond imm shfAmt =
-  ((AST.xtlo 8<rt> imm) >> (numI32 shfAmt 8<rt>)) .& (numI32 0b11 8<rt>)
-
-let vshufps (ins: Instruction) bld =
+/// Lifts VSHUFPS or VSHUFPD element by element: both sources are read before
+/// the destination is written, which matters when the destination is one of
+/// them, and the mask, the broadcast and the 512-bit width come with it. The
+/// immediate is known, so the picking is done here and the IR names the chosen
+/// elements alone.
+let private shufPacked (ins: Instruction) bld packSz pick =
   lift bld ins {
+    let oprSize = getOperationSize ins
+    let packNum = 64<rt> / packSz
     let struct (dst, src1, src2, imm) = getFourOprs ins
-    let imm = transOpr ins bld false imm
-    let oprSize = getOperationSize ins
-    match oprSize with
-    | 128<rt> ->
-      let struct (dstB, dstA) = transOpr128 ins bld false dst
-      let struct (sr1B, sr1A) = transOpr128 ins bld true src1
-      let struct (sr2B, sr2A) = transOpr128 ins bld true src2
-      doShuf bld (makeShufCond imm 0) (AST.xtlo 32<rt> dstA) sr1A sr1B
-      doShuf bld (makeShufCond imm 2) (AST.xthi 32<rt> dstA) sr1A sr1B
-      doShuf bld (makeShufCond imm 4) (AST.xtlo 32<rt> dstB) sr2A sr2B
-      doShuf bld (makeShufCond imm 6) (AST.xthi 32<rt> dstB) sr2A sr2B
-    | 256<rt> ->
-      let struct (dstD, dstC, dstB, dstA) =
-        transOpr256 ins bld false dst
-      let struct (sr1D, sr1C, sr1B, sr1A) =
-        transOpr256 ins bld true src1
-      let struct (sr2D, sr2C, sr2B, sr2A) =
-        transOpr256 ins bld true src2
-      doShuf bld (makeShufCond imm 0) (AST.xtlo 32<rt> dstA) sr1A sr1B
-      doShuf bld (makeShufCond imm 2) (AST.xthi 32<rt> dstA) sr1A sr1B
-      doShuf bld (makeShufCond imm 4) (AST.xtlo 32<rt> dstB) sr2A sr2B
-      doShuf bld (makeShufCond imm 6) (AST.xthi 32<rt> dstB) sr2A sr2B
-      doShuf bld (makeShufCond imm 0) (AST.xtlo 32<rt> dstC) sr1C sr1D
-      doShuf bld (makeShufCond imm 2) (AST.xthi 32<rt> dstC) sr1C sr1D
-      doShuf bld (makeShufCond imm 4) (AST.xtlo 32<rt> dstD) sr2C sr2D
-      doShuf bld (makeShufCond imm 6) (AST.xthi 32<rt> dstD) sr2C sr2D
-    | _ ->
-      raise InvalidOperandSizeException
+    let a = transOprToArr ins bld true packSz packNum oprSize src1
+    let b = transOprToArr ins bld true packSz packNum oprSize src2
+    let result = pick (getImmValue imm) a b
+    assignEVEXPacked ins bld packSz oprSize dst result
     fillZeroFromVLToMaxVL bld dst oprSize 512
   }
 
-let vshufpd (ins: Instruction) bld =
-  lift bld ins {
-    let struct (dst, src1, src2, imm) = getFourOprs ins
-    let imm = transOpr ins bld false imm
-    let cond1 = AST.xtlo 1<rt> imm
-    let cond2 = AST.extract imm 1<rt> 1
-    let cond3 = AST.extract imm 1<rt> 2
-    let cond4 = AST.extract imm 1<rt> 3
-    let oprSize = getOperationSize ins
-    match oprSize with
-    | 128<rt> ->
-      let struct (dstB, dstA) = transOpr128 ins bld false dst
-      let struct (src1B, src1A) = transOpr128 ins bld true src1
-      let struct (src2B, src2A) = transOpr128 ins bld true src2
-      direct dstA := AST.ite cond1 src1B src1A
-      direct dstB := AST.ite cond2 src2B src2A
-    | 256<rt> ->
-      let struct (dstD, dstC, dstB, dstA) =
-        transOpr256 ins bld false dst
-      let struct (sr1D, sr1C, sr1B, sr1A) =
-        transOpr256 ins bld true src1
-      let struct (sr2D, sr2C, sr2B, sr2A) =
-        transOpr256 ins bld true src2
-      direct dstA := AST.ite cond1 sr1B sr1A
-      direct dstB := AST.ite cond2 sr2B sr2A
-      direct dstC := AST.ite cond3 sr1D sr1C
-      direct dstD := AST.ite cond4 sr2D sr2C
-    | _ ->
-      raise InvalidOperandSizeException
-    fillZeroFromVLToMaxVL bld dst oprSize 512
-  }
+/// Picks the elements of VSHUFPS. Each 128-bit lane takes its two low elements
+/// from the first source and its two high ones from the second, each chosen by
+/// a two-bit field of the immediate, which every lane reads alike.
+let private shufpsPick (imm: int64) (a: Expr[]) (b: Expr[]) =
+  Array.init a.Length (fun i ->
+    let lane = i / 4 * 4
+    let sel = int (imm >>> (2 * (i % 4))) &&& 3
+    if i % 4 < 2 then a[lane + sel] else b[lane + sel])
 
-let vunpckhps (ins: Instruction) bld =
-  lift bld ins {
-    let struct (dst, src1, src2) = getThreeOprs ins
-    let oprSize = getOperationSize ins
-    match oprSize with
-    | 128<rt> ->
-      let struct (dstB, dstA) = transOpr128 ins bld false dst
-      let struct (src1B, _src1A) = transOpr128 ins bld false src1
-      let struct (src2B, _src2A) = transOpr128 ins bld false src2
-      direct (AST.xtlo 32<rt> dstA) := AST.xtlo 32<rt> src1B
-      direct (AST.xthi 32<rt> dstA) := AST.xtlo 32<rt> src2B
-      direct (AST.xtlo 32<rt> dstB) := AST.xthi 32<rt> src1B
-      direct (AST.xthi 32<rt> dstB) := AST.xthi 32<rt> src2B
-      fillZeroHigh128 bld dst
-    | 256<rt> ->
-      let struct (dstD, dstC, dstB, dstA) =
-        transOpr256 ins bld false dst
-      let struct (sr1D, _, sr1B, _) =
-        transOpr256 ins bld false src1
-      let struct (sr2D, _, sr2B, _) =
-        transOpr256 ins bld false src2
-      direct (AST.xtlo 32<rt> dstA) := AST.xtlo 32<rt> sr1B
-      direct (AST.xthi 32<rt> dstA) := AST.xtlo 32<rt> sr2B
-      direct (AST.xtlo 32<rt> dstB) := AST.xthi 32<rt> sr1B
-      direct (AST.xthi 32<rt> dstB) := AST.xthi 32<rt> sr2B
-      direct (AST.xtlo 32<rt> dstC) := AST.xtlo 32<rt> sr1D
-      direct (AST.xthi 32<rt> dstC) := AST.xtlo 32<rt> sr2D
-      direct (AST.xtlo 32<rt> dstD) := AST.xthi 32<rt> sr1D
-      direct (AST.xthi 32<rt> dstD) := AST.xthi 32<rt> sr2D
-    | _ ->
-      raise InvalidOperandSizeException
-    fillZeroFromVLToMaxVL bld dst oprSize 512
-  }
+let vshufps ins bld = shufPacked ins bld 32<rt> shufpsPick
 
-let vunpckhpd (ins: Instruction) bld =
-  lift bld ins {
-    let struct (dst, src1, src2) = getThreeOprs ins
-    let oprSize = getOperationSize ins
-    match oprSize with
-    | 128<rt> ->
-      let struct (dstB, dstA) = transOpr128 ins bld false dst
-      let struct (src1B, _src1A) = transOpr128 ins bld false src1
-      let struct (src2B, _src2A) = transOpr128 ins bld false src2
-      direct dstA := src1B
-      direct dstB := src2B
-      fillZeroHigh128 bld dst
-    | 256<rt> ->
-      let struct (dstD, dstC, dstB, dstA) =
-        transOpr256 ins bld false dst
-      let struct (sr1D, _, sr1B, _) =
-        transOpr256 ins bld false src1
-      let struct (sr2D, _, sr2B, _) =
-        transOpr256 ins bld false src2
-      direct dstA := sr1B
-      direct dstB := sr2B
-      direct dstC := sr1D
-      direct dstD := sr2D
-    | _ ->
-      raise InvalidOperandSizeException
-    fillZeroFromVLToMaxVL bld dst oprSize 512
-  }
+/// Picks the elements of VSHUFPD. Each 128-bit lane takes its low element from
+/// the first source and its high one from the second, each chosen by a bit of
+/// the immediate of its own.
+let private shufpdPick (imm: int64) (a: Expr[]) (b: Expr[]) =
+  Array.init a.Length (fun i ->
+    let lane = i / 2 * 2
+    let sel = int (imm >>> i) &&& 1
+    if i % 2 = 0 then a[lane + sel] else b[lane + sel])
 
-let vunpcklps (ins: Instruction) bld =
-  lift bld ins {
-    let struct (dst, src1, src2) = getThreeOprs ins
-    let oprSize = getOperationSize ins
-    match oprSize with
-    | 128<rt> ->
-      let struct (dstB, dstA) = transOpr128 ins bld false dst
-      let struct (_src1B, src1A) = transOpr128 ins bld true src1
-      let struct (_src2B, src2A) = transOpr128 ins bld true src2
-      direct (AST.xtlo 32<rt> dstA) := AST.xtlo 32<rt> src1A
-      direct (AST.xthi 32<rt> dstA) := AST.xtlo 32<rt> src2A
-      direct (AST.xtlo 32<rt> dstB) := AST.xthi 32<rt> src1A
-      direct (AST.xthi 32<rt> dstB) := AST.xthi 32<rt> src2A
-      fillZeroHigh128 bld dst
-    | 256<rt> ->
-      let struct (dstD, dstC, dstB, dstA) =
-        transOpr256 ins bld false dst
-      let struct (_, src1C, _, src1A) =
-        transOpr256 ins bld true src1
-      let struct (_, src2C, _, src2A) =
-        transOpr256 ins bld true src2
-      direct (AST.xtlo 32<rt> dstA) := AST.xtlo 32<rt> src1A
-      direct (AST.xthi 32<rt> dstA) := AST.xtlo 32<rt> src2A
-      direct (AST.xtlo 32<rt> dstB) := AST.xthi 32<rt> src1A
-      direct (AST.xthi 32<rt> dstB) := AST.xthi 32<rt> src2A
-      direct (AST.xtlo 32<rt> dstC) := AST.xtlo 32<rt> src1C
-      direct (AST.xthi 32<rt> dstC) := AST.xtlo 32<rt> src2C
-      direct (AST.xtlo 32<rt> dstD) := AST.xthi 32<rt> src1C
-      direct (AST.xthi 32<rt> dstD) := AST.xthi 32<rt> src2C
-    | _ ->
-      raise InvalidOperandSizeException
-    fillZeroFromVLToMaxVL bld dst oprSize 512
-  }
+let vshufpd ins bld = shufPacked ins bld 64<rt> shufpdPick
 
-let vunpcklpd (ins: Instruction) bld =
-  lift bld ins {
-    let struct (dst, src1, src2) = getThreeOprs ins
-    let oprSize = getOperationSize ins
-    match oprSize with
-    | 128<rt> ->
-      let struct (dstB, dstA) = transOpr128 ins bld false dst
-      let struct (_src1B, src1A) = transOpr128 ins bld true src1
-      let struct (_src2B, src2A) = transOpr128 ins bld true src2
-      direct dstA := src1A
-      direct dstB := src2A
-    | 256<rt> ->
-      let struct (dstD, dstC, dstB, dstA) =
-        transOpr256 ins bld false dst
-      let struct (_, src1C, _, src1A) =
-        transOpr256 ins bld true src1
-      let struct (_, src2C, _, src2A) =
-        transOpr256 ins bld true src2
-      direct dstA := src1A
-      direct dstB := src2A
-      direct dstC := src1C
-      direct dstD := src2C
-    | _ ->
-      raise InvalidOperandSizeException
-    fillZeroFromVLToMaxVL bld dst oprSize 512
-  }
+/// Lifts the floating-point unpacks as the integer unpack of the same element
+/// width, which moves the same bits. That path reads both sources before it
+/// writes, which matters when the destination is one of them, and the mask,
+/// the broadcast and the 512-bit width come with it.
+let private unpackFP ins bld packSz isHigh =
+  let op = if isHigh then opUnpackHighData else opUnpackLowData
+  buildPackedInstr ins bld true packSz op
+
+let vunpckhps ins bld = unpackFP ins bld 32<rt> true
+
+let vunpckhpd ins bld = unpackFP ins bld 64<rt> true
+
+let vunpcklps ins bld = unpackFP ins bld 32<rt> false
+
+let vunpcklpd ins bld = unpackFP ins bld 64<rt> false
 
 let vxorps (ins: Instruction) bld =
   lift bld ins {
@@ -1677,8 +1552,11 @@ let vpsllw (ins: Instruction) bld =
        every word. *)
     let raw =
       match s2 with
-      | OprImm _ -> numI64 (getImmValue s2 &&& 0xFFL) 64<rt>
-      | _ -> transOpr64 ins bld true s2
+      | OprImm _ ->
+        numI64 (getImmValue s2 &&& 0xFFL) 64<rt>
+      | _ ->
+        let struct (_, low) = transOpr128 ins bld true s2
+        low
     let tooFar = tmpVar bld 1<rt>
     direct tooFar := AST.gt raw (numI32 15 64<rt>)
     direct count := AST.xtlo 16<rt> raw
@@ -2073,34 +1951,44 @@ let vpminsb ins bld =
 let vpminsd ins bld =
   buildPackedInstr ins bld true 32<rt> SSELifter.opPmins
 
-/// The source lanes a VPMOV extension reads, which follow from where the
-/// operand lives and from how far the extension widens each lane.
+/// Reads the low lanes of a register source from as many of its 64-bit pieces
+/// as they fill. The register is only as wide as those lanes need, which
+/// leaves a ZMM destination with an XMM source wherever a lane more than
+/// doubles.
+let private vpmovRegLanes ins bld srcSz num src =
+  let per = 64<rt> / srcSz
+  let pieces =
+    if num * srcSz <= 128<rt> then
+      let struct (srcB, srcA) = transOpr128 ins bld false src
+      [| srcA; srcB |]
+    else
+      let struct (srcD, srcC, srcB, srcA) = transOpr256 ins bld false src
+      [| srcA; srcB; srcC; srcD |]
+  Array.init num (fun i ->
+    AST.extract pieces[i / per] srcSz (i % per * int srcSz))
+
+/// Reads the source lanes a VPMOV extension widens, one per destination lane.
+/// A memory source is exactly as wide as those lanes; only a doubling one
+/// reads more than a quadword, and it reads it in pieces.
 let private vpmovSrcLanes bld ins srcSz dstSz oprSize src =
   let inline extSrc num s =
     Array.init num (fun i -> AST.extract s srcSz (i * (int srcSz)))
   match src, oprSize with
-  | OprMem(_, _, _, 128<rt>), 128<rt> | OprReg _, 128<rt> ->
-    let struct (_, srcA) = transOpr128 ins bld false src
-    extSrc (oprSize / dstSz) srcA
-  | OprMem(_, _, _, 128<rt>), 256<rt> | OprReg _, 256<rt> ->
+  | OprReg _, _ ->
+    vpmovRegLanes ins bld srcSz (oprSize / dstSz) src
+  | OprMem(_, _, _, 128<rt>), 256<rt> ->
     let sNum = (oprSize / 2) / dstSz
     let struct (srcB, srcA) = transOpr128 ins bld false src
-    if (dstSz / srcSz) = 2 then
-      Array.append (extSrc sNum srcA) (extSrc sNum srcB)
-    else
-      extSrc (sNum * 2) srcA
-  | OprMem(_, _, _, 256<rt>), 512<rt> | OprReg _, 512<rt> ->
+    Array.append (extSrc sNum srcA) (extSrc sNum srcB)
+  | OprMem(_, _, _, 256<rt>), 512<rt> ->
     let sNum = (oprSize / 4) / dstSz
     let struct (srcD, srcC, srcB, srcA) =
       transOpr256 ins bld false src
-    if (dstSz / srcSz) = 2 then
-      Array.concat
-        [| (extSrc sNum srcA)
-           (extSrc sNum srcB)
-           (extSrc sNum srcC)
-           (extSrc sNum srcD) |]
-    else
-      extSrc (sNum * 2) srcA
+    Array.concat
+      [| (extSrc sNum srcA)
+         (extSrc sNum srcB)
+         (extSrc sNum srcC)
+         (extSrc sNum srcD) |]
   | OprMem(_, _, _, memSz), _ ->
     let srcExpr = transOpr ins bld false src
     extSrc (memSz / srcSz) srcExpr
@@ -2252,34 +2140,27 @@ let private vpslldq128 bld ins dstOpr srcOpr shift =
       direct dstB := AST.num0 64<rt>
   }
 
-/// Shifts each 128-bit lane of a YMM value left by whole bytes.
-let private vpslldq256 bld ins dstOpr srcOpr shift =
+/// Shifts each 128-bit lane of a YMM or ZMM value left by whole bytes. The
+/// temporaries are made high piece first, as the 256-bit form always made them.
+let private vpslldqLanes bld ins dstOpr srcOpr shift =
   let struct (amount, leftAmt, rightAmt) = shift
+  let oprSz = getOperationSize ins
+  let dst = piecesOf ins bld oprSz dstOpr
+  let src = piecesOf ins bld oprSz srcOpr
+  let t = Array.init src.Length (fun _ -> tmpVar bld 64<rt>) |> Array.rev
   append bld {
-    let struct (dstD, dstC, dstB, dstA) =
-      transOpr256 ins bld false dstOpr
-    let struct (srcD, srcC, srcB, srcA) =
-      transOpr256 ins bld false srcOpr
-    let struct (tSrcD, tSrcC, tSrcB, tSrcA) = tmpVars4 bld 64<rt>
-    direct tSrcA := srcA
-    direct tSrcB := srcB
-    direct tSrcC := srcC
-    direct tSrcD := srcD
-    if amount < 64L then
-      direct dstA := tSrcA << leftAmt
-      direct dstB := (tSrcB << leftAmt) .| (tSrcA >> rightAmt)
-      direct dstC := tSrcC << leftAmt
-      direct dstD := (tSrcD << leftAmt) .| (tSrcC >> rightAmt)
-    elif amount < 128L then
-      direct dstA := AST.num0 64<rt>
-      direct dstB := tSrcA << leftAmt
-      direct dstC := AST.num0 64<rt>
-      direct dstD := tSrcC << leftAmt
-    else
-      direct dstA := AST.num0 64<rt>
-      direct dstB := AST.num0 64<rt>
-      direct dstC := AST.num0 64<rt>
-      direct dstD := AST.num0 64<rt>
+    for i in 0 .. t.Length - 1 do
+      direct t[i] := src[i]
+    for l in 0 .. 2 .. t.Length - 1 do
+      if amount < 64L then
+        direct dst[l] := t[l] << leftAmt
+        direct dst[l + 1] := (t[l + 1] << leftAmt) .| (t[l] >> rightAmt)
+      elif amount < 128L then
+        direct dst[l] := AST.num0 64<rt>
+        direct dst[l + 1] := t[l] << leftAmt
+      else
+        direct dst[l] := AST.num0 64<rt>
+        direct dst[l + 1] := AST.num0 64<rt>
   }
 
 let vpslldq (ins: Instruction) bld =
@@ -2293,7 +2174,7 @@ let vpslldq (ins: Instruction) bld =
     let oprSize = getOperationSize ins
     match oprSize with
     | 128<rt> -> vpslldq128 bld ins dst src shift
-    | 256<rt> -> vpslldq256 bld ins dst src shift
+    | 256<rt> | 512<rt> -> vpslldqLanes bld ins dst src shift
     | _ -> raise InvalidOperandSizeException
     fillZeroFromVLToMaxVL bld dst oprSize 512
   }
@@ -2379,34 +2260,27 @@ let private vpsrldq128 bld ins dstOpr srcOpr shift =
     direct dstB := src[index + 1] >> rightAmt
   }
 
-/// Shifts each 128-bit lane of a YMM value right by whole bytes.
-let private vpsrldq256 bld ins dstOpr srcOpr shift =
+/// Shifts each 128-bit lane of a YMM or ZMM value right by whole bytes. The
+/// temporaries are made high piece first, as the 256-bit form always made them.
+let private vpsrldqLanes bld ins dstOpr srcOpr shift =
   let struct (amount, leftAmt, rightAmt) = shift
+  let oprSz = getOperationSize ins
+  let dst = piecesOf ins bld oprSz dstOpr
+  let src = piecesOf ins bld oprSz srcOpr
+  let t = Array.init src.Length (fun _ -> tmpVar bld 64<rt>) |> Array.rev
   append bld {
-    let struct (dstD, dstC, dstB, dstA) =
-      transOpr256 ins bld false dstOpr
-    let struct (srcD, srcC, srcB, srcA) =
-      transOpr256 ins bld false srcOpr
-    let struct (tSrcD, tSrcC, tSrcB, tSrcA) = tmpVars4 bld 64<rt>
-    direct tSrcA := srcA
-    direct tSrcB := srcB
-    direct tSrcC := srcC
-    direct tSrcD := srcD
-    if amount < 64L then
-      direct dstA := (tSrcB << leftAmt) .| (tSrcA >> rightAmt)
-      direct dstB := tSrcB >> rightAmt
-      direct dstC := (tSrcD << leftAmt) .| (tSrcC >> rightAmt)
-      direct dstD := tSrcD >> rightAmt
-    elif amount < 128L then
-      direct dstA := (tSrcB >> rightAmt)
-      direct dstB := AST.num0 64<rt>
-      direct dstC := tSrcD >> rightAmt
-      direct dstD := AST.num0 64<rt>
-    else
-      direct dstA := AST.num0 64<rt>
-      direct dstB := AST.num0 64<rt>
-      direct dstC := AST.num0 64<rt>
-      direct dstD := AST.num0 64<rt>
+    for i in 0 .. t.Length - 1 do
+      direct t[i] := src[i]
+    for l in 0 .. 2 .. t.Length - 1 do
+      if amount < 64L then
+        direct dst[l] := (t[l + 1] << leftAmt) .| (t[l] >> rightAmt)
+        direct dst[l + 1] := t[l + 1] >> rightAmt
+      elif amount < 128L then
+        direct dst[l] := t[l + 1] >> rightAmt
+        direct dst[l + 1] := AST.num0 64<rt>
+      else
+        direct dst[l] := AST.num0 64<rt>
+        direct dst[l + 1] := AST.num0 64<rt>
   }
 
 let vpsrldq (ins: Instruction) bld =
@@ -2420,7 +2294,7 @@ let vpsrldq (ins: Instruction) bld =
     let oprSize = getOperationSize ins
     match oprSize with
     | 128<rt> -> vpsrldq128 bld ins dst src shift
-    | 256<rt> -> vpsrldq256 bld ins dst src shift
+    | 256<rt> | 512<rt> -> vpsrldqLanes bld ins dst src shift
     | _ -> raise InvalidOperandSizeException
     fillZeroFromVLToMaxVL bld dst oprSize 512
   }
@@ -2583,8 +2457,9 @@ type private FmaAddend =
   | SubtractsInEvenLanes
   | AddsInEvenLanes
 
-/// A fused multiply-add rounds once, with the signs the opcode names.
-let private fmaValue bld sz negProduct negAddend x y z =
+/// A fused multiply-add rounds once, in the direction the instruction rounds
+/// in, with the signs the opcode names.
+let private fmaValue ins bld sz negProduct negAddend x y z =
 #if EMULATION
   let prodBit = if negProduct then 1UL else 0UL
   let addBit = if negAddend then 2UL else 0UL
@@ -2592,7 +2467,8 @@ let private fmaValue bld sz negProduct negAddend x y z =
   AST.app (if sz = 32<rt> then "FMA32" else "FMA64") args sz
 #else
   let neg = negProduct, negAddend
-  (FloatingPointIR.fused bld (mxcsrRounding bld) neg (x, y, z)).Value
+  let mode = roundingDirection ins bld
+  (FloatingPointIR.fused bld mode neg (x, y, z)).Value
 #endif
 
 let private fmaPick order d s2 s3 =
@@ -2602,7 +2478,7 @@ let private fmaPick order d s2 s3 =
   | Fma231 -> s2, s3, d
 
 /// One lane's fused multiply-add, with the signs the variant asks for.
-let private fmaLane bld sz order negProduct addend lane d s2 s3 =
+let private fmaLane ins bld sz order negProduct addend lane d s2 s3 =
   let x, y, z = fmaPick order d s2 s3
   let subtracts =
     match addend with
@@ -2610,7 +2486,7 @@ let private fmaLane bld sz order negProduct addend lane d s2 s3 =
     | Minus -> true
     | SubtractsInEvenLanes -> lane % 2 = 0
     | AddsInEvenLanes -> lane % 2 = 1
-  fmaValue bld sz negProduct subtracts x y z
+  fmaValue ins bld sz negProduct subtracts x y z
 
 let private fmaPacked (ins: Instruction) bld sz order negProduct addend =
   lift bld ins {
@@ -2622,7 +2498,7 @@ let private fmaPacked (ins: Instruction) bld sz order negProduct addend =
     let b = transOprToArr ins bld true sz packNum oprSize src3
     let result =
       Array.init d.Length (fun i ->
-        fmaLane bld sz order negProduct addend i d[i] a[i] b[i])
+        fmaLane ins bld sz order negProduct addend i d[i] a[i] b[i])
     assignEVEXPacked ins bld sz oprSize dst result
     fillZeroFromVLToMaxVL bld dst oprSize 512
   }
@@ -2665,7 +2541,7 @@ let private fmaScalar (ins: Instruction) bld sz order negProduct addend =
       else transOpr64 ins bld false src3
     let low = if sz = 32<rt> then AST.xtlo 32<rt> dstA else dstA
     let tmp = tmpVar bld sz
-    let compute () = fmaLane bld sz order negProduct addend 0 low s2 s3
+    let compute () = fmaLane ins bld sz order negProduct addend 0 low s2 s3
     direct tmp := maskedFma ins bld sz low compute
     direct low := tmp
     fillZeroFromVLToMaxVL bld dst 128<rt> 512
@@ -2686,7 +2562,8 @@ let private fmaPackedPH (ins: Instruction) bld order negProduct addend =
       let x = halfToSingle d[i]
       let y = halfToSingle a[i]
       let z = halfToSingle b[i]
-      singleToHalf bld (fmaLane bld 32<rt> order negProduct addend i x y z)
+      fmaLane ins bld 32<rt> order negProduct addend i x y z
+      |> singleToHalf ins bld
     assignEVEXPacked ins bld 16<rt> oprSize dst (Array.init d.Length lane)
     fillZeroFromVLToMaxVL bld dst oprSize 512
   }
@@ -2702,7 +2579,8 @@ let private fmaScalarSH (ins: Instruction) bld order negProduct addend =
     let y = halfToSingle s2
     let z = halfToSingle s3
     let compute () =
-      fmaLane bld 32<rt> order negProduct addend 0 x y z |> singleToHalf bld
+      fmaLane ins bld 32<rt> order negProduct addend 0 x y z
+      |> singleToHalf ins bld
     let tmp = tmpVar bld 16<rt>
     direct tmp := maskedFma ins bld 16<rt> low compute
     direct low := tmp
@@ -3008,7 +2886,7 @@ let private v4fmaPacked (ins: Instruction) bld negProduct =
       for i in 0 .. acc.Length - 1 do
         append bld {
           direct acc[i] :=
-            fmaValue bld 32<rt> negProduct false a[i] scalars[j] acc[i]
+            fmaValue ins bld 32<rt> negProduct false a[i] scalars[j] acc[i]
         }
     assignEVEXPacked ins bld 32<rt> oprSize dst acc
     fillZeroFromVLToMaxVL bld dst oprSize 512
@@ -3029,7 +2907,8 @@ let private v4fmaScalar (ins: Instruction) bld negProduct =
       for j in 0 .. 3 do
         let a = transOpr32 ins bld false regs[j]
         append bld {
-          direct acc := fmaValue bld 32<rt> negProduct false a scalars[j] acc
+          direct acc :=
+            fmaValue ins bld 32<rt> negProduct false a scalars[j] acc
         }
       acc
     direct low := maskedFma ins bld 32<rt> low compute

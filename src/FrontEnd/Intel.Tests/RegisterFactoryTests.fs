@@ -54,6 +54,9 @@ type RegisterFactoryTests() =
        yield! regs Register.XMM0 16
        yield! regs Register.YMM0 16
        yield! regs Register.ZMM0 16
+       yield! regs Register.XMM16 16
+       yield! regs Register.YMM16 16
+       yield! regs Register.ZMM16 16
        yield! regs Register.BND0 4 |]
 
   [<TestMethod>]
@@ -89,3 +92,33 @@ type RegisterFactoryTests() =
       let byName: Expr = Register.toString reg |> regFactory.GetRegVar
       Assert.AreEqual<string>(regVar reg |> PrettyPrinter.ToString,
                               byName |> PrettyPrinter.ToString)
+
+  (* The REPL and the concrete evaluator set up a state from the list of all
+     register variables, so a register missing from it starts out undefined
+     there, and a change to it never shows up. *)
+  [<TestMethod>]
+  member _.``All register variables cover every 64-bit register``() =
+    let all =
+      regFactory.GetAllRegVars()
+      |> Array.map regFactory.GetRegisterID
+      |> Set.ofArray
+    let byName reg =
+      try Some(Register.toString reg |> regFactory.GetRegVar) with _ -> None
+    let ownsVar reg =
+      match Option.orElse (byName reg) (tryRegVar regFactory reg) with
+      | Some(Var(RegisterID = id)) -> id = Register.toRegID reg
+      | _ -> false
+    let missing =
+      System.Enum.GetValues<Register>()
+      |> Array.filter (fun reg ->
+        ownsVar reg && not (all.Contains(Register.toRegID reg)))
+      |> Array.map Register.toString
+    Assert.AreEqual<string>("", String.concat " " missing)
+
+  (* XGETBV reads XCR0 in every mode. *)
+  [<TestMethod>]
+  member _.``All 32-bit register variables include XCR0``() =
+    let isa = ISA(Architecture.Intel, WordSize.Bit32)
+    let factory = RegisterFactory isa :> IRegisterFactory
+    let xcr0: Expr = factory.GetRegVar "XCR0"
+    CollectionAssert.Contains(factory.GetAllRegVars(), xcr0)

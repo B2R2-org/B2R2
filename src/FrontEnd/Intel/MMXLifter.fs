@@ -234,6 +234,22 @@ let private r128to256 = function
   | OprReg R.XMM13 -> R.YMM13
   | OprReg R.XMM14 -> R.YMM14
   | OprReg R.XMM15 -> R.YMM15
+  | OprReg R.XMM16 -> R.YMM16
+  | OprReg R.XMM17 -> R.YMM17
+  | OprReg R.XMM18 -> R.YMM18
+  | OprReg R.XMM19 -> R.YMM19
+  | OprReg R.XMM20 -> R.YMM20
+  | OprReg R.XMM21 -> R.YMM21
+  | OprReg R.XMM22 -> R.YMM22
+  | OprReg R.XMM23 -> R.YMM23
+  | OprReg R.XMM24 -> R.YMM24
+  | OprReg R.XMM25 -> R.YMM25
+  | OprReg R.XMM26 -> R.YMM26
+  | OprReg R.XMM27 -> R.YMM27
+  | OprReg R.XMM28 -> R.YMM28
+  | OprReg R.XMM29 -> R.YMM29
+  | OprReg R.XMM30 -> R.YMM30
+  | OprReg R.XMM31 -> R.YMM31
   | _ -> raise InvalidOperandException
 
 let private r128to512 = function
@@ -253,6 +269,22 @@ let private r128to512 = function
   | OprReg R.XMM13 -> R.ZMM13
   | OprReg R.XMM14 -> R.ZMM14
   | OprReg R.XMM15 -> R.ZMM15
+  | OprReg R.XMM16 -> R.ZMM16
+  | OprReg R.XMM17 -> R.ZMM17
+  | OprReg R.XMM18 -> R.ZMM18
+  | OprReg R.XMM19 -> R.ZMM19
+  | OprReg R.XMM20 -> R.ZMM20
+  | OprReg R.XMM21 -> R.ZMM21
+  | OprReg R.XMM22 -> R.ZMM22
+  | OprReg R.XMM23 -> R.ZMM23
+  | OprReg R.XMM24 -> R.ZMM24
+  | OprReg R.XMM25 -> R.ZMM25
+  | OprReg R.XMM26 -> R.ZMM26
+  | OprReg R.XMM27 -> R.ZMM27
+  | OprReg R.XMM28 -> R.ZMM28
+  | OprReg R.XMM29 -> R.ZMM29
+  | OprReg R.XMM30 -> R.ZMM30
+  | OprReg R.XMM31 -> R.ZMM31
   | _ -> raise InvalidOperandException
 
 let private r256to512 = function
@@ -272,6 +304,22 @@ let private r256to512 = function
   | OprReg R.YMM13 -> R.ZMM13
   | OprReg R.YMM14 -> R.ZMM14
   | OprReg R.YMM15 -> R.ZMM15
+  | OprReg R.YMM16 -> R.ZMM16
+  | OprReg R.YMM17 -> R.ZMM17
+  | OprReg R.YMM18 -> R.ZMM18
+  | OprReg R.YMM19 -> R.ZMM19
+  | OprReg R.YMM20 -> R.ZMM20
+  | OprReg R.YMM21 -> R.ZMM21
+  | OprReg R.YMM22 -> R.ZMM22
+  | OprReg R.YMM23 -> R.ZMM23
+  | OprReg R.YMM24 -> R.ZMM24
+  | OprReg R.YMM25 -> R.ZMM25
+  | OprReg R.YMM26 -> R.ZMM26
+  | OprReg R.YMM27 -> R.ZMM27
+  | OprReg R.YMM28 -> R.ZMM28
+  | OprReg R.YMM29 -> R.ZMM29
+  | OprReg R.YMM30 -> R.ZMM30
+  | OprReg R.YMM31 -> R.ZMM31
   | _ -> raise InvalidOperandException
 
 let fillZeroHigh128 bld dst =
@@ -281,19 +329,6 @@ let fillZeroHigh128 bld dst =
     let n0 = AST.num0 64<rt>
     direct dstC := n0
     direct dstD := n0
-  }
-
-let fillZeroHigh256 bld dst =
-  append bld {
-    let dst = r256to512 dst
-    let dstE, dstF, dstG, dstH =
-      let pseudoRegVar = pseudoRegVar bld dst
-      pseudoRegVar 3, pseudoRegVar 4, pseudoRegVar 5, pseudoRegVar 6
-    let n0 = AST.num0 64<rt>
-    direct dstE := n0
-    direct dstF := n0
-    direct dstG := n0
-    direct dstH := n0
   }
 
 let fillZeroFromVLToMaxVL bld dst vl maxVl =

@@ -84,6 +84,16 @@ type CFGEdgeKind =
   /// A fall-through representing C++ exception flows. If there is a function
   /// call which can raise an exception, then this edge will be used.
   | ExceptionFallThroughEdge
+  /// An edge to a filter of an exception, which the runtime calls as it looks
+  /// for a handler, to tell whether the handler that the filter guards takes
+  /// the exception, and which returns to the runtime rather than to the caller
+  /// of the function, as a filter of the SEH of 32-bit Windows code does.
+  | ExceptionFilterEdge
+  /// An edge to a termination handler, which the runtime calls as it unwinds
+  /// the frame of the function, and which returns to the runtime rather than
+  /// to the caller of the function, as a __finally block of the SEH of 32-bit
+  /// Windows code does.
+  | TerminationHandlerEdge
   /// An implicit edge that is not explicitly visible from the current CALL
   /// instruction, but visible within the function. If there is a path in the
   /// callee that calls a function, then we create an implicit edge from a
@@ -115,5 +125,15 @@ module CFGEdgeKind =
     | FallThroughEdge -> "FallThroughEdge"
     | NoReturnFallThroughEdge -> "NoReturnFallThroughEdge"
     | ExceptionFallThroughEdge -> "ExceptionFallThroughEdge"
+    | ExceptionFilterEdge -> "ExceptionFilterEdge"
+    | TerminationHandlerEdge -> "TerminationHandlerEdge"
     | ImplicitCallEdge -> "ImplicitCallEdge"
     | UnknownEdge -> "UnknownEdge"
+
+  /// Tells whether an edge of the given kind leads to code that the runtime
+  /// calls and that returns to the runtime rather than to the caller of the
+  /// function: a filter of an exception, or a termination handler.
+  [<CompiledName "IsRuntimeCallback">]
+  let isRuntimeCallback = function
+    | ExceptionFilterEdge | TerminationHandlerEdge -> true
+    | _ -> false

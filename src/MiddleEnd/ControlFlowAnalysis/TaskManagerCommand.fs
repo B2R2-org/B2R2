@@ -42,6 +42,9 @@ type TaskManagerCommand<'FnCtx, 'GlCtx> =
   /// Take the code at the given address for a function on the guess that a
   /// jump calls it as its tail, replying whether it may.
   | GuessTailCallee of callee: Addr * AgentReplyChannel<bool>
+  /// Check if the code at the given address may be taken for a function on
+  /// the guess that a jump calls it as its tail, without taking it so.
+  | MayGuessTailCallee of callee: Addr * AgentReplyChannel<bool>
   /// Add a dependency between two functions, of which the caller calls the
   /// callee as its tail.
   | AddTailCallDependency of caller: Addr

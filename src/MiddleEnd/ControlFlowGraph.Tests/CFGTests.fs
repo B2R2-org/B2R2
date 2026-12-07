@@ -88,6 +88,19 @@ type CFGTests() =
     g'.AddVertexCopy v1 |> ignore
     Assert.AreEqual<int>(1, g'.VertexCount)
 
+  (* The runtime calls a filter of an exception and returns from it to itself,
+     so a return that only code it calls reaches leaves no function. *)
+  [<TestMethod>]
+  member _.``A function leaves through no exit of a filter``() =
+    let g = LowUIRCFG.create Mutable
+    let entry = g.AddVertex(lowUIRBlock 0x100UL)
+    let ret = g.AddVertex(lowUIRBlock 0x200UL)
+    let filter = g.AddVertex(lowUIRBlock 0x300UL)
+    g.AddEdge(entry, ret, FallThroughEdge)
+    g.AddEdge(entry, filter, ExceptionFilterEdge)
+    let exits = LowUIRCFG.findOwnExits g
+    CollectionAssert.AreEqual([| ret |], exits)
+
   (* The reaching definition of a variable is read off the dominator tree, so
      the function asking for it takes the dominance of the graph it walks
      rather than trusting each block to carry its own dominator. *)

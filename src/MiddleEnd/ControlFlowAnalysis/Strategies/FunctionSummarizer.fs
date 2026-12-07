@@ -198,6 +198,14 @@ type FunctionSummarizer<'FnCtx, 'GlCtx>() =
          yield! floatReturnValueDef hdl
          yield! callerSavedValueDefs hdl clobbered
          yield! stackPointerDef hdl unwindingAmount |]
+    elif not (Array.isEmpty calleeInfo.ExitDefs) then
+      (* What the callee leaves in the stack pointer is defined by what it read
+         as it was entered, such as the amount that _chkstk takes in EAX, so
+         that comes before what the callee clobbers. *)
+      [| yield! calleeInfo.ExitDefs
+         yield! intReturnValueDef hdl
+         yield! floatReturnValueDef hdl
+         yield! callerSavedValueDefs hdl clobbered |]
     else
       let liveVarDefs = initializeLiveVarMap hdl callee
       [| if Array.isEmpty liveVarDefs then
@@ -268,7 +276,7 @@ type FunctionSummarizer<'FnCtx, 'GlCtx>() =
   /// "ret NN" instructions are used.
   default _.ComputeUnwindingAmount ctx =
     let mutable amount = 0
-    let exits = ctx.CFG.Exits
+    let exits = LowUIRCFG.findOwnExits ctx.CFG
     let reachableExits =
       exits
       |> Seq.filter (fun v ->

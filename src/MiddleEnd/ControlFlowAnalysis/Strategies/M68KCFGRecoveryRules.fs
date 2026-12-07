@@ -120,4 +120,4 @@ type internal M68KCFGRecoveryRules<'FnCtx, 'GlCtx>() =
     || isInBuiltBlock ctx (jmptbl.TableAddress + uint64 idx * size)
 
   override this.FindFunctionsMissingTailCalls builders =
-    findFunctionsMissingTailCalls this builders
+    findFunctionsMissingTailCalls this false builders

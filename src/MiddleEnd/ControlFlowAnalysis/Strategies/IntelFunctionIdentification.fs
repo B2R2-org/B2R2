@@ -1,0 +1,488 @@
+(*
+  B2R2 - the Next-Generation Reversing Platform
+
+  Copyright (c) SoftSec Lab. @ KAIST, since 2016
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+*)
+
+namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
+
+open System.Collections.Generic
+open System.Runtime.CompilerServices
+open B2R2
+open B2R2.FrontEnd
+open B2R2.FrontEnd.BinFile
+open B2R2.MiddleEnd.BinGraph
+open B2R2.MiddleEnd.ControlFlowGraph
+open B2R2.MiddleEnd.ControlFlowAnalysis
+open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies.FunctionIdentificationCommon
+
+/// Represents the function identification for Intel code that call frame
+/// information leaves uncovered: the 32-bit code of a PE image, which carries
+/// none, the leaf functions of a 64-bit one, whose .pdata names only the
+/// functions that touch the stack, and an ELF image built without unwind
+/// tables. It takes what the binary tells, as FunctionIdentification does,
+/// and then the code that pointers lead to, the code that follows the
+/// functions that the recovery has built past the padding that MSVC lays
+/// between functions, or past the jump tables that MSVC lays at their end,
+/// and the code where a code section of a PE image starts, where a function
+/// starts even if nothing reaches it, as one that the linker keeps does. A
+/// function starts there only where its code starts cleanly, as IntelCode
+/// tells, and no frame that the binary tells of covers it. The pointers are
+/// those that the relocations of the binary write in its data, but those in
+/// the scope tables of SEH, whose code runs within the frame of a function,
+/// and the code addresses that recovered code takes, never those that a sweep
+/// of the code reads, as a word of a jump table reads as one too.
+type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
+  let metadata = FunctionIdentification(hdl, exnInfo) :> IFunctionIdentifiable
+
+  let file = hdl.File
+
+  /// The address ranges of the code that a function may start in.
+  let codeRanges = findCodeRanges file
+
+  /// The ranges of the frames that the binary tells of, each the whole of a
+  /// function or of a part of one.
+  let frames =
+    BinFileOps.getExceptionFrames file
+    |> Seq.filter (fun f -> f.FunctionStart <= f.FunctionEnd)
+    |> Seq.map (fun f -> AddrRange.create f.FunctionStart f.FunctionEnd)
+    |> Seq.toArray
+    |> AddrRangeUnion.ofArray
+
+  /// Where the frames start.
+  let frameStarts =
+    BinFileOps.getExceptionFrames file
+    |> Seq.map (fun f -> f.FunctionStart)
+    |> HashSet
+
+  /// Where the frames end, right past their last bytes, and no other frame
+  /// starts, as one of a part that MSVC splits off a function does right
+  /// where the frame of the rest of it ends.
+  let frameEnds =
+    BinFileOps.getExceptionFrames file
+    |> Seq.map (fun f -> f.FunctionEnd + 1UL)
+    |> Seq.filter (frameStarts.Contains >> not)
+    |> HashSet
+
+  /// Tells whether the value names code of this binary that a function may
+  /// start at: no frame covers it, unless it starts one.
+  let isCodePointer (v: uint64) =
+    codeRanges |> Array.exists (fun r -> r.IsIncluding v)
+    && not (BinFileOps.isInImportTable file v)
+    && (frameStarts.Contains v || not (AddrRangeUnion.containsAddr v frames))
+
+  let lu = hdl.NewLiftingUnit()
+
+  /// Whether the code at each address starts cleanly, as telling it takes
+  /// lifting, while rounds of identification ask again.
+  let cleanStarts = Dictionary<Addr, bool>()
+
+  /// Tells whether the code at the address starts cleanly.
+  let startsCleanly addr =
+    match cleanStarts.TryGetValue addr with
+    | true, clean ->
+      clean
+    | false, _ ->
+      let clean = IntelCode.startsCleanly hdl lu addr
+      cleanStarts[addr] <- clean
+      clean
+
+  /// Tells whether the relocation that the given address holds lies in data,
+  /// rather than in code, where it is part of an instruction or of a jump
+  /// table that sits among the code, as MSVC lays those of 32-bit code.
+  let isInData (addr: Addr) =
+    codeRanges |> Array.exists (fun r -> r.IsIncluding addr) |> not
+
+  /// Returns the code that the scope tables of the SEH of x86 code in a PE
+  /// image name, which runs as code of the function that pushes the table.
+  let findSEHCode () =
+    match file with
+    | :? PEBinFile as pe -> HashSet(IntelSEH.findNamedCode hdl pe)
+    | _ -> HashSet()
+
+  /// Returns the code addresses that the relocations of the binary write in
+  /// its data, where the code starts cleanly, but the code that the scope
+  /// tables of SEH name, which no function starts at.
+  let findDataPointers () =
+    match file.Relocations with
+    | Some relocs ->
+      let sehCode = findSEHCode ()
+      relocs.Relocations
+      |> Seq.filter (fun reloc -> isInData reloc.Address)
+      |> Seq.choose (fun reloc ->
+        relocs.TryComputeRelocationValue reloc.Address |> Result.toOption)
+      |> Seq.filter isCodePointer
+      |> Seq.distinct
+      |> Seq.filter (fun addr -> not (sehCode.Contains addr))
+      |> Seq.filter startsCleanly
+      |> Seq.toArray
+    | None ->
+      [||]
+
+  /// Skips the int3 that pads code from the given address on, up to the given
+  /// next entry, returning where the padding ends and how long it runs.
+  let rec skipInt3 next (addr: Addr) count =
+    if addr >= next then
+      addr, count
+    else
+      match hdl.TryReadUInt(addr, 1) with
+      | Ok 0xccUL -> skipInt3 next (addr + 1UL) (count + 1)
+      | _ -> addr, count
+
+  /// Returns where the code sections of a PE image start, past the int3 that
+  /// may pad them, where the code starts cleanly: the linker of MSVC lays a
+  /// function right at the start of a section, where no code runs into it from
+  /// above, even one that nothing calls, as a function that the linker keeps.
+  let findSectionEntries () =
+    if file.Format <> FileFormat.PEBinary then
+      [||]
+    else
+      codeRanges
+      |> Array.map (fun r -> fst (skipInt3 (r.Max + 1UL) r.Min 0))
+      |> Array.filter (fun addr -> isCodePointer addr && startsCleanly addr)
+
+  /// Returns the code addresses that the code that the recovery has built for
+  /// the function takes.
+  let readTakenAddresses (fn: Function) =
+    fn.CFG.Vertices
+    |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+    |> Array.collect (fun v -> v.VData.Internals.Instructions)
+    |> Array.choose (IntelCode.tryTakenAddress file)
+    |> Array.filter isCodePointer
+    |> Array.distinct
+
+  /// The code addresses that each recovered function takes, by its CFG.
+  let takenByCFG = ConditionalWeakTable<LowUIRCFG, _>()
+
+  /// Returns the code addresses that the given recovered functions take, where
+  /// the code starts cleanly and no recovered function covers it.
+  let findTakenEntries internals covered =
+    internals
+    |> Array.collect (readOnce takenByCFG readTakenAddresses)
+    |> Array.distinct
+    |> Array.filter (fun addr ->
+      not (AddrRangeUnion.containsAddr addr covered) && startsCleanly addr)
+
+  /// Returns the vertices of the blocks that the recovery has built for the
+  /// given function from its entry up to the given next entry.
+  let findOwnBlocks (fn: Function) next =
+    fn.CFG.Vertices
+    |> Array.filter (fun v ->
+      let blk = v.VData.Internals
+      not blk.IsAbstract
+      && fn.EntryPoint <= blk.Range.Min
+      && blk.Range.Min < next)
+
+  /// Finds where the jump tables of the given function start from the given
+  /// end of its code on, before the given next entry: at the first of them,
+  /// as MSVC lays them past all of the code of the function, even past the
+  /// code that the recovery leaves out, such as that past a call that never
+  /// returns. Returns the given end if no table lies there.
+  let findTablesStart (fn: Function) codeEnd next =
+    let starts =
+      fn.JumpTables
+      |> Array.filter (fun t ->
+        t.NumEntries > 0 && codeEnd <= t.TableAddress && t.TableAddress < next)
+      |> Array.map _.TableAddress
+    if Array.isEmpty starts then codeEnd else Array.min starts
+
+  /// Finds the jump table of the given function that lies at the given
+  /// address, or past the padding there that aligns it. The first entry of a
+  /// table may read as padding too, so a table where the padding would start
+  /// goes first.
+  let rec tryFindTable (fn: Function) (addr: Addr) =
+    let isAt (t: JmpTableInfo) = t.TableAddress = addr && t.NumEntries > 0
+    match Array.tryFind isAt fn.JumpTables with
+    | Some _ as table ->
+      table
+    | None ->
+      match lu.TryParseInstruction addr with
+      | Ok ins when IntelCode.isPadding ins ->
+        tryFindTable fn (addr + uint64 ins.Length)
+      | _ ->
+        None
+
+  /// Tells whether the given function picks the entry of the given jump table
+  /// by a byte that it reads by a displacement, which MSVC lays right past
+  /// the table. The displacement need not hold the address of the byte, as
+  /// MSVC takes the least case out of it when the cases start past zero.
+  let isIndexed (fn: Function) (table: JmpTableInfo) =
+    fn.CFG.Vertices
+    |> Array.exists (fun v ->
+      let blk = v.VData.Internals
+      not blk.IsAbstract
+      && blk.LastInstruction.Address = table.InsAddr
+      && blk.Instructions |> Array.exists IntelCode.readsByteByDisplacement)
+
+  /// Tells whether a jump table of the given function starts at the given
+  /// address, or past the padding there that aligns it with the size of its
+  /// entries, which is shorter than an entry.
+  let startsTableAt (fn: Function) (addr: Addr) =
+    fn.JumpTables
+    |> Array.exists (fun t ->
+      addr <= t.TableAddress && t.TableAddress < addr + uint64 t.EntrySize)
+    && Option.isSome (tryFindTable fn addr)
+
+  /// Skips the bytes from the given address on that each pick one of the
+  /// entries of the given jump table, up to where another table of the given
+  /// function starts, or the padding that aligns it, whose first byte may
+  /// pick one too, as 0x0f of a nop does.
+  let rec skipIndices (fn: Function) (table: JmpTableInfo) (addr: Addr) =
+    let startsTable = startsTableAt fn addr
+    match hdl.TryReadUInt(addr, 1) with
+    | Ok idx when idx < uint64 table.NumEntries && not startsTable ->
+      skipIndices fn table (addr + 1UL)
+    | _ ->
+      addr
+
+  /// Skips the jump tables of the given function that lie at the given
+  /// address, past the padding that aligns each, as MSVC lays those of 32-bit
+  /// code right past the code, and the bytes that the function reads to pick
+  /// an entry of one, which MSVC lays right past it.
+  let rec skipTables (fn: Function) (addr: Addr) =
+    if Array.isEmpty fn.JumpTables then
+      addr
+    else
+      match tryFindTable fn addr with
+      | Some t ->
+        let tableEnd = t.TableAddress + uint64 (t.NumEntries * t.EntrySize)
+        if isIndexed fn t then skipTables fn (skipIndices fn t tableEnd)
+        else skipTables fn tableEnd
+      | None ->
+        addr
+
+  /// The most instructions of the code past a call that never returns that
+  /// the search for the padding past the code goes through.
+  let maxDeadCodeLength = 16
+
+  /// Finds the int3 that pads the code from the given address on, past no
+  /// more than the given number of instructions.
+  let rec tryFindPaddingPast (addr: Addr) n =
+    match hdl.TryReadUInt(addr, 1) with
+    | Ok 0xccUL ->
+      Some addr
+    | _ ->
+      match lu.TryParseInstruction addr with
+      | Ok ins when n > 0 ->
+        tryFindPaddingPast (addr + uint64 ins.Length) (n - 1)
+      | _ ->
+        None
+
+  /// Skips the code of a PE image from the given end of the code of the given
+  /// blocks on, which a call that ends the blocks there leaves past it and
+  /// never returns to, as MSVC leaves code past a call to a function that only
+  /// GCC declares to return never, such as _bfd_abort of BFD, up to the int3
+  /// that pads it. Returns the given end unless such code leads to padding
+  /// within a few instructions.
+  let skipDeadCode (own: IVertex<LowUIRBasicBlock>[]) codeEnd =
+    let callsAtEnd =
+      own
+      |> Array.exists (fun v ->
+        let ins = v.VData.Internals.LastInstruction
+        ins.IsCall && ins.Address + uint64 ins.Length = codeEnd)
+    if file.Format = FileFormat.PEBinary && callsAtEnd then
+      tryFindPaddingPast codeEnd maxDeadCodeLength
+      |> Option.defaultValue codeEnd
+    else
+      codeEnd
+
+  /// Tells whether the given blocks end their code at the given address with
+  /// a ret, as MSVC lays the next function right there, with no padding, when
+  /// the code of a function ends aligned with sixteen bytes, or when it aligns
+  /// nothing, as it does when it builds for size, and in the CRT.
+  let returnsAt (own: IVertex<LowUIRBasicBlock>[]) codeEnd =
+    own
+    |> Array.exists (fun v ->
+      let ins = v.VData.Internals.LastInstruction
+      ins.IsRET && ins.Address + uint64 ins.Length = codeEnd)
+
+  /// Tells whether the given registers hold, as the code of the given vertex
+  /// of the given function ends, a pointer that the code reads, as IntelCode
+  /// tells: the last instruction of the vertex that writes one of them reads
+  /// one, or none writes one, and each vertex that leads to the vertex holds
+  /// one, up to the given number of vertices back.
+  let rec holdsPointer (fn: Function) rids depth v =
+    let blk = (v: IVertex<LowUIRBasicBlock>).VData.Internals
+    if blk.IsAbstract then
+      false
+    else
+      let writer =
+        blk.LiftedInstructions |> Array.tryFindBack (IntelCode.writesAny rids)
+      match writer with
+      | Some ins ->
+        IntelCode.readsPointer ins.Original
+      | None ->
+        let preds = fn.CFG.GetPreds v
+        depth > 0
+        && not (Array.isEmpty preds)
+        && Array.forall (holdsPointer fn rids (depth - 1)) preds
+
+  /// Tells whether the indirect jump that ends the given vertex of the given
+  /// function goes through a pointer to a function, which no jump table of
+  /// 32-bit code that MSVC reads by a scaled index does: it reads the pointer
+  /// itself, or it goes to where a register holds one that the code reads, up
+  /// to two vertices back, as code checks the pointer for null first, or
+  /// reads it before a loop and pops the registers that it saved past it.
+  let jumpsThroughPointer (fn: Function) (v: IVertex<LowUIRBasicBlock>) =
+    let ins = v.VData.Internals.LastInstruction
+    match IntelCode.tryGetJumpRegisters hdl ins with
+    | Some rids -> holdsPointer fn rids 2 v
+    | None -> IntelCode.readsPointerToJump ins
+
+  /// Tells whether the indirect jump that ends the given vertex of the given
+  /// function calls a function as its tail: a REX.W marks it, as MSVC marks
+  /// one of x64 code, or it goes through a pointer to a function in the
+  /// 32-bit code of a PE image.
+  let isTailJump fn (v: IVertex<LowUIRBasicBlock>) =
+    IntelCode.isMarkedTailJump v.VData.Internals.LastInstruction
+    || (file.Format = FileFormat.PEBinary
+        && hdl.ISA.IsX86
+        && jumpsThroughPointer fn v)
+
+  /// Tells whether the given blocks of the given function branch to the given
+  /// address or past it, before the given next entry, or end with an indirect
+  /// jump that the recovery has resolved neither to a jump table nor to a
+  /// function that it calls as its tail, and that calls no function as its
+  /// tail by its form, which may go anywhere: then the code there may yet turn
+  /// out to be their own.
+  let mayReach (fn: Function) (own: IVertex<LowUIRBasicBlock>[]) start next =
+    own
+    |> Array.exists (fun v ->
+      let ins = v.VData.Internals.LastInstruction
+      match ins.DirectBranchTarget() with
+      | true, target ->
+        start <= target && target < next
+      | false, _ ->
+        ins.IsIndirectBranch && not ins.IsCall && not ins.IsRET
+        && not (isTailJump fn v)
+        && Array.isEmpty (fn.CFG.GetSuccs v))
+
+  /// Tells whether the given function has a jump table past the given address,
+  /// before the given next entry, as MSVC lays the tables of a function past
+  /// all of its code, so that the code there is its own even if none of its
+  /// code reaches it yet: gap analysis, which takes in the cases that entries
+  /// of a table not yet read lead to, waits for the identification to end.
+  let laysTablePast (fn: Function) start next =
+    fn.JumpTables
+    |> Array.exists (fun t -> start < t.TableAddress && t.TableAddress < next)
+
+  /// Returns the addresses that the code that the recovery has built for the
+  /// function may reach memory at by displacements.
+  let readDisplacedAddresses (fn: Function) =
+    fn.CFG.Vertices
+    |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+    |> Array.collect (fun v -> v.VData.Internals.Instructions)
+    |> Array.collect (IntelCode.addrsByDisplacement file.BaseAddress)
+    |> HashSet
+
+  /// The addresses that each recovered function reaches by displacements, by
+  /// its CFG.
+  let displacedByCFG = ConditionalWeakTable<LowUIRCFG, _>()
+
+  /// Tells whether the code of the given function reads memory at the given
+  /// address, as code reads data that it keeps right past it.
+  let readsAt fn addr =
+    (readOnce displacedByCFG readDisplacedAddresses fn).Contains addr
+
+  /// Finds where the function that follows the given one starts, if one does
+  /// past the int3 that MSVC pads functions with, right past the code that
+  /// the given one has built and its jump tables, which may lie past code
+  /// that it leaves out, or the code that a call that ends its code leaves
+  /// past it and never returns to, before the next entry, in code that no
+  /// function covers: the code there has to lie at a word boundary, as the
+  /// alignment of a function asks, start cleanly, hold no relocation, which
+  /// marks data among the code, and lie where no code of the given one may
+  /// reach or reads as data, and before none of its jump tables, which MSVC
+  /// lays past all of its code. The padding may run past the boundary that
+  /// the alignment asks for, as MSVC pads x64 code with up to six bytes more,
+  /// and code that ends aligned with sixteen bytes. Jump tables end the code
+  /// of their function as well as padding does, as MSVC lays them past all
+  /// of it, so none is needed past them, nor any alignment, as MSVC aligns
+  /// nothing when it builds for size. So does a frame that ends right past
+  /// the code where no other frame starts, as code that MSVC does not align
+  /// may start right where the frame of the code before it ends, and a ret
+  /// that ends the code, past which MSVC pads nothing when the code ends
+  /// aligned or when it aligns nothing.
+  let tryFindStartPast covered (fn: Function, next) =
+    match findOwnBlocks fn next with
+    | [||] ->
+      None
+    | own ->
+      let codeEnd =
+        own
+        |> Array.map (fun v ->
+          let ins = v.VData.Internals.LastInstruction
+          ins.Address + uint64 ins.Length)
+        |> Array.max
+      let tablesEnd = skipTables fn (findTablesStart fn codeEnd next)
+      let padStart =
+        if tablesEnd > codeEnd then tablesEnd else skipDeadCode own codeEnd
+      let start, padding = skipInt3 next padStart 0
+      let isRelocated () =
+        match file.Relocations with
+        | Some relocs -> relocs.IsRelocationAddr start
+        | None -> false
+      let endsCode =
+        padding > 0 || tablesEnd > codeEnd || frameEnds.Contains codeEnd
+        || returnsAt own codeEnd
+      let isStart =
+        endsCode
+        && (padding = 0 || start % 4UL = 0UL)
+        && start < next
+        && isCodePointer start
+        && not (AddrRangeUnion.containsAddr start covered)
+        && not (isRelocated ())
+        && not (mayReach fn own start next)
+        && not (laysTablePast fn start next)
+        && startsCleanly start
+        && not (readsAt fn start)
+      if isStart then Some start else None
+
+  /// Finds where the functions that follow the given ones start, which covers
+  /// functions that nothing calls or points to, such as dead code that a
+  /// linker keeps.
+  let findNextStarts internals covered =
+    withNextEntries internals |> Array.choose (tryFindStartPast covered)
+
+  /// Checks if the Intel code of the given binary needs this identification:
+  /// that of a PE image, whose frames, if any, leave leaf functions out, and
+  /// that of an ELF image whose frames leave code uncovered, as one built
+  /// without unwind tables does. Every other binary keeps the identification
+  /// that its frames and symbols give.
+  static member IsNeededFor(hdl: BinHandle) =
+    match hdl.File.Format with
+    | FileFormat.PEBinary -> true
+    | FileFormat.ELFBinary -> not (FrameCoverage.coversCode hdl)
+    | _ -> false
+
+  interface IIncrementalFunctionIdentifiable with
+    member _.Identify() =
+      [| yield! metadata.Identify()
+         yield! findDataPointers ()
+         yield! findSectionEntries () |]
+      |> Array.distinct
+
+    member _.IdentifyMore recovered =
+      let internals = recovered |> Array.filter (fun fn -> not fn.IsExternal)
+      let covered = coverOf internals
+      Array.append (findTakenEntries internals covered)
+                   (findNextStarts internals covered)
+      |> Array.distinct

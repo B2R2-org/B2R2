@@ -41,6 +41,7 @@ type LowUIRBasicBlock internal(pp, summary, liftedInss, lblMap) =
     | SideEffect(Effect = SysCall)
     | SideEffect(Effect = Terminate)
     | SideEffect(Effect = UndefinedInstruction)
+    | SideEffect(Effect = Breakpoint)
     | SideEffect(Effect = Interrupt _) -> true
     | _ -> false
 

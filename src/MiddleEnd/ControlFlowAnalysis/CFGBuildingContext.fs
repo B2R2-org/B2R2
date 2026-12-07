@@ -94,6 +94,8 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
 
   let mutable unwindingBytes = 0
 
+  let mutable exitDefs: (BinIR.LowUIR.Expr * BinIR.LowUIR.Expr)[] = [||]
+
   let clobberedRegs = HashSet(ClobberedRegisters.ofCallingConvention hdl)
 
   let mutable pointerWrites = lazy UnknownPointerWrites
@@ -279,6 +281,13 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     with get() = unwindingBytes
      and internal set v = unwindingBytes <- v
 
+  /// What this function leaves in the stack pointer and in the registers that
+  /// its callers keep, where the convention and its return instructions do
+  /// not tell, each defined by what it read as it was entered.
+  member _.ExitDefs
+    with get() = exitDefs
+     and internal set v = exitDefs <- v
+
   /// The caller-saved registers that this function may modify. It starts
   /// with every register that the calling convention lets a callee modify,
   /// which is the safe assumption, and the analysis at the end of the
@@ -361,6 +370,7 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     { Status = this.NonReturningStatus
       Unwinding = this.UnwindingBytes
       Clobbered = Set.ofSeq this.ClobberedRegs
+      ExitDefs = this.ExitDefs
       IsExternal = false
       PointerWrites = this.PointerWrites }
 
@@ -390,6 +400,7 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     this.JumpReturns.Clear()
     this.BlocksPastBoundary.Clear()
     this.UnwindingBytes <- 0
+    this.ExitDefs <- [||]
 
   /// Scans basic blocks starting from the given entry points. By discovering
   /// new basic blocks, existing blocks can be divided into multiple blocks, in
@@ -501,29 +512,54 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
       else
         acc
 
-  /// Finds a gap between the current function and the next function. This
+  /// Gets the addresses that the jump tables of the function take up from its
+  /// entry up to the given end, within the section that it starts in, where
+  /// no block does: data that its code reads rather than a gap, as a compiler
+  /// may keep a table among the code, as MSVC does.
+  member private this.FindTableRanges(blocks: AddrRange list, fnEnd) =
+    let lastAddr =
+      match BinFile.BinFileOps.tryFindSectionByAddr hdl.File entryPoint with
+      | Ok sec -> min fnEnd (sec.Address + sec.Size - 1UL)
+      | Error _ -> fnEnd
+    this.JumpTables.Values
+    |> Seq.filter (fun t ->
+      t.NumEntries > 0
+      && this.FunctionAddress <= t.TableAddress
+      && t.TableAddress <= lastAddr)
+    |> Seq.map (fun t ->
+      let size = uint64 (t.NumEntries * t.EntrySize)
+      AddrRange.create t.TableAddress (t.TableAddress + size - 1UL))
+    |> Seq.filter (fun table ->
+      blocks
+      |> List.forall (fun blk -> blk.Max < table.Min || table.Max < blk.Min))
+    |> Seq.toList
+
+  /// Finds a gap between the current function and the next function: code
+  /// that neither a block nor a jump table of the function takes up. This
   /// function finds every gap between the current function and the next
   /// function. If there are multiple gaps, this returns all of them.
   member internal this.AnalyzeGap(nextFnAddrOpt) =
     match nextFnAddrOpt with
     | Some nextFnAddr ->
       let endAddr = nextFnAddr - 1UL
-      this.CFG.Vertices
-      |> Array.fold (fun acc v ->
-        if v.VData.Internals.IsAbstract then acc
-        else coveredRange v :: acc) []
+      let blocks =
+        this.CFG.Vertices
+        |> Array.fold (fun acc v ->
+          if v.VData.Internals.IsAbstract then acc
+          else coveredRange v :: acc) []
+      blocks @ this.FindTableRanges(blocks, endAddr)
       |> List.sortBy (fun r -> r.Min)
       |> fun ranges -> this.FindGap([], endAddr, this.FunctionAddress, ranges)
       |> List.rev
     | None ->
       []
 
-  /// Finds the block that the gap at the given address starts right past: the
-  /// one that takes up the address before the gap, delay slot and all, as
-  /// AnalyzeGap counts it.
-  member internal this.FindBlockBeforeGap(gapAddr) =
+  /// Finds the block that the gap at the given address starts right past, if
+  /// a block rather than a jump table does: the one that takes up the address
+  /// before the gap, delay slot and all, as AnalyzeGap counts it.
+  member internal this.TryFindBlockBeforeGap(gapAddr) =
     this.CFG.Vertices
-    |> Array.find (fun v ->
+    |> Array.tryFind (fun v ->
       not v.VData.Internals.IsAbstract
       && (coveredRange v).IsIncluding(gapAddr - 1UL))
 
@@ -578,6 +614,13 @@ and IManagerAccessible<'FnCtx, 'GlCtx> =
   /// jump calls it as its tail, telling whether it may: once a guess there has
   /// been refuted, a jump there stays within its function.
   abstract GuessTailCallee:
+       callee: Addr
+    -> bool
+
+  /// Checks if the code at the given address may be taken for a function on
+  /// the guess that a jump calls it as its tail, as GuessTailCallee tells,
+  /// without taking it so.
+  abstract MayGuessTailCallee:
        callee: Addr
     -> bool
 

@@ -38,6 +38,11 @@ type JmpTableRecoveryNotebook() =
   /// them, but no table starts at a phantom, and none is cut short at one.
   let phantoms = HashSet<Addr>()
 
+  /// Pairs of a table and a function that has given the table up, as it no
+  /// longer holds the indirect jump of the table. The function ignores the
+  /// table from then on, but another function may own it.
+  let givenUp = HashSet<struct (Addr * Addr)>()
+
   let findOverlap addr =
     notes.Values
     |> Seq.tryFind (fun note ->
@@ -138,6 +143,8 @@ type JmpTableRecoveryNotebook() =
     let tblAddr = jmptbl.TableAddress
     if phantoms.Contains tblAddr then
       PhantomStart
+    elif givenUp.Contains(struct (tblAddr, fnAddr)) then
+      GivenUp
     elif notes.ContainsKey tblAddr then
       (* Duplicate registeration is possible due to rollback. *)
       let note = notes[tblAddr]
@@ -181,6 +188,13 @@ type JmpTableRecoveryNotebook() =
       note.WaitingFunctions |> Seq.toArray
     | _ ->
       Array.empty
+
+  /// Gives the given jump table up for the given function, which no longer
+  /// holds its indirect jump, unregistering the note of the table if the
+  /// function has registered it. Returns the functions waiting on the note.
+  member this.GiveUp(tblAddr, fnAddr) =
+    givenUp.Add(struct (tblAddr, fnAddr)) |> ignore
+    this.Unregister(tblAddr, fnAddr)
 
   /// Records another function that recovers the same jump table without owning
   /// its global recovery note.
@@ -269,6 +283,8 @@ and [<Struct>] JmpTableRegistrationResult =
   | OverlappingNote of note: JmpTableRecoveryNote
   /// Registration has failed because the table starts at a phantom.
   | PhantomStart
+  /// Registration has failed because the function has given the table up.
+  | GivenUp
 
 /// Represents a note (or a recovery state) for jump table recovery.
 and JmpTableRecoveryNote =

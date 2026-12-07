@@ -249,6 +249,16 @@ type ParserTests() =
     ||> testX86NoPrefixNoSeg
 
   [<TestMethod>]
+  member _.``A far jump goes to the offset that its pointer names``() =
+    (* The lifter jumps to the offset and drops the selector, as a flat
+       segment does, so the target that the instruction reports agrees. *)
+    let reader = BinReader.Init Endian.Little
+    let parser = Parser(WordSize.Bit32, reader) :> IInstructionParsable
+    let bytes = ByteArray.ofHexString "ea123456789000"
+    let ins = parser.Parse(bs = bytes, addr = 0UL)
+    Assert.AreEqual<bool * Addr>((true, 0x78563412UL), ins.DirectBranchTarget())
+
+  [<TestMethod>]
   member _.``5.1.7 Control Transfer Instructions (3)``() =
     "65ff1510000000"
     ++ CALL ** [ O.Mem(16L, 32<rt>) ]
@@ -2347,6 +2357,40 @@ type ParserTests() =
     let ins = parseX64 "62f16c1858cb" (* vaddps zmm1, zmm2, zmm3{rn-sae} *)
     Assert.AreEqual<RegType voption>(ValueNone, ins.BroadcastElemSize)
 
+  (* On a memory form EVEX.b can only mean a broadcast, and an instruction
+     whose memory operand offers none is #UD with it set: XED's memory rows
+     of such instructions require BCRC=0. *)
+  [<TestMethod>]
+  member _.``EVEX b on a memory form without a broadcast is invalid (1)``() =
+    testX64Invalid "62f16d18fc08" (* vpaddb xmm1, xmm2, [rax] with b *)
+
+  [<TestMethod>]
+  member _.``EVEX b on a memory form without a broadcast is invalid (2)``() =
+    testX64Invalid "62f16e185808" (* vaddss xmm1, xmm2, [rax] with b *)
+
+  (* Whether a write mask applies is answered per instruction (Vol. 2A Table
+     2-42), and one whose encodings carry no {k1} is #UD with EVEX.aaa set,
+     whatever its destination is: a vector register, memory or a mask. *)
+  [<TestMethod>]
+  member _.``EVEX opmask on an instruction taking none is invalid (1)``() =
+    testX64Invalid "62f27d09dcc1" (* vaesenc xmm0{k1}, xmm0, xmm1 *)
+
+  [<TestMethod>]
+  member _.``EVEX opmask on an instruction taking none is invalid (2)``() =
+    testX64Invalid "62f17c092ec1" (* vucomiss xmm0{k1}, xmm1 *)
+
+  [<TestMethod>]
+  member _.``EVEX opmask on an instruction taking none is invalid (3)``() =
+    testX64Invalid "62f17d49e701" (* vmovntdq [rcx]{k1}, zmm0 *)
+
+  [<TestMethod>]
+  member _.``EVEX opmask on an instruction taking none is invalid (4)``() =
+    testX64Invalid "62f37d09140111" (* vpextrb [rcx]{k1}, xmm0, 0x11 *)
+
+  [<TestMethod>]
+  member _.``EVEX opmask on an instruction taking none is invalid (5)``() =
+    testX64Invalid "62f27e0929c1" (* vpmovb2m k0{k1}, xmm1 *)
+
   (* EVEX.b on a register form spends L'L under either reading, so the length
      is 512 whatever L'L holds. L'L is 00 here, which would be 128 bits if the
      bit had not been spent -- the assembler will not encode a {sae} form at
@@ -3631,6 +3675,12 @@ type ParserTests() =
     "62f27d08a004c8"
     ++ VPSCATTERDD ** [ O.Reg R.XMM0; O.Reg R.XMM1 ]
     ||> testException testX64NoPrefixNoSeg
+
+  (* An instruction runs fifteen bytes at most, which a run of fourteen
+     prefixes before a two-byte ADD AL, imm8 overruns. *)
+  [<TestMethod>]
+  member _.``An instruction longer than fifteen bytes is none``() =
+    testX64Invalid "36363636363636363636363636360436"
 
   (* The manual's LOCK page: the prefix goes only on ADD, ADC, AND, BTC, BTR,
      BTS, CMPXCHG, CMPXCH8B, CMPXCHG16B, DEC, INC, NEG, NOT, OR, SBB, SUB,

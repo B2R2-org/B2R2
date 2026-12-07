@@ -204,6 +204,15 @@ type DisassemblerTests() =
           "vmovdqu32 %zmm1, (%rax){%k1}" |]
     |> testX64
 
+  (* VPMOVQD narrows two quadwords to two doublewords, so its 128-bit form
+     stores eight bytes, as VPMOVSQD and VPMOVUSQD do. *)
+  [<TestMethod>]
+  member _.``X64 EVEX narrowing store test (1)``() =
+    "62f27e093501"
+    ++ [| "vpmovqd qword ptr [rcx]{k1}, xmm0"
+          "vpmovqdq %xmm0, (%rcx){%k1}" |]
+    |> testX64
+
   (* The broadcast sits on the second of three operands here, which the old
      shape-matched printer had no arm for. *)
   [<TestMethod>]

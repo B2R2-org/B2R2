@@ -154,6 +154,17 @@ type LifterTests() =
           "!!UnsupportedInstruction"
           "} // 1" |]
 
+  (* An operand-size prefix makes RET pop a 16-bit address, which the jump
+     takes for one of the word size, while the stack pointer stays 64 bits. *)
+  [<TestMethod>]
+  member _.``[X64] RET with an operand-size prefix lift Test (1)``() =
+    testX64 "66C20500"
+    <| [| "(4) {"
+          "T_1:I16 := [RSP]:I16"
+          "RSP := (RSP + 0x2:I64)"
+          "RSP := (RSP + 0x5:I64)"
+          "ijmp zext:I64(T_1:I16)" |]
+
   (* Intel reserves four encodings so that they always fault, and what they
      mean is the fault: an emulator has to raise it, and an analysis reading
      one has reached code that never runs. Only UD2 used to say so; the other
@@ -395,6 +406,724 @@ type LifterTests() =
           "!!AtomicEnd"
           "} // 6" |]
 
+  [<TestMethod>]
+  member _.``[X86] INTO interrupts only when OF is set (1)``() =
+    testX86 "ce" (* into *)
+    <| [| "(1) {"
+          "if OF then jmp Trap else jmp End"
+          ":Trap"
+          "!!Int4"
+          ":End"
+          "} // 1" |]
+
+  [<TestMethod>]
+  member _.``[X86] AAD without an operand uses base 10 (1)``() =
+    testX86 "d50a" (* aad *)
+    <| [| "(2) {"
+          "EAX := ((EAX & 0xffffff00:I32) | zext:I32((((EAX[7:0]) + \
+          ((EAX[15:8]) * 0xa:I8)) & 0xff:I8)))"
+          "EAX := ((EAX & 0xffff00ff:I32) | 0x0:I32)"
+          "SF := (EAX[7:7])"
+          "ZF := ((EAX[7:0]) = 0x0:I8)"
+          "T_1:I8 := ((EAX[7:0]) ^ ((EAX[7:0]) >> 0x4:I8))"
+          "T_2:I8 := (T_1:I8 ^ (T_1:I8 >> 0x2:I8))"
+          "PF := (~ ((T_2:I8 ^ (T_2:I8 >> 0x1:I8))[0:0]))"
+          "OF := ?? (OF is undefined.)"
+          "AF := ?? (AF is undefined.)"
+          "CF := ?? (CF is undefined.)"
+          "} // 2" |]
+
+  [<TestMethod>]
+  member _.``[X86] AAM without an operand uses base 10 (1)``() =
+    testX86 "d40a" (* aam *)
+    <| [| "(2) {"
+          "EAX := ((EAX & 0xffff00ff:I32) | (zext:I32(((EAX[7:0]) / \
+          0xa:I8)) << 0x8:I32))"
+          "EAX := ((EAX & 0xffffff00:I32) | zext:I32(((EAX[7:0]) % 0xa:I8)))"
+          "SF := (EAX[7:7])"
+          "ZF := ((EAX[7:0]) = 0x0:I8)"
+          "T_1:I8 := ((EAX[7:0]) ^ ((EAX[7:0]) >> 0x4:I8))"
+          "T_2:I8 := (T_1:I8 ^ (T_1:I8 >> 0x2:I8))"
+          "PF := (~ ((T_2:I8 ^ (T_2:I8 >> 0x1:I8))[0:0]))"
+          "OF := ?? (OF is undefined.)"
+          "AF := ?? (AF is undefined.)"
+          "CF := ?? (CF is undefined.)"
+          "} // 2" |]
+
+  [<TestMethod>]
+  member _.``[X86] REPNZ STOS repeats like REP (1)``() =
+    testX86 "f2ab" (* repnz stosd *)
+    <| [| "(2) {"
+          "if (ECX = 0x0:I32) then jmp Exit else jmp Continue"
+          ":Continue"
+          "[EDI] := EAX"
+          "EDI := ((DF) ? ((EDI - 0x4:I32)) : ((EDI + 0x4:I32)))"
+          "ECX := (ECX - 0x1:I32)"
+          "ijmp EIP"
+          ":Exit"
+          "ijmp (EIP + 0x2:I32)" |]
+
+  [<TestMethod>]
+  member _.``[X86] REPNZ LODS repeats like REP (1)``() =
+    testX86 "f2ad" (* repnz lodsd *)
+    <| [| "(2) {"
+          "if (ECX = 0x0:I32) then jmp Exit else jmp Continue"
+          ":Continue"
+          "EAX := [ESI]:I32"
+          "ESI := ((DF) ? ((ESI - 0x4:I32)) : ((ESI + 0x4:I32)))"
+          "ECX := (ECX - 0x1:I32)"
+          "ijmp EIP"
+          ":Exit"
+          "ijmp (EIP + 0x2:I32)" |]
+
+  [<TestMethod>]
+  member _.``[X86] REPNZ MOVS repeats like REP (1)``() =
+    testX86 "f2a5" (* repnz movsd *)
+    <| [| "(2) {"
+          "if (ECX = 0x0:I32) then jmp Exit else jmp Continue"
+          ":Continue"
+          "[EDI] := [ESI]:I32"
+          "ESI := ((DF) ? ((ESI - 0x4:I32)) : ((ESI + 0x4:I32)))"
+          "EDI := ((DF) ? ((EDI - 0x4:I32)) : ((EDI + 0x4:I32)))"
+          "ECX := (ECX - 0x1:I32)"
+          "ijmp EIP"
+          ":Exit"
+          "ijmp (EIP + 0x2:I32)" |]
+
+  [<TestMethod>]
+  member _.``[X64] Debug registers take all 64 bits (1)``() =
+    testX64 "0f23c0" (* mov DR0, RAX *)
+    <| [| "(3) {"
+          "DR0 := RAX"
+          "} // 3" |]
+
+  [<TestMethod>]
+  member _.``[X64] Debug registers take all 64 bits (2)``() =
+    testX64 "0f21f8" (* mov RAX, DR7 *)
+    <| [| "(3) {"
+          "RAX := DR7"
+          "} // 3" |]
+
+  [<TestMethod>]
+  member _.``[X86] BNDMOV copies a whole bound register (1)``() =
+    testX86 "660f1ac1" (* bndmov BND0, BND1 *)
+    <| [| "(4) {"
+          "BND0B := BND1B"
+          "BND0A := BND1A"
+          "} // 4" |]
+
+  [<TestMethod>]
+  member _.``[X64] EVEX zeroes the upper lanes of XMM16-31 too (1)``() =
+    testX64 "62017c0810c1" (* vmovups XMM24, XMM25 *)
+    <| [| "(6) {"
+          "T_1:I32 := (ZMM25A[31:0])"
+          "T_2:I32 := (ZMM25A[63:32])"
+          "T_3:I32 := (ZMM25B[31:0])"
+          "T_4:I32 := (ZMM25B[63:32])"
+          "ZMM24A := (T_2:I32 ++ T_1:I32)"
+          "ZMM24B := (T_4:I32 ++ T_3:I32)"
+          "ZMM24C := 0x0:I64"
+          "ZMM24D := 0x0:I64"
+          "ZMM24E := 0x0:I64"
+          "ZMM24F := 0x0:I64"
+          "ZMM24G := 0x0:I64"
+          "ZMM24H := 0x0:I64"
+          "} // 6" |]
+
+  [<TestMethod>]
+  member _.``[X64] EVEX zeroes the upper lanes of YMM16-31 too (1)``() =
+    testX64 "62017c2810c1" (* vmovups YMM24, YMM25 *)
+    <| [| "(6) {"
+          "T_1:I32 := (ZMM25A[31:0])"
+          "T_2:I32 := (ZMM25A[63:32])"
+          "T_3:I32 := (ZMM25B[31:0])"
+          "T_4:I32 := (ZMM25B[63:32])"
+          "T_5:I32 := (ZMM25C[31:0])"
+          "T_6:I32 := (ZMM25C[63:32])"
+          "T_7:I32 := (ZMM25D[31:0])"
+          "T_8:I32 := (ZMM25D[63:32])"
+          "ZMM24A := (T_2:I32 ++ T_1:I32)"
+          "ZMM24B := (T_4:I32 ++ T_3:I32)"
+          "ZMM24C := (T_6:I32 ++ T_5:I32)"
+          "ZMM24D := (T_8:I32 ++ T_7:I32)"
+          "ZMM24E := 0x0:I64"
+          "ZMM24F := 0x0:I64"
+          "ZMM24G := 0x0:I64"
+          "ZMM24H := 0x0:I64"
+          "} // 6" |]
+
+  [<TestMethod>]
+  member _.``[X64] XMM16-31 count as vector registers (1)``() =
+    testX64 "6201fd086ec1" (* vmovq XMM24, R9 *)
+    <| [| "(6) {"
+          "ZMM24A := R9"
+          "ZMM24B := 0x0:I64"
+          "ZMM24C := 0x0:I64"
+          "ZMM24D := 0x0:I64"
+          "ZMM24E := 0x0:I64"
+          "ZMM24F := 0x0:I64"
+          "ZMM24G := 0x0:I64"
+          "ZMM24H := 0x0:I64"
+          "} // 6" |]
+
+  [<TestMethod>]
+  member _.``[X64] XMM16-31 count as vector registers (2)``() =
+    testX64 "62027d0858c1" (* vpbroadcastd XMM24, XMM25 *)
+    <| [| "(6) {"
+          "T_1:I32 := (ZMM25A[31:0])"
+          "T_2:I32 := T_1:I32"
+          "T_3:I32 := T_1:I32"
+          "T_4:I32 := T_1:I32"
+          "T_5:I32 := T_1:I32"
+          "ZMM24A := (T_3:I32 ++ T_2:I32)"
+          "ZMM24B := (T_5:I32 ++ T_4:I32)"
+          "ZMM24C := 0x0:I64"
+          "ZMM24D := 0x0:I64"
+          "ZMM24E := 0x0:I64"
+          "ZMM24F := 0x0:I64"
+          "ZMM24G := 0x0:I64"
+          "ZMM24H := 0x0:I64"
+          "} // 6" |]
+
+  [<TestMethod>]
+  member _.``[X64] XMM16-31 read whole as one variable (1)``() =
+    testX64 "62017c085ac1" (* vcvtps2pd XMM24, XMM25 *)
+    <| [| "(6) {"
+          "T_1:I32 := ((ZMM25B ++ ZMM25A)[31:0])"
+          "T_2:I32 := ((ZMM25B ++ ZMM25A)[63:32])"
+          "ZMM24A := fext:I64(T_1:I32)"
+          "ZMM24B := fext:I64(T_2:I32)"
+          "ZMM24C := 0x0:I64"
+          "ZMM24D := 0x0:I64"
+          "ZMM24E := 0x0:I64"
+          "ZMM24F := 0x0:I64"
+          "ZMM24G := 0x0:I64"
+          "ZMM24H := 0x0:I64"
+          "} // 6" |]
+
+  [<TestMethod>]
+  member _.``[X64] EVEX.512 AES rounds call once per lane (1)``() =
+    testX64 "62f27548dcc2" (* vaesenc ZMM0, ZMM1, ZMM2 *)
+    <| [| "(6) {"
+          "T_1:I128 := AESENC((ZMM1B ++ ZMM1A), (ZMM2B ++ ZMM2A)):I128"
+          "T_2:I128 := AESENC((ZMM1D ++ ZMM1C), (ZMM2D ++ ZMM2C)):I128"
+          "T_3:I128 := AESENC((ZMM1F ++ ZMM1E), (ZMM2F ++ ZMM2E)):I128"
+          "T_4:I128 := AESENC((ZMM1H ++ ZMM1G), (ZMM2H ++ ZMM2G)):I128"
+          "ZMM0A := (T_1:I128[63:0])"
+          "ZMM0B := (T_1:I128[127:64])"
+          "ZMM0C := (T_2:I128[63:0])"
+          "ZMM0D := (T_2:I128[127:64])"
+          "ZMM0E := (T_3:I128[63:0])"
+          "ZMM0F := (T_3:I128[127:64])"
+          "ZMM0G := (T_4:I128[63:0])"
+          "ZMM0H := (T_4:I128[127:64])"
+          "} // 6" |]
+
+  [<TestMethod>]
+  member _.``[X64] EVEX.512 GFNI affine calls once per lane (1)``() =
+    testX64 "62f3f548cec211" (* vgf2p8affineqb ZMM0, ZMM1, ZMM2, 0x11 *)
+    <| [| "(7) {"
+          "T_1:I128 := GF2P8AFFINEQB((ZMM1B ++ ZMM1A), (ZMM2B ++ ZMM2A), \
+                       0x11:I8):I128"
+          "T_2:I128 := GF2P8AFFINEQB((ZMM1D ++ ZMM1C), (ZMM2D ++ ZMM2C), \
+                       0x11:I8):I128"
+          "T_3:I128 := GF2P8AFFINEQB((ZMM1F ++ ZMM1E), (ZMM2F ++ ZMM2E), \
+                       0x11:I8):I128"
+          "T_4:I128 := GF2P8AFFINEQB((ZMM1H ++ ZMM1G), (ZMM2H ++ ZMM2G), \
+                       0x11:I8):I128"
+          "ZMM0A := (T_1:I128[63:0])"
+          "ZMM0B := (T_1:I128[127:64])"
+          "ZMM0C := (T_2:I128[63:0])"
+          "ZMM0D := (T_2:I128[127:64])"
+          "ZMM0E := (T_3:I128[63:0])"
+          "ZMM0F := (T_3:I128[127:64])"
+          "ZMM0G := (T_4:I128[63:0])"
+          "ZMM0H := (T_4:I128[127:64])"
+          "} // 7" |]
+
+  [<TestMethod>]
+  member _.``[X64] EVEX GFNI affine broadcasts one matrix (1)``() =
+    testX64 "62f3f518ce0211" (* vgf2p8affineqb XMM0, XMM1, [RDX]{1to2}, 0x11 *)
+    <| [| "(7) {"
+          "T_1:I64 := [RDX]:I64"
+          "T_2:I128 := GF2P8AFFINEQB((ZMM1B ++ ZMM1A), (T_1:I64 ++ T_1:I64), \
+                       0x11:I8):I128"
+          "ZMM0A := (T_2:I128[63:0])"
+          "ZMM0B := (T_2:I128[127:64])"
+          "ZMM0C := 0x0:I64"
+          "ZMM0D := 0x0:I64"
+          "ZMM0E := 0x0:I64"
+          "ZMM0F := 0x0:I64"
+          "ZMM0G := 0x0:I64"
+          "ZMM0H := 0x0:I64"
+          "} // 7" |]
+
+  [<TestMethod>]
+  member _.``[X64] EVEX.512 VPMOVZXWQ reads both halves of an XMM (1)``() =
+    testX64 "62f27d4834c1" (* vpmovzxwq ZMM0, XMM1 *)
+    <| [| "(6) {"
+          "ZMM0A := zext:I64((ZMM1A[15:0]))"
+          "ZMM0B := zext:I64((ZMM1A[31:16]))"
+          "ZMM0C := zext:I64((ZMM1A[47:32]))"
+          "ZMM0D := zext:I64((ZMM1A[63:48]))"
+          "ZMM0E := zext:I64((ZMM1B[15:0]))"
+          "ZMM0F := zext:I64((ZMM1B[31:16]))"
+          "ZMM0G := zext:I64((ZMM1B[47:32]))"
+          "ZMM0H := zext:I64((ZMM1B[63:48]))"
+          "} // 6" |]
+
+  [<TestMethod>]
+  member _.``[X64] EVEX VPDPWSSD splits a broadcast dword into words (1)``() =
+    testX64 "62f275185201" (* vpdpwssd XMM0, XMM1, dword ptr [RCX]{1to4} *)
+    <| [| "(6) {"
+          "T_1:I32 := (ZMM0A[31:0])"
+          "T_2:I32 := (ZMM0A[63:32])"
+          "T_3:I32 := (ZMM0B[31:0])"
+          "T_4:I32 := (ZMM0B[63:32])"
+          "T_5:I32 := [RCX]:I32"
+          "ZMM0A := ((((sext:I64(T_2:I32) + (sext:I64((ZMM1A[47:32])) * \
+                     sext:I64((T_5:I32[15:0])))) + (sext:I64((ZMM1A[63:48])) \
+                     * sext:I64((T_5:I32[31:16]))))[31:0]) ++ \
+                     (((sext:I64(T_1:I32) + (sext:I64((ZMM1A[15:0])) * \
+                     sext:I64((T_5:I32[15:0])))) + (sext:I64((ZMM1A[31:16])) \
+                     * sext:I64((T_5:I32[31:16]))))[31:0]))"
+          "ZMM0B := ((((sext:I64(T_4:I32) + (sext:I64((ZMM1B[47:32])) * \
+                     sext:I64((T_5:I32[15:0])))) + (sext:I64((ZMM1B[63:48])) \
+                     * sext:I64((T_5:I32[31:16]))))[31:0]) ++ \
+                     (((sext:I64(T_3:I32) + (sext:I64((ZMM1B[15:0])) * \
+                     sext:I64((T_5:I32[15:0])))) + (sext:I64((ZMM1B[31:16])) \
+                     * sext:I64((T_5:I32[31:16]))))[31:0]))"
+          "ZMM0C := 0x0:I64"
+          "ZMM0D := 0x0:I64"
+          "ZMM0E := 0x0:I64"
+          "ZMM0F := 0x0:I64"
+          "ZMM0G := 0x0:I64"
+          "ZMM0H := 0x0:I64"
+          "} // 6" |]
+
+  [<TestMethod>]
+  member _.``[X64] EVEX VCVTPH2PD reads two halves of a dword (1)``() =
+    testX64 "62f57c085a01" (* vcvtph2pd XMM0, dword ptr [RCX] *)
+    <| [| "(6) {"
+          "T_1:I32 := [RCX]:I32"
+          "T_2:I16 := (T_1:I32[15:0])"
+          "T_3:I16 := (T_1:I32[31:16])"
+          "ZMM0A := fext:I64((((zext:I32(T_2:I16) & 0x8000:I32) << 0x10:I32) | \
+                     (((((zext:I32(T_2:I16) >> 0xa:I32) & 0x1f:I32) = \
+                     0x1f:I32)) ? (((0x7f800000:I32 | ((zext:I32(T_2:I16) & \
+                     0x3ff:I32) << 0xd:I32)) | ((((zext:I32(T_2:I16) & \
+                     0x3ff:I32) = 0x0:I32)) ? (0x0:I32) : (0x400000:I32)))) : \
+                     ((((((zext:I32(T_2:I16) >> 0xa:I32) & 0x1f:I32) = \
+                     0x0:I32)) ? ((sfloat:I32((zext:I32(T_2:I16) & 0x3ff:I32)) \
+                     *. 0x33800000:I32)) : ((((((zext:I32(T_2:I16) >> 0xa:I32) \
+                     & 0x1f:I32) + 0x70:I32) << 0x17:I32) | \
+                     ((zext:I32(T_2:I16) & 0x3ff:I32) << 0xd:I32))))))))"
+          "ZMM0B := fext:I64((((zext:I32(T_3:I16) & 0x8000:I32) << 0x10:I32) | \
+                     (((((zext:I32(T_3:I16) >> 0xa:I32) & 0x1f:I32) = \
+                     0x1f:I32)) ? (((0x7f800000:I32 | ((zext:I32(T_3:I16) & \
+                     0x3ff:I32) << 0xd:I32)) | ((((zext:I32(T_3:I16) & \
+                     0x3ff:I32) = 0x0:I32)) ? (0x0:I32) : (0x400000:I32)))) : \
+                     ((((((zext:I32(T_3:I16) >> 0xa:I32) & 0x1f:I32) = \
+                     0x0:I32)) ? ((sfloat:I32((zext:I32(T_3:I16) & 0x3ff:I32)) \
+                     *. 0x33800000:I32)) : ((((((zext:I32(T_3:I16) >> 0xa:I32) \
+                     & 0x1f:I32) + 0x70:I32) << 0x17:I32) | \
+                     ((zext:I32(T_3:I16) & 0x3ff:I32) << 0xd:I32))))))))"
+          "ZMM0C := 0x0:I64"
+          "ZMM0D := 0x0:I64"
+          "ZMM0E := 0x0:I64"
+          "ZMM0F := 0x0:I64"
+          "ZMM0G := 0x0:I64"
+          "ZMM0H := 0x0:I64"
+          "} // 6" |]
+
+  [<TestMethod>]
+  member _.``[X64] VPSLLW reads its count from memory (1)``() =
+    testX64 "c5f9f101" (* vpsllw XMM0, XMM0, xmmword ptr [RCX] *)
+    <| [| "(4) {"
+          "T_1:I16 := (ZMM0A[15:0])"
+          "T_2:I16 := (ZMM0A[31:16])"
+          "T_3:I16 := (ZMM0A[47:32])"
+          "T_4:I16 := (ZMM0A[63:48])"
+          "T_5:I16 := (ZMM0B[15:0])"
+          "T_6:I16 := (ZMM0B[31:16])"
+          "T_7:I16 := (ZMM0B[47:32])"
+          "T_8:I16 := (ZMM0B[63:48])"
+          "T_10:I1 := ([RCX]:I64 > 0xf:I64)"
+          "T_9:I16 := ([RCX]:I64[15:0])"
+          "ZMM0A := ((((T_10:I1) ? (0x0:I16) : ((T_4:I16 << T_9:I16))) ++ \
+                     ((T_10:I1) ? (0x0:I16) : ((T_3:I16 << T_9:I16)))) ++ \
+                     (((T_10:I1) ? (0x0:I16) : ((T_2:I16 << T_9:I16))) ++ \
+                     ((T_10:I1) ? (0x0:I16) : ((T_1:I16 << T_9:I16)))))"
+          "ZMM0B := ((((T_10:I1) ? (0x0:I16) : ((T_8:I16 << T_9:I16))) ++ \
+                     ((T_10:I1) ? (0x0:I16) : ((T_7:I16 << T_9:I16)))) ++ \
+                     (((T_10:I1) ? (0x0:I16) : ((T_6:I16 << T_9:I16))) ++ \
+                     ((T_10:I1) ? (0x0:I16) : ((T_5:I16 << T_9:I16)))))"
+          "ZMM0C := 0x0:I64"
+          "ZMM0D := 0x0:I64"
+          "ZMM0E := 0x0:I64"
+          "ZMM0F := 0x0:I64"
+          "ZMM0G := 0x0:I64"
+          "ZMM0H := 0x0:I64"
+          "} // 4" |]
+
+  [<TestMethod>]
+  member _.``[X64] EVEX.512 VSQRTPD keeps lanes the mask leaves (1)``() =
+    testX64 "62f1fd4951c1" (* vsqrtpd ZMM0{K1}, ZMM1 *)
+    <| [| "(6) {"
+          "ZMM0A := (((K1[0:0])) ? ((sqrt (ZMM1A[63:0]))) : \
+                     ((ZMM0A[63:0])))"
+          "ZMM0B := (((K1[1:1])) ? ((sqrt (ZMM1B[63:0]))) : \
+                     ((ZMM0B[63:0])))"
+          "ZMM0C := (((K1[2:2])) ? ((sqrt (ZMM1C[63:0]))) : \
+                     ((ZMM0C[63:0])))"
+          "ZMM0D := (((K1[3:3])) ? ((sqrt (ZMM1D[63:0]))) : \
+                     ((ZMM0D[63:0])))"
+          "ZMM0E := (((K1[4:4])) ? ((sqrt (ZMM1E[63:0]))) : \
+                     ((ZMM0E[63:0])))"
+          "ZMM0F := (((K1[5:5])) ? ((sqrt (ZMM1F[63:0]))) : \
+                     ((ZMM0F[63:0])))"
+          "ZMM0G := (((K1[6:6])) ? ((sqrt (ZMM1G[63:0]))) : \
+                     ((ZMM0G[63:0])))"
+          "ZMM0H := (((K1[7:7])) ? ((sqrt (ZMM1H[63:0]))) : \
+                     ((ZMM0H[63:0])))"
+          "} // 6" |]
+
+  [<TestMethod>]
+  member _.``[X64] EVEX.512 VPCLMULQDQ calls once per lane (1)``() =
+    testX64 "62f3754844c211" (* vpclmulqdq ZMM0, ZMM1, ZMM2, 0x11 *)
+    <| [| "(7) {"
+          "T_1:I128 := PCLMULQDQ((ZMM1B ++ ZMM1A), (ZMM2B ++ ZMM2A), \
+                       0x11:I8):I128"
+          "T_2:I128 := PCLMULQDQ((ZMM1D ++ ZMM1C), (ZMM2D ++ ZMM2C), \
+                       0x11:I8):I128"
+          "T_3:I128 := PCLMULQDQ((ZMM1F ++ ZMM1E), (ZMM2F ++ ZMM2E), \
+                       0x11:I8):I128"
+          "T_4:I128 := PCLMULQDQ((ZMM1H ++ ZMM1G), (ZMM2H ++ ZMM2G), \
+                       0x11:I8):I128"
+          "ZMM0A := (T_1:I128[63:0])"
+          "ZMM0B := (T_1:I128[127:64])"
+          "ZMM0C := (T_2:I128[63:0])"
+          "ZMM0D := (T_2:I128[127:64])"
+          "ZMM0E := (T_3:I128[63:0])"
+          "ZMM0F := (T_3:I128[127:64])"
+          "ZMM0G := (T_4:I128[63:0])"
+          "ZMM0H := (T_4:I128[127:64])"
+          "} // 7" |]
+
+  [<TestMethod>]
+  member _.``[X64] EVEX.512 VUNPCKLPD interleaves every lane (1)``() =
+    testX64 "62f1f54814c2" (* vunpcklpd ZMM0, ZMM1, ZMM2 *)
+    <| [| "(6) {"
+          "T_1:I64 := (ZMM1A[63:0])"
+          "T_2:I64 := (ZMM1B[63:0])"
+          "T_3:I64 := (ZMM1C[63:0])"
+          "T_4:I64 := (ZMM1D[63:0])"
+          "T_5:I64 := (ZMM1E[63:0])"
+          "T_6:I64 := (ZMM1F[63:0])"
+          "T_7:I64 := (ZMM1G[63:0])"
+          "T_8:I64 := (ZMM1H[63:0])"
+          "T_9:I64 := (ZMM2A[63:0])"
+          "T_10:I64 := (ZMM2B[63:0])"
+          "T_11:I64 := (ZMM2C[63:0])"
+          "T_12:I64 := (ZMM2D[63:0])"
+          "T_13:I64 := (ZMM2E[63:0])"
+          "T_14:I64 := (ZMM2F[63:0])"
+          "T_15:I64 := (ZMM2G[63:0])"
+          "T_16:I64 := (ZMM2H[63:0])"
+          "ZMM0A := T_1:I64"
+          "ZMM0B := T_9:I64"
+          "ZMM0C := T_3:I64"
+          "ZMM0D := T_11:I64"
+          "ZMM0E := T_5:I64"
+          "ZMM0F := T_13:I64"
+          "ZMM0G := T_7:I64"
+          "ZMM0H := T_15:I64"
+          "} // 6" |]
+
+  [<TestMethod>]
+  member _.``[X64] EVEX.512 VSHUFPD picks within every lane (1)``() =
+    testX64 "62f1f548c6c25a" (* vshufpd ZMM0, ZMM1, ZMM2, 0x5a *)
+    <| [| "(7) {"
+          "T_1:I64 := (ZMM1A[63:0])"
+          "T_2:I64 := (ZMM1B[63:0])"
+          "T_3:I64 := (ZMM1C[63:0])"
+          "T_4:I64 := (ZMM1D[63:0])"
+          "T_5:I64 := (ZMM1E[63:0])"
+          "T_6:I64 := (ZMM1F[63:0])"
+          "T_7:I64 := (ZMM1G[63:0])"
+          "T_8:I64 := (ZMM1H[63:0])"
+          "T_9:I64 := (ZMM2A[63:0])"
+          "T_10:I64 := (ZMM2B[63:0])"
+          "T_11:I64 := (ZMM2C[63:0])"
+          "T_12:I64 := (ZMM2D[63:0])"
+          "T_13:I64 := (ZMM2E[63:0])"
+          "T_14:I64 := (ZMM2F[63:0])"
+          "T_15:I64 := (ZMM2G[63:0])"
+          "T_16:I64 := (ZMM2H[63:0])"
+          "ZMM0A := T_1:I64"
+          "ZMM0B := T_10:I64"
+          "ZMM0C := T_3:I64"
+          "ZMM0D := T_12:I64"
+          "ZMM0E := T_6:I64"
+          "ZMM0F := T_13:I64"
+          "ZMM0G := T_8:I64"
+          "ZMM0H := T_15:I64"
+          "} // 7" |]
+
+  [<TestMethod>]
+  member _.``[X64] VUNPCKLPS reads a source it also writes (1)``() =
+    testX64 "c5f814c0" (* vunpcklps XMM0, XMM0, XMM0 *)
+    <| [| "(4) {"
+          "T_1:I32 := (ZMM0A[31:0])"
+          "T_2:I32 := (ZMM0A[63:32])"
+          "T_3:I32 := (ZMM0B[31:0])"
+          "T_4:I32 := (ZMM0B[63:32])"
+          "T_5:I32 := (ZMM0A[31:0])"
+          "T_6:I32 := (ZMM0A[63:32])"
+          "T_7:I32 := (ZMM0B[31:0])"
+          "T_8:I32 := (ZMM0B[63:32])"
+          "ZMM0A := (T_5:I32 ++ T_1:I32)"
+          "ZMM0B := (T_6:I32 ++ T_2:I32)"
+          "ZMM0C := 0x0:I64"
+          "ZMM0D := 0x0:I64"
+          "ZMM0E := 0x0:I64"
+          "ZMM0F := 0x0:I64"
+          "ZMM0G := 0x0:I64"
+          "ZMM0H := 0x0:I64"
+          "} // 4" |]
+
+  [<TestMethod>]
+  member _.``[X64] EVEX.512 VMOVDDUP copies every even quadword (1)``() =
+    testX64 "62f1ff4812c1" (* vmovddup ZMM0, ZMM1 *)
+    <| [| "(6) {"
+          "T_1:I64 := (ZMM1A[63:0])"
+          "T_2:I64 := (ZMM1B[63:0])"
+          "T_3:I64 := (ZMM1C[63:0])"
+          "T_4:I64 := (ZMM1D[63:0])"
+          "T_5:I64 := (ZMM1E[63:0])"
+          "T_6:I64 := (ZMM1F[63:0])"
+          "T_7:I64 := (ZMM1G[63:0])"
+          "T_8:I64 := (ZMM1H[63:0])"
+          "ZMM0A := T_1:I64"
+          "ZMM0B := T_1:I64"
+          "ZMM0C := T_3:I64"
+          "ZMM0D := T_3:I64"
+          "ZMM0E := T_5:I64"
+          "ZMM0F := T_5:I64"
+          "ZMM0G := T_7:I64"
+          "ZMM0H := T_7:I64"
+          "} // 6" |]
+
+  [<TestMethod>]
+  member _.``[X64] EVEX.512 VPSLLDQ shifts every lane (1)``() =
+    testX64 "62f17d4873f903" (* vpslldq ZMM0, ZMM1, 0x3 *)
+    <| [| "(7) {"
+          "T_8:I64 := ZMM1A"
+          "T_7:I64 := ZMM1B"
+          "T_6:I64 := ZMM1C"
+          "T_5:I64 := ZMM1D"
+          "T_4:I64 := ZMM1E"
+          "T_3:I64 := ZMM1F"
+          "T_2:I64 := ZMM1G"
+          "T_1:I64 := ZMM1H"
+          "ZMM0A := (T_8:I64 << 0x18:I64)"
+          "ZMM0B := ((T_7:I64 << 0x18:I64) | \
+                     (T_8:I64 >> 0x28:I64))"
+          "ZMM0C := (T_6:I64 << 0x18:I64)"
+          "ZMM0D := ((T_5:I64 << 0x18:I64) | \
+                     (T_6:I64 >> 0x28:I64))"
+          "ZMM0E := (T_4:I64 << 0x18:I64)"
+          "ZMM0F := ((T_3:I64 << 0x18:I64) | \
+                     (T_4:I64 >> 0x28:I64))"
+          "ZMM0G := (T_2:I64 << 0x18:I64)"
+          "ZMM0H := ((T_1:I64 << 0x18:I64) | \
+                     (T_2:I64 >> 0x28:I64))"
+          "} // 7" |]
+
+  [<TestMethod>]
+  member _.``[X64] VDPPS takes a dot product per lane (1)``() =
+    testX64 "c4e37540c211" (* vdpps YMM0, YMM1, YMM2, 0x11 *)
+    <| [| "(6) {"
+          "T_1:I32 := (ZMM1A[31:0])"
+          "T_2:I32 := (ZMM1A[63:32])"
+          "T_3:I32 := (ZMM1B[31:0])"
+          "T_4:I32 := (ZMM1B[63:32])"
+          "T_5:I32 := (ZMM1C[31:0])"
+          "T_6:I32 := (ZMM1C[63:32])"
+          "T_7:I32 := (ZMM1D[31:0])"
+          "T_8:I32 := (ZMM1D[63:32])"
+          "T_9:I32 := (ZMM2A[31:0])"
+          "T_10:I32 := (ZMM2A[63:32])"
+          "T_11:I32 := (ZMM2B[31:0])"
+          "T_12:I32 := (ZMM2B[63:32])"
+          "T_13:I32 := (ZMM2C[31:0])"
+          "T_14:I32 := (ZMM2C[63:32])"
+          "T_15:I32 := (ZMM2D[31:0])"
+          "T_16:I32 := (ZMM2D[63:32])"
+          "T_18:I32 := ((T_1:I32 *. T_9:I32) +. 0x0:I32)"
+          "T_19:I32 := (0x0:I32 +. 0x0:I32)"
+          "T_17:I32 := (T_18:I32 +. T_19:I32)"
+          "T_21:I32 := ((T_5:I32 *. T_13:I32) +. 0x0:I32)"
+          "T_22:I32 := (0x0:I32 +. 0x0:I32)"
+          "T_20:I32 := (T_21:I32 +. T_22:I32)"
+          "ZMM0A := (0x0:I32 ++ T_17:I32)"
+          "ZMM0B := 0x0:I64"
+          "ZMM0C := (0x0:I32 ++ T_20:I32)"
+          "ZMM0D := 0x0:I64"
+          "ZMM0E := 0x0:I64"
+          "ZMM0F := 0x0:I64"
+          "ZMM0G := 0x0:I64"
+          "ZMM0H := 0x0:I64"
+          "} // 6" |]
+
+  (* The register field names an even-odd pair of mask registers with its
+     low bit ignored, so K7 names the pair K6 does. *)
+  [<TestMethod>]
+  member _.``[X64] VP2INTERSECTQ writes the pair K7 belongs to (1)``() =
+    testX64 "62f2ff0868f9" (* vp2intersectq K7, XMM0, XMM1 *)
+    <| [| "(6) {"
+          "T_1:I64 := (ZMM0A[63:0])"
+          "T_2:I64 := (ZMM0B[63:0])"
+          "T_3:I64 := (ZMM1A[63:0])"
+          "T_4:I64 := (ZMM1B[63:0])"
+          "K6 := zext:I64((((T_2:I64 = T_3:I64) | (T_2:I64 = T_4:I64)) ++ \
+                           ((T_1:I64 = T_3:I64) | (T_1:I64 = T_4:I64))))"
+          "K7 := zext:I64((((T_4:I64 = T_1:I64) | (T_4:I64 = T_2:I64)) ++ \
+                           ((T_3:I64 = T_1:I64) | (T_3:I64 = T_2:I64))))"
+          "} // 6" |]
+
+  (* Outside 64-bit mode VEX.W does not widen the lengths and the index to 64
+     bits: the W1 form reads EAX and EDX and writes ECX, as W0 does. *)
+  [<TestMethod>]
+  member _.``[X86] VPCMPESTRI ignores VEX.W outside 64-bit mode (1)``() =
+    testX86 "c4e3f961c109" (* vpcmpestri XMM0, XMM1, 0x9 (VEX.W1) *)
+    <| [| "(6) {"
+          "T_1:I16 := (ZMM0A[15:0])"
+          "T_2:I16 := (ZMM0A[31:16])"
+          "T_3:I16 := (ZMM0A[47:32])"
+          "T_4:I16 := (ZMM0A[63:48])"
+          "T_5:I16 := (ZMM0B[15:0])"
+          "T_6:I16 := (ZMM0B[31:16])"
+          "T_7:I16 := (ZMM0B[47:32])"
+          "T_8:I16 := (ZMM0B[63:48])"
+          "T_9:I16 := (ZMM1A[15:0])"
+          "T_10:I16 := (ZMM1A[31:16])"
+          "T_11:I16 := (ZMM1A[47:32])"
+          "T_12:I16 := (ZMM1A[63:48])"
+          "T_13:I16 := (ZMM1B[15:0])"
+          "T_14:I16 := (ZMM1B[31:16])"
+          "T_15:I16 := (ZMM1B[47:32])"
+          "T_16:I16 := (ZMM1B[63:48])"
+          "T_17:I32 := (((EAX[31:31])) ? ((- EAX)) : (EAX))"
+          "T_17:I32 := (((T_17:I32 > 0x8:I32)) ? (0x8:I32) : (T_17:I32))"
+          "T_18:I32 := (((EDX[31:31])) ? ((- EDX)) : (EDX))"
+          "T_18:I32 := (((T_18:I32 > 0x8:I32)) ? (0x8:I32) : (T_18:I32))"
+          "T_19:I1 := (0x0:I32 < T_17:I32)"
+          "T_20:I1 := (0x1:I32 < T_17:I32)"
+          "T_21:I1 := (0x2:I32 < T_17:I32)"
+          "T_22:I1 := (0x3:I32 < T_17:I32)"
+          "T_23:I1 := (0x4:I32 < T_17:I32)"
+          "T_24:I1 := (0x5:I32 < T_17:I32)"
+          "T_25:I1 := (0x6:I32 < T_17:I32)"
+          "T_26:I1 := (0x7:I32 < T_17:I32)"
+          "T_27:I1 := (0x0:I32 < T_18:I32)"
+          "T_28:I1 := (0x1:I32 < T_18:I32)"
+          "T_29:I1 := (0x2:I32 < T_18:I32)"
+          "T_30:I1 := (0x3:I32 < T_18:I32)"
+          "T_31:I1 := (0x4:I32 < T_18:I32)"
+          "T_32:I1 := (0x5:I32 < T_18:I32)"
+          "T_33:I1 := (0x6:I32 < T_18:I32)"
+          "T_34:I1 := (0x7:I32 < T_18:I32)"
+          "T_35:I1 := ((T_19:I1) ? ((T_27:I1 & (T_1:I16 = T_9:I16))) : \
+                      ((~ T_27:I1)))"
+          "T_36:I1 := ((T_20:I1) ? ((T_28:I1 & (T_2:I16 = T_10:I16))) : \
+                      ((~ T_28:I1)))"
+          "T_37:I1 := ((T_21:I1) ? ((T_29:I1 & (T_3:I16 = T_11:I16))) : \
+                      ((~ T_29:I1)))"
+          "T_38:I1 := ((T_22:I1) ? ((T_30:I1 & (T_4:I16 = T_12:I16))) : \
+                      ((~ T_30:I1)))"
+          "T_39:I1 := ((T_23:I1) ? ((T_31:I1 & (T_5:I16 = T_13:I16))) : \
+                      ((~ T_31:I1)))"
+          "T_40:I1 := ((T_24:I1) ? ((T_32:I1 & (T_6:I16 = T_14:I16))) : \
+                      ((~ T_32:I1)))"
+          "T_41:I1 := ((T_25:I1) ? ((T_33:I1 & (T_7:I16 = T_15:I16))) : \
+                      ((~ T_33:I1)))"
+          "T_42:I1 := ((T_26:I1) ? ((T_34:I1 & (T_8:I16 = T_16:I16))) : \
+                      ((~ T_34:I1)))"
+          "T_43:I8 := (((T_42:I1 ++ T_41:I1) ++ (T_40:I1 ++ T_39:I1)) ++ \
+                      ((T_38:I1 ++ T_37:I1) ++ (T_36:I1 ++ T_35:I1)))"
+          "T_44:I32 := 0x8:I32"
+          "T_44:I32 := ((T_42:I1) ? (0x7:I32) : (T_44:I32))"
+          "T_44:I32 := ((T_41:I1) ? (0x6:I32) : (T_44:I32))"
+          "T_44:I32 := ((T_40:I1) ? (0x5:I32) : (T_44:I32))"
+          "T_44:I32 := ((T_39:I1) ? (0x4:I32) : (T_44:I32))"
+          "T_44:I32 := ((T_38:I1) ? (0x3:I32) : (T_44:I32))"
+          "T_44:I32 := ((T_37:I1) ? (0x2:I32) : (T_44:I32))"
+          "T_44:I32 := ((T_36:I1) ? (0x1:I32) : (T_44:I32))"
+          "T_44:I32 := ((T_35:I1) ? (0x0:I32) : (T_44:I32))"
+          "ECX := T_44:I32"
+          "CF := (T_43:I8 != 0x0:I8)"
+          "ZF := (~ T_34:I1)"
+          "SF := (~ T_26:I1)"
+          "OF := T_35:I1"
+          "AF := 0x0:I1"
+          "PF := 0x0:I1"
+          "} // 6" |]
+
+  (* An EVEX GFNI form writes each byte under its opmask: a byte whose bit
+     is clear keeps what the destination held. *)
+  [<TestMethod>]
+  member _.``[X64] VGF2P8MULB writes bytes under its opmask (1)``() =
+    testX64 "62f27509cfc2" (* vgf2p8mulb XMM0{K1}, XMM1, XMM2 *)
+    <| [| "(6) {"
+          "T_1:I128 := GF2P8MULB((ZMM1B ++ ZMM1A), (ZMM2B ++ ZMM2A)):I128"
+          "ZMM0A := ((((((K1[7:7])) ? ((T_1:I128[63:56])) : ((ZMM0A[63:56]))) \
+                    ++ (((K1[6:6])) ? ((T_1:I128[55:48])) : \
+                    ((ZMM0A[55:48])))) ++ ((((K1[5:5])) ? ((T_1:I128[47:40])) \
+                    : ((ZMM0A[47:40]))) ++ (((K1[4:4])) ? ((T_1:I128[39:32])) \
+                    : ((ZMM0A[39:32]))))) ++ (((((K1[3:3])) ? \
+                    ((T_1:I128[31:24])) : ((ZMM0A[31:24]))) ++ (((K1[2:2])) ? \
+                    ((T_1:I128[23:16])) : ((ZMM0A[23:16])))) ++ ((((K1[1:1])) \
+                    ? ((T_1:I128[15:8])) : ((ZMM0A[15:8]))) ++ (((K1[0:0])) ? \
+                    ((T_1:I128[7:0])) : ((ZMM0A[7:0]))))))"
+          "ZMM0B := ((((((K1[15:15])) ? ((T_1:I128[127:120])) : \
+                    ((ZMM0B[63:56]))) ++ (((K1[14:14])) ? \
+                    ((T_1:I128[119:112])) : ((ZMM0B[55:48])))) ++ \
+                    ((((K1[13:13])) ? ((T_1:I128[111:104])) : \
+                    ((ZMM0B[47:40]))) ++ (((K1[12:12])) ? \
+                    ((T_1:I128[103:96])) : ((ZMM0B[39:32]))))) ++ \
+                    (((((K1[11:11])) ? ((T_1:I128[95:88])) : \
+                    ((ZMM0B[31:24]))) ++ (((K1[10:10])) ? ((T_1:I128[87:80])) \
+                    : ((ZMM0B[23:16])))) ++ ((((K1[9:9])) ? \
+                    ((T_1:I128[79:72])) : ((ZMM0B[15:8]))) ++ (((K1[8:8])) ? \
+                    ((T_1:I128[71:64])) : ((ZMM0B[7:0]))))))"
+          "ZMM0C := 0x0:I64"
+          "ZMM0D := 0x0:I64"
+          "ZMM0E := 0x0:I64"
+          "ZMM0F := 0x0:I64"
+          "ZMM0G := 0x0:I64"
+          "ZMM0H := 0x0:I64"
+          "} // 6" |]
+
+  (* A register form with EVEX.b set names its own rounding direction, which
+     the arithmetic takes instead of the one MXCSR holds. *)
+  [<TestMethod>]
+  member _.``[X64] VADDSS rounds the way {rd-sae} names (1)``() =
+    testX64 "62f17e3858c1" (* vaddss XMM0, XMM0, XMM1{rd-sae} *)
+    <| [| "(6) {"
+          "ZMM0A := rnd(0x1:I8, ((ZMM0A & 0xffffffff00000000:I64) | \
+                    zext:I64(((ZMM0A[31:0]) +. (ZMM1A[31:0])))))"
+          "ZMM0A := ((ZMM0A & 0xffffffff:I64) | \
+                    (zext:I64((ZMM0A[63:32])) << 0x20:I64))"
+          "ZMM0B := ZMM0B"
+          "ZMM0C := 0x0:I64"
+          "ZMM0D := 0x0:I64"
+          "ZMM0E := 0x0:I64"
+          "ZMM0F := 0x0:I64"
+          "ZMM0G := 0x0:I64"
+          "ZMM0H := 0x0:I64"
+          "} // 6" |]
+
 #endif
 
 /// The lifter reads the EVEX decorations off the instruction rather than off
@@ -403,15 +1132,17 @@ type LifterTests() =
 /// emulation build: no flag is written, and no operand is RIP-relative.
 [<TestClass>]
 type EVEXDecorationLifterTests() =
-  let testX64 (hex: string) (expectedStmts: string[]) =
+  let liftX64 (hex: string) =
     let isa = ISA(Architecture.Intel, WordSize.Bit64)
     let regFactory = RegisterFactory isa
     let builder = LowUIRBuilder(isa, regFactory, LowUIRStream())
     let reader = BinReader.Init Endian.Little
     let parser = Parser(WordSize.Bit64, reader) :> IInstructionParsable
     let ins = parser.Parse(ByteArray.ofHexString hex, 0UL)
-    let actual = ins.Translate builder |> Array.map PrettyPrinter.ToString
-    CollectionAssert.AreEqual(expectedStmts, actual)
+    ins.Translate builder |> Array.map PrettyPrinter.ToString
+
+  let testX64 (hex: string) (expectedStmts: string[]) =
+    CollectionAssert.AreEqual(expectedStmts, liftX64 hex)
 
   (* One element read once and repeated, not a vector read and thrown away:
      the hardware reads four bytes here, and a lifter that read sixteen would
@@ -475,6 +1206,43 @@ type EVEXDecorationLifterTests() =
           "ZMM1G := 0x0:I64"
           "ZMM1H := 0x0:I64"
           "} // 6" |]
+
+  (* A rounding mode on a register form spends L'L, which reads 01 here: the
+     form is 512 bits wide all the same, and rounds down. *)
+  [<TestMethod>]
+  member _.``[X64] EVEX static rounding keeps the full width (1)``() =
+    testX64 "62f1fd387bc1" (* vcvtpd2qq zmm0, zmm1{rd-sae} *)
+    <| [| "(6) {"
+          "T_1:I64 := (ZMM1A[63:0])"
+          "T_2:I64 := (ZMM1B[63:0])"
+          "T_3:I64 := (ZMM1C[63:0])"
+          "T_4:I64 := (ZMM1D[63:0])"
+          "T_5:I64 := (ZMM1E[63:0])"
+          "T_6:I64 := (ZMM1F[63:0])"
+          "T_7:I64 := (ZMM1G[63:0])"
+          "T_8:I64 := (ZMM1H[63:0])"
+          "ZMM0A := rnd(0x1:I8, fsint:I64(T_1:I64))"
+          "ZMM0B := rnd(0x1:I8, fsint:I64(T_2:I64))"
+          "ZMM0C := rnd(0x1:I8, fsint:I64(T_3:I64))"
+          "ZMM0D := rnd(0x1:I8, fsint:I64(T_4:I64))"
+          "ZMM0E := rnd(0x1:I8, fsint:I64(T_5:I64))"
+          "ZMM0F := rnd(0x1:I8, fsint:I64(T_6:I64))"
+          "ZMM0G := rnd(0x1:I8, fsint:I64(T_7:I64))"
+          "ZMM0H := rnd(0x1:I8, fsint:I64(T_8:I64))"
+          "} // 6" |]
+
+  (* A narrowing to a half and a fused multiply-add round in integer
+     arithmetic, so they ask for the direction outright. Under {er} the
+     encoding names it, and MXCSR is not read at all. *)
+  [<TestMethod>]
+  member _.``[X64] EVEX static rounding reads no MXCSR (1)``() =
+    let forms =
+      [| "62f57c381dc1" (* vcvtss2sh xmm0, xmm0, xmm1{rd-sae} *)
+         "62f27d38b9c1" (* vfmadd231ss xmm0, xmm0, xmm1{rd-sae} *) |]
+    let readsMXCSR hex =
+      liftX64 hex |> Array.exists (fun s -> s.Contains "MXCSR")
+    let readers = Array.filter readsMXCSR forms
+    Assert.AreEqual<string>("", String.concat " " readers)
 
 /// The AVX-512 opmask instructions. Each writes only its own width and clears
 /// the rest of the 64-bit mask register, which is what the zext in almost

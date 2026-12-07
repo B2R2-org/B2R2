@@ -138,6 +138,9 @@ type Instruction
                                      opsz: RegType,
                                      psz: RegType,
                                      isFar: bool) =
+    (* A processor takes no more than fifteen bytes for an instruction, which
+       is all that the length field holds, so a longer run is none. *)
+    if len > 15u then raise ParsingFailureException else ()
     (uint64 len &&& 0xFUL)
     ||| ((uint64 (int opcode) &&& 0xFFFUL) <<< 4)
     ||| ((uint64 (int pref) &&& 0xFFFUL) <<< 16)
@@ -258,7 +261,9 @@ type Instruction
         let o = oprs[0]
         match o.Kind with
         | OperandKind.Absolute ->
-          Terminator.futureFeature ()
+          (* A far branch goes to the offset, as the lifter has it. *)
+          addr <- uint64 o.Value
+          true
         | OperandKind.Relative ->
           addr <- (int64 this.Address + o.Value) |> uint64
           true

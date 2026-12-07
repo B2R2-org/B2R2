@@ -163,6 +163,8 @@ type BinaryBrew =
       SPARCFunctionIdentification(hdl, exnInfo) :> IFunctionIdentifiable
     | SH4 ->
       SH4FunctionIdentification(hdl, exnInfo) :> IFunctionIdentifiable
+    | Intel when IntelFunctionIdentification.IsNeededFor hdl ->
+      IntelFunctionIdentification(hdl, exnInfo) :> IFunctionIdentifiable
     | _ ->
       FunctionIdentification(hdl, exnInfo) :> IFunctionIdentifiable
 

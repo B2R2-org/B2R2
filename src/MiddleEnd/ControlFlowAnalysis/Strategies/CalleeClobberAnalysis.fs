@@ -115,7 +115,8 @@ module private CalleeClobberHelper =
   let compute (ctx: CFGBuildingContext<_, _>) =
     let hdl = ctx.BinHandle
     let all = ClobberedRegisters.ofCallingConvention hdl
-    let kinds = ctx.CFG.Exits |> Array.map (fun v -> v, classify ctx v)
+    let kinds =
+      LowUIRCFG.findOwnExits ctx.CFG |> Array.map (fun v -> v, classify ctx v)
     let returning =
       kinds |> Array.filter (snd >> (=) ReturningExit) |> Array.map fst
     let isUnknown = Array.exists (snd >> (=) UnknownExit) kinds

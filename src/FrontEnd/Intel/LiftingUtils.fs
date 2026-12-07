@@ -381,21 +381,23 @@ let opMaskVar bld (ins: Instruction) =
 /// so reading the operand reads exactly what the hardware reads, and every
 /// lane is a copy of it. The element need not be as wide as the lane -- a
 /// converting instruction reads a narrower one -- so the two are related here
-/// rather than assumed equal.
+/// rather than assumed equal. Nor need it be as narrow: a dot product or a
+/// complex multiply reads its doubleword in bytes or words, so a wider element
+/// is split into packs, low first, and the packs repeat.
 let private broadcastToArr ins bld packSz oprSize elemSz opr =
   let elem = tmpVar bld elemSz
   append bld {
     direct elem := transOpr ins bld false opr
   }
-  let lane =
-    if elemSz = packSz then
-      elem
-    elif elemSz < packSz then
-      Array.create (packSz / elemSz) elem |> AST.revConcat
-    else
-      (* No encoding reads an element wider than the lane it fills. *)
-      raise InvalidOperandSizeException
-  Array.create (oprSize / packSz) lane
+  if elemSz > packSz then
+    let per = elemSz / packSz
+    let pack i = AST.extract elem packSz (i % per * int packSz)
+    Array.init (oprSize / packSz) pack
+  else
+    let lane =
+      if elemSz = packSz then elem
+      else Array.create (packSz / elemSz) elem |> AST.revConcat
+    Array.create (oprSize / packSz) lane
 
 /// Splits each chunk into packSz-wide packs, chunk by chunk, into one array.
 /// The chunks come low first, which is the order the packs go in.
@@ -409,10 +411,11 @@ let private packChunks packSz packNum (chunks: Expr[]) =
 
 /// Reads an operand in memory into one temporary per 64-bit chunk, low chunk
 /// first. A packed operation picks its source apart lane by lane, so the load
-/// has to be settled before the lanes name it.
+/// has to be settled before the lanes name it. An operand narrower than a
+/// chunk is a chunk of its own width.
 let private memChunks ins bld oprSize opr =
   match oprSize with
-  | 64<rt> ->
+  | 32<rt> | 64<rt> ->
     let opr = transOpr ins bld false opr
     let mem = tmpVar bld oprSize
     append bld {
@@ -460,7 +463,7 @@ let private memChunks ins bld oprSize opr =
 /// first. A register names its halves already, so nothing has to be settled.
 let private regChunks ins bld oprSize opr =
   match oprSize with
-  | 64<rt> ->
+  | 32<rt> | 64<rt> ->
     [| transOpr ins bld false opr |]
   | 128<rt> ->
     let struct (oB, oA) = transOpr128 ins bld false opr
@@ -476,6 +479,8 @@ let private regChunks ins bld oprSize opr =
     raise InvalidOperandSizeException
 
 let transOprToArr ins bld useTmpVars packSz packNum oprSize opr =
+  (* An operand narrower than a chunk holds fewer packs than a chunk does. *)
+  let packNum = if oprSize < 64<rt> then oprSize / packSz else packNum
   let exprArr =
     match opr, (ins: Instruction).BroadcastElemSize with
     | OprMem _, ValueSome elemSz ->
@@ -880,6 +885,19 @@ let halfToSingle h =
   let finite = AST.ite (expo == AST.num0 32<rt>) sub normal
   sign .| AST.ite (expo == numI32 31 32<rt>) special finite
 
+/// The rounding direction a register form names with EVEX.b, which overrides
+/// MXCSR for that instruction alone, or ValueNone where it names none.
+let staticRounding (ins: Instruction) =
+  match ins.VEXInfo with
+  | Some { EVEXPrx = Some p } when p.RCDecor = StaticRounding ->
+    match p.RC with
+    | RN -> ValueSome RoundingMode.ToNearestEven
+    | RD -> ValueSome RoundingMode.TowardNegative
+    | RU -> ValueSome RoundingMode.TowardPositive
+    | RZ -> ValueSome RoundingMode.TowardZero
+  | _ ->
+    ValueNone
+
 /// <summary>
 /// The direction MXCSR.RC names, as the mode expression a <c>RoundCtrl</c>
 /// takes: the field's two bits are the IR's own encoding, so the read is a
@@ -893,6 +911,14 @@ let halfToSingle h =
 let mxcsrRounding bld =
   let rc = (regVar bld R.MXCSR >> numI32 13 32<rt>) .& numI32 3 32<rt>
   AST.xtlo RoundingMode.modeType rc
+
+/// The direction an instruction rounds in, as the mode expression a rounding
+/// done in integer arithmetic asks for: the one the instruction names with
+/// EVEX.b, or else the one MXCSR holds.
+let roundingDirection ins bld =
+  match staticRounding ins with
+  | ValueSome mode -> AST.roundingMode mode
+  | ValueNone -> mxcsrRounding bld
 
 /// Whether the direction in force is round-to-nearest and, where it is not,
 /// whether it points away from zero for a value of this sign: the two things
@@ -972,9 +998,9 @@ let singleToHalfWith mode f =
   AST.xtlo 16<rt> (sign .| AST.ite (expo == numI32 255 32<rt>) special finite)
 
 /// The narrowing every half-precision operation but VCVTPS2PH performs, which
-/// rounds in whichever direction MXCSR names, as the arithmetic ahead of it
-/// does.
-let singleToHalf bld f = singleToHalfWith (mxcsrRounding bld) f
+/// rounds in the direction the instruction rounds in, as the arithmetic ahead
+/// of it does.
+let singleToHalf ins bld f = singleToHalfWith (roundingDirection ins bld) f
 
 let sideEffects (ins: Instruction) bld name =
   lift bld ins {

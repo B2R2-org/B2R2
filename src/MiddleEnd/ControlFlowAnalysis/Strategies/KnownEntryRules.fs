@@ -76,6 +76,12 @@ type internal KnownEntryRules<'FnCtx, 'GlCtx>(archRules) =
       elif isOwnCode ctx callee then StaysWithin
       else CallsUnknown
 
+    member _.FindExceptionHandlers(ctx, callsite) =
+      rules.FindExceptionHandlers(ctx, callsite)
+
+    member _.FindFaultHandlers(ctx, v) =
+      rules.FindFaultHandlers(ctx, v)
+
     member _.TryResolveIndirectCallee(ctx, caller) =
       rules.TryResolveIndirectCallee(ctx, caller)
 
@@ -94,12 +100,17 @@ type internal KnownEntryRules<'FnCtx, 'GlCtx>(archRules) =
 
     member _.RefutesReturn(ctx, v) = rules.RefutesReturn(ctx, v)
 
+    member _.NeverReturns ctx = rules.NeverReturns ctx
+
     member _.IsJumpTableHole(ctx, target) = rules.IsJumpTableHole(ctx, target)
 
     member _.RefutesGap(ctx, gapAddr) = rules.RefutesGap(ctx, gapAddr)
 
     member _.EndsJumpTableBefore(ctx, jmptbl, idx) =
       rules.EndsJumpTableBefore(ctx, jmptbl, idx)
+
+    member _.IsEmptyJumpTableEntry(ctx, jmptbl, target) =
+      rules.IsEmptyJumpTableEntry(ctx, jmptbl, target)
 
     member _.ForgetsWrittenSlots ctx = rules.ForgetsWrittenSlots ctx
 

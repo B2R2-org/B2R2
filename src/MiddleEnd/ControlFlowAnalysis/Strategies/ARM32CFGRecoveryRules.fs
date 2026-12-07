@@ -372,4 +372,4 @@ type internal ARM32CFGRecoveryRules<'FnCtx, 'GlCtx>() =
       true
 
   override this.FindFunctionsMissingTailCalls builders =
-    findFunctionsMissingTailCalls this builders
+    findFunctionsMissingTailCalls this false builders

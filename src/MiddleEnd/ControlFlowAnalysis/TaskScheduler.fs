@@ -248,6 +248,17 @@ type TaskScheduler<'FnCtx, 'GlCtx>
   let isRefutedGuess addr =
     guessedEntries.Contains addr && refutedEntries.Contains addr
 
+  /// Checks if the code at the given address may be taken for a function on
+  /// the guess that a jump calls it as its tail: no guess there has been
+  /// given up, and no builder there has failed.
+  let mayGuessEntry addr =
+    if refutedEntries.Contains addr then
+      false
+    else
+      match builders.TryGetBuilder addr with
+      | Ok builder -> builder.BuilderState <> Invalid
+      | Error _ -> true
+
   let getAllStoppedCycle (cycleAddrs: Addr[]) =
     let tuples = Array.zeroCreate cycleAddrs.Length
     let mutable isAllStopped = true
@@ -456,12 +467,52 @@ type TaskScheduler<'FnCtx, 'GlCtx>
     functionsAwaitingGaps.Clear()
     resumed
 
+  /// Answers what the strategy asks the manager about the functions while it
+  /// finds those to build again, which the manager does on its own thread,
+  /// where it could not handle a message that it waits on. With no builder
+  /// running, the manager reads its own state instead, and nothing that it
+  /// answers so changes the state.
+  let revisingChannel =
+    let changes = "The manager changes nothing while finding what to revise."
+    { new IManagerAccessible<'FnCtx, 'GlCtx> with
+        member _.StartBuilding _ = invalidOp changes
+        member _.NoteEntryMode(_, _) = invalidOp changes
+        member _.AddDependency(_, _) = invalidOp changes
+        member _.GuessTailCallee _ = invalidOp changes
+        member _.MayGuessTailCallee addr = mayGuessEntry addr
+        member _.AddTailCallDependency(_, _) = invalidOp changes
+        member _.RefuteTailCallee _ = invalidOp changes
+        member _.GetCalleeStatus addr =
+          builders.TryGetBuilder addr |> toCalleeStatus
+        member _.GetExternalCalleeStatus(_, _) = invalidOp changes
+        member _.GetNextFunctionAddress addr =
+          builders[addr].NextFunctionAddress
+        member _.GetGlobalContext accessor = accessor globalCtx
+        member _.UpdateGlobalContext _ = invalidOp changes }
+
+  /// Finds the functions that the given strategy revises, letting the contexts
+  /// of the builders ask the manager through the channel that answers right
+  /// away, and giving them back their own afterwards.
+  let findRevised (revising: ICFGRevisingStrategy<'FnCtx, 'GlCtx>) =
+    let contexts =
+      builders.Values
+      |> Array.choose (function
+        | :? ICFGBuildable<'FnCtx, 'GlCtx> as built -> Some built.Context
+        | _ -> None)
+    let channels = contexts |> Array.map _.ManagerChannel
+    for ctx in contexts do ctx.ManagerChannel <- revisingChannel
+    try
+      revising.FindFunctionsToRebuild builders.Values
+    finally
+      Array.iter2 (fun (ctx: CFGBuildingContext<_, _>) channel ->
+        ctx.ManagerChannel <- channel) contexts channels
+
   /// Builds again the functions that the strategy revises once every builder
   /// is done, telling whether there are any.
   let rebuildRevised () =
     match strategy with
     | :? ICFGRevisingStrategy<'FnCtx, 'GlCtx> as revising ->
-      let addrs = revising.FindFunctionsToRebuild builders.Values
+      let addrs = findRevised revising
       for addr in addrs do
 #if CFGDEBUG
         dbglog ManagerTid "Revise" $"{addr:x}"
@@ -764,18 +815,15 @@ type TaskScheduler<'FnCtx, 'GlCtx>
     toCalleeStatus builder
 
   /// Takes the code at the given address for a function on the guess that a
-  /// jump calls it as its tail, telling whether it may: no guess there has
-  /// been given up, and no builder there has failed.
+  /// jump calls it as its tail, telling whether it may, as mayGuessEntry
+  /// tells. Where no builder is, the guess is all that makes it a function.
   let guessEntry addr =
-    if refutedEntries.Contains addr then
-      false
-    else
-      match builders.TryGetBuilder addr with
-      | Ok builder ->
-        builder.BuilderState <> Invalid
-      | Error _ ->
-        guessedEntries.Add addr |> ignore
-        true
+    match builders.TryGetBuilder addr with
+    | Error _ when not (refutedEntries.Contains addr) ->
+      guessedEntries.Add addr |> ignore
+      true
+    | _ ->
+      mayGuessEntry addr
 
   /// Tells the given status of a function that a jump calls as its tail, and
   /// whether it is a function only on a guess.
@@ -804,6 +852,8 @@ type TaskScheduler<'FnCtx, 'GlCtx>
         addDependency caller callee |> ch.Reply
       | GuessTailCallee(callee, ch) ->
         guessEntry callee |> ch.Reply
+      | MayGuessTailCallee(callee, ch) ->
+        mayGuessEntry callee |> ch.Reply
       | AddTailCallDependency(caller, callee, ch) ->
         addDependency caller callee
         |> toTailCalleeStatus callee

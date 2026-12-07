@@ -241,12 +241,19 @@ let aaa (ins: Instruction) bld =
 #endif
   }
 
+/// Translates the base of AAD or AAM: its immediate, or 10 when the D5 0A or
+/// D4 0A encoding leaves it implicit.
+let private asciiAdjustBase (ins: Instruction) bld =
+  match ins.Operands with
+  | NoOperand -> numI32 10 8<rt>
+  | _ -> transOneOpr ins bld |> AST.xtlo 8<rt>
+
 let aad (ins: Instruction) bld =
   lift bld ins {
 #if DEBUG
     assert32 bld
 #endif
-    let imm8 = transOneOpr ins bld |> AST.xtlo 8<rt>
+    let imm8 = asciiAdjustBase ins bld
     let al = regVar bld R.AL
     let ah = regVar bld R.AH
     let sf = AST.xthi 1<rt> al
@@ -267,7 +274,7 @@ let aam (ins: Instruction) bld =
 #if DEBUG
     assert32 bld
 #endif
-    let imm8 = transOneOpr ins bld |> AST.xtlo 8<rt>
+    let imm8 = asciiAdjustBase ins bld
     let al = regVar bld R.AL
     let ah = regVar bld R.AH
     let sf = AST.xthi 1<rt> al
@@ -777,6 +784,13 @@ let private bndmov64 (ins: Instruction) bld =
 let private bndmov32Aux (ins: Instruction) bld =
   let struct (dst, src) = getTwoOprs ins
   match dst, src with
+  | OprReg _, OprReg _ ->
+    let struct (dst1, dst2) = transOpr128 ins bld false dst
+    let struct (src1, src2) = transOpr128 ins bld false src
+    append bld {
+      direct dst1 := src1
+      direct dst2 := src2
+    }
   | OprReg _, OprMem _ ->
     let struct (dst1, dst2) = transOpr128 ins bld false dst
     let src = transOpr ins bld false src
@@ -2099,6 +2113,25 @@ let interrupt ins bld =
   | _ ->
     raise InvalidOperandException
 
+/// Lifts INTO, which takes no operand: it raises the overflow exception (#OF,
+/// vector 4) when OF is set and falls through otherwise.
+let into (ins: Instruction) bld =
+  lift bld ins {
+    let lblTrap = label bld "Trap"
+    let lblEnd = label bld "End"
+#if EMULATION
+    let cond = condLazy bld Cond.O
+    setCCOp bld
+    bld.ConditionCodeOp <- ConditionCodeOp.TraceStart
+#else
+    let cond = regVar bld R.OF
+#endif
+    AST.cjmp cond (AST.jmpDest lblTrap) (AST.jmpDest lblEnd)
+    AST.lmark lblTrap
+    AST.sideEffect (Interrupt 4)
+    AST.lmark lblEnd
+  }
+
 let private getCondOfJcc (ins: Instruction) (bld: ILowUIRBuilder) =
 #if DEBUG
   if bld.RegType = 64<rt> && (getOperationSize ins) = 16<rt> then
@@ -2284,11 +2317,9 @@ let private lodsBody ins bld =
 
 let lods (ins: Instruction) bld =
   lift bld ins {
-    if Prefix.hasREPZ ins.Prefixes then
+    if Prefix.hasREP ins.Prefixes then
       strRepeat ins bld lodsBody None
       return NoEndMark
-    elif Prefix.hasREPNZ ins.Prefixes then
-      Terminator.impossible ()
     else
       lodsBody ins bld
   }
@@ -2394,7 +2425,7 @@ let private movsBody ins bld =
 
 let movs (ins: Instruction) bld =
   lift bld ins {
-    if Prefix.hasREPZ ins.Prefixes then
+    if Prefix.hasREP ins.Prefixes then
       strRepeatMove ins bld movsBody "RepMovs"
       return NoEndMark
     else
@@ -2901,8 +2932,11 @@ let ret (ins: Instruction) bld =
       bld.ConditionCodeOp <- ConditionCodeOp.TraceStart
 #endif
       auxPop oprSize bld t
-      direct sp := sp .+ (AST.zext oprSize src)
-    AST.interjmp t InterJmpKind.IsRet
+      direct sp := sp .+ (AST.zext bld.RegType src)
+    (* An operand-size prefix pops a 16-bit return address, which the jump
+       takes for an address of the word size. *)
+    if oprSize = bld.RegType then AST.interjmp t InterJmpKind.IsRet
+    else AST.interjmp (AST.zext bld.RegType t) InterJmpKind.IsRet
     return NoEndMark
   }
 
@@ -3452,11 +3486,9 @@ let private stosBody ins bld =
 
 let stos (ins: Instruction) bld =
   lift bld ins {
-    if Prefix.hasREPZ ins.Prefixes then
+    if Prefix.hasREP ins.Prefixes then
       strRepeatMove ins bld stosBody "RepStos"
       return NoEndMark
-    elif Prefix.hasREPNZ ins.Prefixes then
-      Terminator.impossible ()
     else
       stosBody ins bld
   }

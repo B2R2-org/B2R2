@@ -289,11 +289,13 @@ type BBLFactory(hdl: BinHandle,
     | [] ->
       addIRBBL liftedInss lblMap prevInsNdx prevStmtNdx None
 
+  /// Lifts the block at the given leader, which becomes a leader only once it
+  /// is lifted, as a scan skips a leader for the block that it stands for.
   let liftBlock leaderAddr instrs insCount =
     assert (insCount <> 0)
-    addInterInstructionLeader leaderAddr
     let arr = Array.zeroCreate insCount
     let arr = liftAndFill leaderAddr arr instrs (insCount - 1)
+    addInterInstructionLeader leaderAddr
     let struct (lblMap, intraLeaders) = scanIntraLeaders arr
     if intraLeaders.Count = 0 then
       let ppoint = ProgramPoint(leaderAddr, 0)
@@ -444,6 +446,20 @@ type BBLFactory(hdl: BinHandle,
 
   /// Finds an existing BBL that is located at the given program point.
   member _.Find(ppoint: ProgramPoint) = bbls[ppoint]
+
+  /// Finds an existing BBL that holds the instruction at the given address,
+  /// which starts no farther before the address than the longest BBL is long.
+  /// If there is no such BBL, then this function will return an error.
+  member _.TryFindHolder(addr: Addr) =
+    let lo = addr - min addr (maxBBLLen - 1UL)
+    interLeaders.GetViewBetween(lo, addr).Reverse()
+    |> Seq.tryPick (fun leader ->
+      match bbls.TryGetValue(ProgramPoint(leader, 0)) with
+      | true, bbl when isInstructionAddress bbl addr -> Some bbl
+      | _ -> None)
+    |> function
+      | Some bbl -> Ok bbl
+      | None -> Error ErrorCase.ItemNotFound
 
 #if DEBUG
   /// Dumps all BBLs in the factory for debugging purposes.

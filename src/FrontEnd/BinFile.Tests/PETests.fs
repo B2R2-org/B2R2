@@ -236,6 +236,90 @@ type PETests() =
         .CopyTo(bytes, tblOffset + 16 + i * 16)
     bytes
 
+  /// Points the C++ frame that .pdata lists first at a FuncInfo4 laid in the
+  /// room .rdata holds past what it maps, whose one try block names a handler
+  /// map in the last five bytes of the file: a count of one, and the header of
+  /// a record whose handler RVA the file ends before.
+  static let withCutHandlerMap (bytes: byte[]) =
+    let bytes = Array.copy bytes
+    let hdrs = Header.parse bytes (BinReader.Init Endian.Little)
+    let secs = hdrs.SectionHeaders
+    let toOffset rva =
+      let sec = secs[PEUtils.findMappedSectionIndex secs rva]
+      rva - sec.VirtualAddress + sec.PointerToRawData
+    let putInt (v: int) (offset: int) =
+      BitConverter.GetBytes(v).CopyTo(bytes, offset)
+    let opt = Option.get hdrs.OptionalHeader
+    let pdata = opt.Directory DirectoryKind.ExceptionTable
+    let unwind = toOffset (BitConverter.ToInt32(bytes, toOffset pdata.RVA + 8))
+    let handlerData = unwind + 4 + ((int bytes[unwind + 2] + 1) &&& ~~~1) * 2
+    let rdata = secs |> Array.find (fun s -> s.Name = ".rdata")
+    let room = PEUtils.alignUp rdata.VirtualSize 16
+    let funcInfoRVA = rdata.VirtualAddress + room
+    let tryMapRVA = funcInfoRVA + 16
+    let last = secs |> Array.maxBy _.PointerToRawData
+    let mapRVA = last.VirtualAddress + last.SizeOfRawData - 5
+    putInt funcInfoRVA (handlerData + 4)
+    bytes[toOffset funcInfoRVA] <- 0x10uy
+    putInt tryMapRVA (toOffset funcInfoRVA + 1)
+    bytes[toOffset tryMapRVA] <- 0x02uy
+    putInt mapRVA (toOffset tryMapRVA + 4)
+    bytes[toOffset mapRVA] <- 0x02uy
+    bytes
+
+  /// Moves the FuncInfo4 of the C++ frame that .pdata lists first into the
+  /// room .text holds past what it maps, and points the frame at the copy:
+  /// what GS handler data, a frame offset, names when read as a FuncInfo RVA
+  /// is a spot in code just like this.
+  static let withFuncInfoInCode (bytes: byte[]) =
+    let bytes = Array.copy bytes
+    let hdrs = Header.parse bytes (BinReader.Init Endian.Little)
+    let secs = hdrs.SectionHeaders
+    let toOffset rva =
+      let sec = secs[PEUtils.findMappedSectionIndex secs rva]
+      rva - sec.VirtualAddress + sec.PointerToRawData
+    let opt = Option.get hdrs.OptionalHeader
+    let pdata = opt.Directory DirectoryKind.ExceptionTable
+    let unwind = toOffset (BitConverter.ToInt32(bytes, toOffset pdata.RVA + 8))
+    let handlerData = unwind + 4 + ((int bytes[unwind + 2] + 1) &&& ~~~1) * 2
+    let funcInfoRVA = BitConverter.ToInt32(bytes, handlerData + 4)
+    let text = secs |> Array.find (fun s -> s.Name = ".text")
+    let movedRVA = text.VirtualAddress + PEUtils.alignUp text.VirtualSize 16
+    Array.blit bytes (toOffset funcInfoRVA) bytes (toOffset movedRVA) 24
+    BitConverter.GetBytes(movedRVA).CopyTo(bytes, handlerData + 4)
+    bytes
+
+  /// Points the C++ frame that .pdata lists first at a FuncInfo4 laid in the
+  /// room .rdata holds past what it maps, whose one try block has one catch
+  /// handler, at the start of .rdata: data, where no handler can be.
+  static let withHandlerInData (bytes: byte[]) =
+    let bytes = Array.copy bytes
+    let hdrs = Header.parse bytes (BinReader.Init Endian.Little)
+    let secs = hdrs.SectionHeaders
+    let toOffset rva =
+      let sec = secs[PEUtils.findMappedSectionIndex secs rva]
+      rva - sec.VirtualAddress + sec.PointerToRawData
+    let putInt (v: int) (offset: int) =
+      BitConverter.GetBytes(v).CopyTo(bytes, offset)
+    let opt = Option.get hdrs.OptionalHeader
+    let pdata = opt.Directory DirectoryKind.ExceptionTable
+    let unwind = toOffset (BitConverter.ToInt32(bytes, toOffset pdata.RVA + 8))
+    let handlerData = unwind + 4 + ((int bytes[unwind + 2] + 1) &&& ~~~1) * 2
+    let rdata = secs |> Array.find (fun s -> s.Name = ".rdata")
+    let room = PEUtils.alignUp rdata.VirtualSize 16
+    let funcInfoRVA = rdata.VirtualAddress + room
+    let tryMapRVA = funcInfoRVA + 16
+    let mapRVA = tryMapRVA + 16
+    Array.fill bytes (toOffset funcInfoRVA) 48 0uy
+    putInt funcInfoRVA (handlerData + 4)
+    bytes[toOffset funcInfoRVA] <- 0x10uy
+    putInt tryMapRVA (toOffset funcInfoRVA + 1)
+    bytes[toOffset tryMapRVA] <- 0x02uy
+    putInt mapRVA (toOffset tryMapRVA + 4)
+    bytes[toOffset mapRVA] <- 0x02uy
+    putInt rdata.VirtualAddress (toOffset mapRVA + 2)
+    bytes
+
   /// Every fixture of a format other than PE, read out of its archive. The
   /// entry inside is named after the archive itself, but for the two formats
   /// that give it an extension of its own.
@@ -699,6 +783,14 @@ type PETests() =
                     relocs.TryComputeRelocationValue 0x140001290UL)
 
   [<TestMethod>]
+  member _.``[PE] x64 an IAT slot resolves to the import it binds``() =
+    let relocs = (x64File :> IBinFile).Relocations.Value
+    Assert.AreEqual(Ok(BinRelocationValue.Bound "QueryPerformanceCounter"),
+                    relocs.TryResolveRelocationValue 0x140002000UL)
+    Assert.AreEqual(Ok(BinRelocationValue.Rebased 0x140001630UL),
+                    relocs.TryResolveRelocationValue 0x140002150UL)
+
+  [<TestMethod>]
   member _.``[PE] x64 exception table is parsed from .pdata``() =
     let frames = (x64File :> IBinFile).ExceptionTable.Value.Frames
     Assert.AreEqual<bool>(true, frames.Length > 0)
@@ -742,6 +834,70 @@ type PETests() =
       |> Array.groupBy (fun h -> h.BlockStart, h.BlockEnd)
       |> Array.exists (fun (_, hs) -> hs.Length >= 2)
     Assert.AreEqual<bool>(true, multiCatch)
+
+  [<TestMethod>]
+  member _.``[PE] x64 a handler map that the file cuts off names none``() =
+    (* GS handler data, which is a frame offset, reads as a FuncInfo RVA too,
+       and what it lands on can run past the end of the file. *)
+    let bytes =
+      ZIPReader.readBytes PEBinary "pe_x64_exc.zip" "pe_x64_exc.exe"
+      |> withCutHandlerMap
+    let file = PEBinFile("pe_x64_exc.exe", bytes, None, [||]) :> IBinFile
+    let frame =
+      file.ExceptionTable.Value.Frames
+      |> Seq.find (fun f -> f.FunctionStart = 0x140001000UL)
+    Assert.AreEqual<int>(0, frame.Handlers.Length)
+
+  [<TestMethod>]
+  member _.``[PE] x64 a FuncInfo in code names no handlers``() =
+    (* A FuncInfo is data. GS handler data read as a FuncInfo RVA names code
+       instead, and the handlers read off it there are bogus. *)
+    let bytes =
+      ZIPReader.readBytes PEBinary "pe_x64_exc.zip" "pe_x64_exc.exe"
+      |> withFuncInfoInCode
+    let file = PEBinFile("pe_x64_exc.exe", bytes, None, [||]) :> IBinFile
+    let frame =
+      file.ExceptionTable.Value.Frames
+      |> Seq.find (fun f -> f.FunctionStart = 0x140001000UL)
+    Assert.AreEqual<int>(0, frame.Handlers.Length)
+
+  [<TestMethod>]
+  member _.``[PE] x64 a FuncInfo naming a handler in data names none``() =
+    (* A catch handler is code. What reads as a FuncInfo but names one in
+       data is something else, GS handler data again, read as one. *)
+    let bytes =
+      ZIPReader.readBytes PEBinary "pe_x64_exc.zip" "pe_x64_exc.exe"
+      |> withHandlerInData
+    let file = PEBinFile("pe_x64_exc.exe", bytes, None, [||]) :> IBinFile
+    let frame =
+      file.ExceptionTable.Value.Frames
+      |> Seq.find (fun f -> f.FunctionStart = 0x140001000UL)
+    Assert.AreEqual<int>(0, frame.Handlers.Length)
+
+  [<TestMethod>]
+  member _.``[PE] x64 code no .pdata range covers keeps the entry RSP``() =
+    (* 0x140001680 reads a global and returns, leaving RSP alone, so no
+       .pdata range covers it, while 0x140001000 opens its frame with sub rsp
+       and has one. *)
+    Assert.AreEqual<bool>(true, x64File.KeepsEntryStackPointer 0x140001682UL)
+    Assert.AreEqual<bool>(false, x64File.KeepsEntryStackPointer 0x140001011UL)
+
+  [<TestMethod>]
+  member _.``[PE] x86 code never tells it keeps the entry RSP``() =
+    (* A 32-bit image keeps no function table, so nothing tells the code of
+       a leaf function apart. *)
+    Assert.AreEqual<bool>(false, x86File.KeepsEntryStackPointer 0x401020UL)
+
+  [<TestMethod>]
+  member _.``[PE] x86 SEH scope table lists each __try block``() =
+    (* 0x401100 pushes 0x4024b8 as it sets up its SEH frame, and its one
+       __try block has the filter at 0x401283 and the __except block at
+       0x401298. Another table follows right past it, which reads as no
+       record of this one. *)
+    let block =
+      { EnclosingLevel = None; Filter = Some 0x401283UL; Handler = 0x401298UL }
+    let records = x86File.ReadScopeTable 0x4024b8UL
+    CollectionAssert.AreEqual([| block |], records)
 
   [<TestMethod>]
   member _.``[PE] x64 FH3 C++ catch handlers are parsed``() =

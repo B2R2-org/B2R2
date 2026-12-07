@@ -66,12 +66,17 @@ module private CFGRecoveryRules =
 
   /// Checks if the code at the given address runs as deep in its frame as the
   /// entry of the current function does, which means the frame is torn down.
+  /// The code of a PE image that keeps the stack pointer where its function
+  /// entered, with [RSP] still the return address as the x64 ABI makes it in
+  /// a leaf function, runs where every function enters.
   let runsAtEntryDepth (ctx: CFGBuildingContext<_, _>) addr =
     let hdl = ctx.BinHandle
     match hdl.File with
     | :? BinFile.ELFBinFile as elf ->
       let entryDepth = tryFindFrameDepth hdl elf ctx.FunctionAddress
       entryDepth.IsSome && entryDepth = tryFindFrameDepth hdl elf addr
+    | :? BinFile.PEBinFile as pe ->
+      pe.KeepsEntryStackPointer addr
     | _ ->
       false
 
@@ -188,6 +193,20 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     * callee: Addr
     -> CallJudgment
 
+  /// Finds the code that the runtime reaches as the call at callsite raises
+  /// an exception, which the exception table of the binary names none of.
+  abstract FindExceptionHandlers:
+       CFGBuildingContext<'FnCtx, 'GlCtx>
+    * callsite: Addr
+    -> (Addr * CFGEdgeKind)[]
+
+  /// Finds the code that the runtime reaches as the code of the given vertex
+  /// faults.
+  abstract FindFaultHandlers:
+       CFGBuildingContext<'FnCtx, 'GlCtx>
+    * IVertex<LowUIRBasicBlock>
+    -> (Addr * CFGEdgeKind)[]
+
   /// Finds the callee of the indirect call that ends the given vertex.
   abstract TryResolveIndirectCallee:
        CFGBuildingContext<'FnCtx, 'GlCtx>
@@ -235,6 +254,10 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     * IVertex<LowUIRBasicBlock>
     -> bool
 
+  /// Checks if the function of the given context never returns, whatever the
+  /// recovery finds of its code.
+  abstract NeverReturns: CFGBuildingContext<'FnCtx, 'GlCtx> -> bool
+
   /// Checks if the entries of a jump table that point to the given target are
   /// holes, which lead to no code.
   abstract IsJumpTableHole:
@@ -253,6 +276,14 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
        CFGBuildingContext<'FnCtx, 'GlCtx>
     * JmpTableInfo
     * idx: int
+    -> bool
+
+  /// Checks if an entry of the given jump table that holds the given target is
+  /// empty.
+  abstract IsEmptyJumpTableEntry:
+       CFGBuildingContext<'FnCtx, 'GlCtx>
+    * JmpTableInfo
+    * target: Addr
     -> bool
 
   /// Checks if a call in the function of the given context forgets the stack
@@ -307,6 +338,12 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   /// Takes every call for one that enters a function.
   default _.JudgeCallee(_, _, _) = EntersFunction
 
+  /// Finds none, leaving every exception to the exception table.
+  default _.FindExceptionHandlers(_, _) = [||]
+
+  /// Finds none, as the exception table names landing pads for calls alone.
+  default _.FindFaultHandlers(_, _) = [||]
+
   /// Leaves every indirect call to the data flow.
   default _.TryResolveIndirectCallee(_, _) = None
 
@@ -331,6 +368,10 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   /// callee.
   default _.RefutesReturn(_, _) = false
 
+  /// Leaves whether the function returns to what the recovery finds of its
+  /// code.
+  default _.NeverReturns _ = false
+
   /// Takes no target for a hole, leaving the padding at the end of a function
   /// to the recovery itself.
   default _.IsJumpTableHole(_, _) = false
@@ -341,6 +382,10 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   /// Ends no table, leaving its end to its entries and to the data past them,
   /// as a range check may admit fewer entries than a compiler emits.
   default _.EndsJumpTableBefore(_, _, _) = false
+
+  /// Takes no entry for an empty one, ending a table at an entry that leads
+  /// nowhere.
+  default _.IsEmptyJumpTableEntry(_, _, _) = false
 
   /// Forgets them where the recovery follows pointer writes, as the summaries
   /// serve only callers that forget what their callees write, and keeps every
@@ -382,6 +427,12 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     member this.JudgeCallee(ctx, bbl, callee) =
       this.JudgeCallee(ctx, bbl, callee)
 
+    member this.FindExceptionHandlers(ctx, callsite) =
+      this.FindExceptionHandlers(ctx, callsite)
+
+    member this.FindFaultHandlers(ctx, v) =
+      this.FindFaultHandlers(ctx, v)
+
     member this.TryResolveIndirectCallee(ctx, caller) =
       this.TryResolveIndirectCallee(ctx, caller)
 
@@ -400,6 +451,8 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
     member this.RefutesReturn(ctx, v) = this.RefutesReturn(ctx, v)
 
+    member this.NeverReturns ctx = this.NeverReturns ctx
+
     member this.IsJumpTableHole(ctx, target) =
       this.IsJumpTableHole(ctx, target)
 
@@ -407,6 +460,9 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
     member this.EndsJumpTableBefore(ctx, jmptbl, idx) =
       this.EndsJumpTableBefore(ctx, jmptbl, idx)
+
+    member this.IsEmptyJumpTableEntry(ctx, jmptbl, target) =
+      this.IsEmptyJumpTableEntry(ctx, jmptbl, target)
 
     member this.ForgetsWrittenSlots ctx = this.ForgetsWrittenSlots ctx
 

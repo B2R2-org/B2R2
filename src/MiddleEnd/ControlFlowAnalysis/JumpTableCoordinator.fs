@@ -178,6 +178,12 @@ type JumpTableCoordinator<'FnCtx, 'GlCtx>
       <| $"{jmptbl.InsAddr:x}:{jmptbl.TableAddress:x} ignored"
 #endif
       StopRecoveryAndContinue
+    | GivenUp ->
+#if CFGDEBUG
+      dbglog ManagerTid "JumpTable given up"
+      <| $"{jmptbl.InsAddr:x}:{jmptbl.TableAddress:x} @ {fnAddr:x} ignored"
+#endif
+      StopRecoveryAndContinue
 
   /// Registers the given table, unless it starts within the entries that the
   /// range check of another table admits, in which case its function learns
@@ -279,6 +285,27 @@ type JumpTableCoordinator<'FnCtx, 'GlCtx>
       notes.SetPotentialEndPointByIndex(tblAddr, idx)
       false
 
+  /// Checks if the function of the given builder no longer holds the indirect
+  /// jump of the given table, as a function that has come to light since the
+  /// function took the jump in starts at or before the jump. What the function
+  /// has found of the table then tells nothing of the table.
+  let losesJump (builder: ICFGBuildable<'FnCtx, 'GlCtx>) tblAddr =
+    match builder.Context.JumpTables.TryGetValue tblAddr with
+    | true, jmptbl ->
+      match builder.NextFunctionAddress with
+      | Some next -> next <= jmptbl.InsAddr
+      | None -> false
+    | false, _ ->
+      false
+
+  /// Gives the given table up for the given function, so that the function
+  /// ignores it from now on, and another that holds its indirect jump may own
+  /// it. The functions waiting on the note of the function start over to
+  /// register the table anew.
+  let giveUp fnAddr tblAddr =
+    for waitingFnAddr in notes.GiveUp(tblAddr, fnAddr) do
+      restartIfNotInProgress builders[waitingFnAddr]
+
   /// Handles a jump table recovery request from a function builder.
   member _.Handle req =
     match req with
@@ -293,12 +320,21 @@ type JumpTableCoordinator<'FnCtx, 'GlCtx>
 
   /// Rolls back the jump table entry that the builder was recovering, if any,
   /// by shrinking the table to the entries before it, or by marking the table
-  /// as a phantom if the entry was its first. Returns true if there was such
-  /// an entry.
+  /// as a phantom if the entry was its first. A builder whose function no
+  /// longer holds the indirect jump of the table gives the table up instead,
+  /// as its failure tells nothing of the table. Returns true if there was
+  /// such an entry.
   member _.Rollback(builder: ICFGBuildable<'FnCtx, 'GlCtx>) =
     match builder.Context.JumpTableRecoveryStatus.TryPeek() with
     | false, _ ->
       false
+    | true, (tblAddr, idx) when losesJump builder tblAddr ->
+#if CFGDEBUG
+      dbglog ManagerTid "Rollback for jump table"
+      <| $"{tblAddr:x}[{idx}] @ {builder.EntryPoint:x} is given up"
+#endif
+      giveUp builder.EntryPoint tblAddr
+      true
     | true, (tblAddr, 0) ->
 #if CFGDEBUG
       dbglog ManagerTid "Rollback for jump table"

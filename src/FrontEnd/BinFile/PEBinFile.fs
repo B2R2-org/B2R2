@@ -114,6 +114,21 @@ type PEBinFile private(path, bytes: byte[], baseAddrOpt, pdb) =
 
   let unwindFrames = lazy (ExceptionData.parse pe bytes)
 
+  (* What the function table of an x64 image covers, or none for an image
+     that keeps none. *)
+  let functionTableCoverage =
+    lazy
+      if pe.Header.CoffHeader.Machine <> Machine.Amd64
+         || unwindFrames.Value.Count = 0 then
+        None
+      else
+        unwindFrames.Value
+        |> Seq.filter (fun f -> f.FuncStart < f.FuncEnd)
+        |> Seq.fold (fun set f ->
+          IntervalSet.add (AddrRange.create f.FuncStart (f.FuncEnd - 1UL)) set)
+          IntervalSet.empty
+        |> Some
+
   let functionAddrs =
     lazy
       let staticAddrs =
@@ -263,6 +278,9 @@ type PEBinFile private(path, bytes: byte[], baseAddrOpt, pdb) =
 
   let relocIndex = lazy (Relocation.build bytes pe)
 
+  let computeRelocationValue relocAddr =
+    Relocation.tryComputeRelocationValue bytes pe relocIndex.Value relocAddr
+
   let relocations =
     Some { new IRelocationTable with
       member _.Relocations = relocIndex.Value.Relocations
@@ -271,11 +289,17 @@ type PEBinFile private(path, bytes: byte[], baseAddrOpt, pdb) =
         relocIndex.Value.Addresses.Contains addr
 
       member _.TryComputeRelocationValue relocAddr =
-        Relocation.tryComputeRelocationValue bytes pe relocIndex.Value relocAddr
+        computeRelocationValue relocAddr
 
+      (* The loader binds an IAT slot to the import it stands for, as it
+         binds a GOT slot of an ELF image, though no relocation names it. *)
       member _.TryResolveRelocationValue relocAddr =
-        Relocation.tryComputeRelocationValue bytes pe relocIndex.Value relocAddr
-        |> Result.map BinRelocationValue.Rebased
+        match tryFindImportName pe relocAddr with
+        | Some name ->
+          Ok(BinRelocationValue.Bound name)
+        | None ->
+          computeRelocationValue relocAddr
+          |> Result.map BinRelocationValue.Rebased
 
       member _.TryGetInternalFunctionAddr _relocAddr =
         Error ErrorCase.SymbolNotFound
@@ -406,6 +430,23 @@ type PEBinFile private(path, bytes: byte[], baseAddrOpt, pdb) =
 
   /// Finds the section index from the given RVA.
   member internal _.FindSectionIdxFromRVA rva = pe.FindSectionIdxFromRVA rva
+
+  /// Checks if the code at the given address keeps the stack pointer where its
+  /// function entered: the image keeps a function table and no entry of it
+  /// covers the address. The x64 ABI lets only a leaf function go without an
+  /// entry, and a leaf function never moves RSP, so [RSP] holds its return
+  /// address throughout, which is all an unwinder needs to unwind it.
+  member _.KeepsEntryStackPointer(addr: Addr) =
+    match functionTableCoverage.Value with
+    | Some covered -> not (IntervalSet.containsAddr addr covered)
+    | None -> false
+
+  /// Reads the scope table at the given address, as the code of the image
+  /// names it, which a function of x86 code pushes as it sets up the frame
+  /// of its SEH (EH4), and returns the records of its __try blocks, which
+  /// the try level of the function indexes. Returns an empty array where no
+  /// such table is there.
+  member _.ReadScopeTable(addr: Addr) = ScopeRecord.read bytes pe addr
 
   interface IBinFile with
     member _.Reader with get() = pe.BinReader

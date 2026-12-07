@@ -101,6 +101,19 @@ module Helper =
     stream.CopyTo ms
     ms.ToArray()
 
+  let private peDir =
+    System.AppDomain.CurrentDomain.BaseDirectory
+    + "../../../../../FrontEnd/BinFile.Tests/PE/"
+
+  /// Reads the named executable out of its zip among the PE fixtures, which
+  /// live next to the BinFile tests and are reused here.
+  let readZippedPE name =
+    use archive = ZipFile.Open(peDir + name + ".zip", ZipArchiveMode.Read)
+    use stream = archive.GetEntry(name + ".exe").Open()
+    use ms = new MemoryStream()
+    stream.CopyTo ms
+    ms.ToArray()
+
   /// Runs the given function on a thread of its own while the thread pool can
   /// run nothing else, telling whether the function finished in time. Anything
   /// that waits on the pool times out.

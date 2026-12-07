@@ -62,8 +62,9 @@ type internal CallJudgment =
 /// Represents the rules that the CFG recovery follows where architectures
 /// differ: where a call enters its callee, whether a jump calls a function as
 /// its tail, whether a call calls a function at all, whether an indirect call
-/// returns, whether an indirect jump returns to the caller, which entries of a
-/// jump table are holes, where a jump table ends,
+/// returns, which code the runtime reaches as a call raises an exception,
+/// whether an indirect jump returns to the caller, which entries of a jump
+/// table are holes, where a jump table ends,
 /// whether callers forget the stack slots that their callees write, and
 /// whether a function needs building again. Workers share the rules, so
 /// the rules keep no state; what a function has to remember lives in its
@@ -121,6 +122,26 @@ type internal ICFGRecoveryRules<'FnCtx, 'GlCtx> =
     * ILowUIRBasicBlock
     * callee: Addr
     -> CallJudgment
+
+  /// Finds the code that the runtime reaches as the call at callsite raises
+  /// an exception, which the exception table of the binary names none of,
+  /// each with the kind of edge to it: an exception fall-through edge for
+  /// code that the runtime jumps to, as it does to a landing pad, and a
+  /// filter edge or a termination handler edge for code that it calls.
+  abstract FindExceptionHandlers:
+       CFGBuildingContext<'FnCtx, 'GlCtx>
+    * callsite: Addr
+    -> (Addr * CFGEdgeKind)[]
+
+  /// Finds the code that the runtime reaches as the code of the given vertex
+  /// raises an exception itself, as an instruction that faults does, rather
+  /// than through a call, each with the kind of edge to it, as
+  /// FindExceptionHandlers tells. The rules may name the code only at the
+  /// vertex where the code that may fault starts.
+  abstract FindFaultHandlers:
+       CFGBuildingContext<'FnCtx, 'GlCtx>
+    * IVertex<LowUIRBasicBlock>
+    -> (Addr * CFGEdgeKind)[]
 
   /// Finds the callee of the indirect call that ends the given vertex from
   /// what the code and the binary fix, such as a slot whose content the binary
@@ -182,6 +203,11 @@ type internal ICFGRecoveryRules<'FnCtx, 'GlCtx> =
     * IVertex<LowUIRBasicBlock>
     -> bool
 
+  /// Checks if the function of the given context never returns, whatever the
+  /// recovery finds of its code, as one that its compiler takes to return
+  /// never, although its code may return all the same.
+  abstract NeverReturns: CFGBuildingContext<'FnCtx, 'GlCtx> -> bool
+
   /// Checks if the entries of a jump table that point to the given target are
   /// holes, which lead to no code. A compiler points the entries of the cases
   /// that never come to the end of their function, and what lies there besides
@@ -206,6 +232,16 @@ type internal ICFGRecoveryRules<'FnCtx, 'GlCtx> =
        CFGBuildingContext<'FnCtx, 'GlCtx>
     * JmpTableInfo
     * idx: int
+    -> bool
+
+  /// Checks if an entry of the given jump table that holds the given target is
+  /// empty, which leads nowhere and adds no edge, while the entries past it
+  /// still belong to the table, as a compiler may leave the entries of the
+  /// cases that a switch never takes empty.
+  abstract IsEmptyJumpTableEntry:
+       CFGBuildingContext<'FnCtx, 'GlCtx>
+    * JmpTableInfo
+    * target: Addr
     -> bool
 
   /// Checks if a call in the function of the given context forgets the stack
