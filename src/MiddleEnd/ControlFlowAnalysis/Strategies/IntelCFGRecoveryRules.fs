@@ -121,6 +121,31 @@ module private IntelCFGRecoveryRules =
     | _ ->
       false
 
+  /// Checks if the block of the function of the given context that ends with
+  /// the instruction at the given address leaves the stack pointer where the
+  /// function entered, as ExitEvaluation tells.
+  let keepsEntryStackPointerAt (ctx: CFGBuildingContext<_, _>) insAddr =
+    ctx.CFG.Vertices
+    |> Array.tryFind (fun v ->
+      let bbl = v.VData.Internals
+      not bbl.IsAbstract && bbl.LastInstruction.Address = insAddr)
+    |> Option.exists (ExitEvaluation.keepsEntryStackPointer ctx)
+
+  /// Checks if the conditional jump at jmpAddr of an x86 PE image, which keeps
+  /// no function table to tell how deep in its frame the jump runs, leaves for
+  /// the entry of another function below the entry of its own with the stack
+  /// pointer where its function entered, as evaluating the paths to the jump
+  /// tells, so that the jump calls the other as its tail, as
+  /// get_openbsd_elfcore_note_type of readelf does get_note_type. Only a
+  /// target below the entry counts, as no bound keeps the code there out of
+  /// the function otherwise, while the next function bounds it above.
+  let leavesForEntryBelow (ctx: CFGBuildingContext<_, _>) jmpAddr target =
+    ctx.BinHandle.File.Format = FileFormat.PEBinary
+    && ctx.BinHandle.ISA.IsX86
+    && target < ctx.FunctionAddress
+    && isFuncEntryPoint ctx target
+    && keepsEntryStackPointerAt ctx jmpAddr
+
   /// Checks if the call that ends the given block reads the PC, as 32-bit x86
   /// code does by calling the instruction right after the call, which pops the
   /// address that the call pushes.
@@ -219,9 +244,12 @@ module private IntelCFGRecoveryRules =
 /// covers calls the code there as its tail, that a near jump of a PE image
 /// past nothing but int3 may call a function there as its tail, as may a jump
 /// out of its function in a PE image to code right past int3 or a ret, or a
-/// conditional jump of leaf code of a PE image to such code, and that a
-/// function that jumps to where a function comes to light only later is built
-/// again to call it as its tail.
+/// conditional jump of leaf code of a PE image to such code, that a
+/// conditional jump of an x86 PE image to the entry of a function below its
+/// own calls it as its tail where the paths to the jump keep the stack
+/// pointer as the function entered, and that a function that jumps to where
+/// a function comes to light only later is built again to call it as its
+/// tail.
 type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
@@ -244,11 +272,14 @@ type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
     reachesOtherwiseBut mayCallIt ctx callee
 
   /// Takes a conditional jump also for one that calls a function as its tail
-  /// on the guess that a function starts at its target, as mayCallAsCondTail
-  /// tells, which the guessed function bears out once built, as write_reloc
-  /// of BFD jumps to bfd_putb24 on a condition and to bfd_putl24 otherwise.
+  /// where the paths to it tell its frame torn down, as leavesForEntryBelow
+  /// tells, or on the guess that a function starts at its target, as
+  /// mayCallAsCondTail tells, which the guessed function bears out once built,
+  /// as write_reloc of BFD jumps to bfd_putb24 on a condition and to
+  /// bfd_putl24 otherwise.
   override _.IsCondTailCall(ctx, jmpAddr, target) =
     base.IsCondTailCall(ctx, jmpAddr, target)
+    || leavesForEntryBelow ctx jmpAddr target
     || (mayCallAsCondTail ctx jmpAddr target
         && ctx.ManagerChannel.GuessTailCallee target)
 

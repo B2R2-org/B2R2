@@ -506,6 +506,28 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x14000167bUL fns.Addresses)
 
   [<TestMethod>]
+  member _.``An x86 jcc to a function with the stack as entered is a call``() =
+    (* As get_openbsd_elfcore_note_type of readelf does get_note_type, the
+       function at 0x401030 jumps on a condition to the entry of the one at
+       0x401020, with the stack pointer where it entered, which no frame of an
+       x86 image tells, so that the jump calls the other as its tail. *)
+    let fns =
+      [ "8bc1" (* 0x401020: mov eax,ecx *)
+        "85c9" (* test ecx,ecx *)
+        "7406" (* je 0x40102c *)
+        "49" (* dec ecx *)
+        "e804000000" (* call 0x401030 *)
+        "c3" (* 0x40102c: ret *)
+        "cccccc" (* int3 *)
+        "8b442404" (* 0x401030: mov eax,[esp+4] *)
+        "85c0" (* test eax,eax *)
+        "75e8" (* jne 0x401020 *)
+        "c3" ] (* ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    let kinds = edgeKindsFrom fns[0x401030UL] 0x401036UL
+    Assert.AreEqual<bool>(true, Array.contains TailCallEdge kinds)
+
+  [<TestMethod>]
   member _.``A jump to a function found later calls it as its tail``() =
     (* The function at 0x401020 jumps to the code at 0x401029, which only the
        function at 0x401030 calls, and the identification finds that one only

@@ -517,6 +517,16 @@ module internal ExitEvaluation =
     not (hasUndecidableReturnTarget ctx v)
     || (tryEvaluate ctx [ v ] |> Option.exists _.Returns)
 
+  /// Checks if every path from the entry of the function of the given context
+  /// to the end of the given vertex leaves the stack pointer where it was as
+  /// the function was entered, so that the return address that the caller
+  /// pushed is still on top of the stack.
+  let keepsEntryStackPointer (ctx: CFGBuildingContext<_, _>) v =
+    let sp = ctx.BinHandle.RegisterFactory.StackPointer.Value
+    match tryEvaluate ctx [ v ] with
+    | Some st -> st.StackPointer = entryOf (EntryReg sp)
+    | None -> false
+
   /// Gets the vertices that return to the caller, through a return
   /// instruction, unless a gap analysis made them.
   let private findReturns (ctx: CFGBuildingContext<_, _>) =
