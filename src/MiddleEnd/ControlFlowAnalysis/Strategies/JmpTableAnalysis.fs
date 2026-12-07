@@ -53,9 +53,9 @@ type private IndexOrigin =
     /// or the value with which the index selects the last entry that a mask on
     /// the index lets it select, if that is smaller.
     MaxRoot: uint64 option
-    /// Tells whether the range check of the branch lets the index select the
-    /// entry at the given address.
-    Admits: int64 -> bool
+    /// Reports whether the guards admit an entry the index can select.
+    /// Returns None if selection or the guard outcome cannot be established.
+    Admits: int64 -> bool option
     /// Tells whether the entry at the given address is the first that the
     /// conditional jumps on every path to the branch let the index select.
     StartsAt: int64 -> bool }
@@ -619,7 +619,7 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
           ZeroAddr = int64 jmptbl.TableAddress + offset * size
           Index = idx
           MaxRoot = tryFindMaxRoot findDef root shift mask
-          Admits = fun _ -> false
+          Admits = fun _ -> None
           StartsAt = fun _ -> false })
     | None ->
       None
@@ -639,7 +639,8 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
           NumEntries = 0
           WaitingInstructions = []
           IsSingleEntry = singleEntry
-          OwnRangeEntries = None
+          AdmittedEntryCount = None
+          GuardBoundedEntryCount = None
           MaskedEntries = None
           EntriesBeforeData = None
           IsFunctionPointerTable = false }
@@ -983,25 +984,27 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
     let letsIn guard = tryBranchAlong findDefFor value guard = Some true
     List.forall letsIn guards
 
-  /// Checks if the given guards, which every path to the indirect jump passes,
-  /// let the given root reach the jump while it holds the given value: none of
-  /// them branches away from the jump with that value, while one of them
-  /// branches toward it.
-  let passesDominating findDefFor (domGuards: Lazy<_>) root value =
+  /// Evaluates guards that every path to the indirect jump passes. A single
+  /// rejection rules out the entry. Otherwise, at least one guard must
+  /// admit the entry to establish an outcome.
+  let tryPassDominating findDefFor (domGuards: Lazy<_>) root value =
     let branches =
       domGuards.Value |> List.map (tryTakeBranch findDefFor root value)
-    not (List.contains (Some false) branches)
-    && List.contains (Some true) branches
+    if List.contains (Some false) branches then
+      Some false
+    elif List.contains (Some true) branches then
+      Some true
+    else
+      None
 
   /// Checks if the given guards, one per edge into the indirect jump or None
   /// for an edge without one, each paired with what the root stands for along
   /// its edge, let the index of the given table select the entry at addr: the
   /// root has to hold the value with which the index selects that entry, and
-  /// with that value one of the guards has to branch to the indirect jump. An
-  /// edge whose guard cannot tell lets the index in unchecked, and then there
-  /// is no range check to admit the entry, unless the guard reads the index
-  /// only where another comparison holds, as CCMP does, and the given guards
-  /// on every path to the jump admit the entry instead.
+  /// with that value one of the guards has to branch to the indirect jump.
+  /// When a guard compares the index only conditionally, as CCMP does, the
+  /// guards on every path to the jump can establish the outcome instead.
+  /// Returns None if the index or the guard outcome cannot be established.
   let admits findDefFor guards domGuards jmptbl origin addr =
     match tryComputeRootValue findDefFor jmptbl origin addr with
     | Some _ as value ->
@@ -1010,14 +1013,16 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
         List.zip guards branches
         |> List.filter (snd >> Option.isNone)
         |> List.map fst
-      if List.isEmpty undecided then
-        List.contains (Some true) branches
+      if List.isEmpty branches then
+        None
+      elif List.isEmpty undecided then
+        Some(List.contains (Some true) branches)
       elif letFirstEntryIn findDefFor jmptbl origin undecided then
-        passesDominating findDefFor domGuards origin.Root value
+        tryPassDominating findDefFor domGuards origin.Root value
       else
-        false
+        None
     | None ->
-      false
+      None
 
   /// Checks if the entry at addr is the first that the given guards, which
   /// every path to the indirect jump passes, let the index of the given table
@@ -1718,7 +1723,7 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
   /// must admit both that entry and the one at addr.
   let tryComputeIndexValue analyze (jmptbl: JmpTableInfo) entryAddr addr =
     match tryFindIndexOrigin analyze jmptbl with
-    | Some o when o.Admits entryAddr && o.Admits addr ->
+    | Some o when o.Admits entryAddr = Some true && o.Admits addr = Some true ->
       let value = (entryAddr - o.ZeroAddr) / int64 jmptbl.EntrySize
       Some(o.Root, o.RootShift, value)
     | _ ->
@@ -1769,34 +1774,39 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
     | _ ->
       0UL
 
-  /// Counts the entries of the given table, from the first, that the range
-  /// check of its indirect branch lets the index select. Returns None if the
-  /// check keeps the index from the first entry, since then the table may not
-  /// start there, or lets it select an entry that does not fit in the section,
-  /// since then the check bounds nothing. A table may come last in its
-  /// section, so the check may end it right where the section ends.
+  /// Counts the consecutive entries that the range check admits. The count
+  /// can limit reads, and can hold space for the table if the check explicitly
+  /// rejects the next entry. The first slot beyond the section must be denied
+  /// or unknown.
   let countAdmittedEntries file (jmptbl: JmpTableInfo) origin =
     let size = uint64 jmptbl.EntrySize
     let admitsEntry n = origin.Admits(int64 (jmptbl.TableAddress + n * size))
-    let rec count n = if admitsEntry n then count (n + 1UL) else n
+    let rec count n =
+      match admitsEntry n with
+      | Some true ->
+        count (n + 1UL)
+      | _ when n = 0UL ->
+        None, None
+      | Some false ->
+        let entries = Some(int n)
+        entries, entries
+      | None ->
+        Some(int n), None
     match countFittingEntries file jmptbl with
-    | fits when fits > 0UL && not (admitsEntry fits) ->
-      match count 0UL with
-      | 0UL -> None
-      | n -> Some(int n)
+    | fits when fits > 0UL && admitsEntry fits <> Some true ->
+      count 0UL
     | _ ->
-      None
+      None, None
 
-  /// Counts the entries of the given table, from the first, that its indirect
-  /// branch can only reach as entries of this table. A table without an index
-  /// has its one entry.
-  let countOwnRange file (jmptbl: JmpTableInfo) origin =
+  /// Finds the read limit and the range that can hold space for the table.
+  /// A table accessed without an index has one entry in both ranges.
+  let countTableRanges file (jmptbl: JmpTableInfo) origin =
     if jmptbl.IsSingleEntry then
-      Some 1
+      Some 1, Some 1
     else
       match origin with
       | Some o -> countAdmittedEntries file jmptbl o
-      | None -> None
+      | None -> None, None
 
   /// Counts the entries of the given table, from the first, that a constant
   /// mask on the root of its index, shifted as the index shifts the root, or
@@ -1863,8 +1873,10 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
       let jmptbl = rebase ctx analyze (jmptbl, origin)
       let hdl = (ctx: CFGBuildingContext<_, _>).BinHandle
       let file = hdl.File
+      let admittedCount, guardBoundedCount = countTableRanges file jmptbl origin
       { jmptbl with
-          OwnRangeEntries = countOwnRange file jmptbl origin
+          AdmittedEntryCount = admittedCount
+          GuardBoundedEntryCount = guardBoundedCount
           MaskedEntries = countMaskedEntries file jmptbl origin
           EntriesBeforeData = countEntriesBeforeData hdl jmptbl })
 

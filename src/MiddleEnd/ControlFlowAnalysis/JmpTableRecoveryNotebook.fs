@@ -56,10 +56,9 @@ type JmpTableRecoveryNotebook() =
     if note.ConfirmedEndPoint > newPoint then note.ConfirmedEndPoint <- newPoint
     else ()
 
-  /// Computes where the entries that the range check of the table of the given
-  /// note admits end, if the table has a range check of its own.
+  /// Computes the exclusive end of the range held by the given note.
   let tryGetHeldEnd note =
-    note.OwnRangeEntries
+    note.GuardBoundedEntryCount
     |> Option.map (fun n -> note.StartingPoint + uint64 (n * note.EntrySize))
 
   let markPhantom note =
@@ -68,14 +67,13 @@ type JmpTableRecoveryNotebook() =
     syncConfirmedEndPoint note note.StartingPoint
 
   /// Marks the notes that start after addr and before heldEnd as phantoms, and
-  /// returns them, if their tables have no range check of their own. A table
-  /// that has one starts where it does, so its note ends the search, unless it
-  /// is a phantom already.
+  /// returns them, if their tables have no held range of their own. A table
+  /// with a held range ends the search, unless it is a phantom already.
   let rec markPhantomsWithin heldEnd addr acc =
     match SortedList.tryFindNextKey addr notes with
     | Some key when key < heldEnd ->
       let note = notes[key]
-      match note.OwnRangeEntries with
+      match note.GuardBoundedEntryCount with
       | None ->
         markPhantom note
         markPhantomsWithin heldEnd key (note :: acc)
@@ -125,7 +123,7 @@ type JmpTableRecoveryNotebook() =
         ConfirmedEndPoint = tblAddr
         ReachedEndPoint = tblAddr
         PotentialEndPoint = potentialEndPoint
-        OwnRangeEntries = jmptbl.OwnRangeEntries
+        GuardBoundedEntryCount = jmptbl.GuardBoundedEntryCount
         WaitingFunctions = HashSet() }
     notes[tblAddr] <- note
     let phantomNotes =
@@ -166,7 +164,7 @@ type JmpTableRecoveryNotebook() =
   /// index into the address of the table.
   member _.TryFindHeldEnd(jmptbl: JmpTableInfo) =
     let tblAddr = jmptbl.TableAddress
-    match jmptbl.OwnRangeEntries, tryFindPreviousLiveKey tblAddr with
+    match jmptbl.GuardBoundedEntryCount, tryFindPreviousLiveKey tblAddr with
     | None, Some key ->
       tryGetHeldEnd notes[key]
       |> Option.filter (fun heldEnd -> tblAddr < heldEnd)
@@ -310,8 +308,7 @@ and JmpTableRecoveryNote =
     /// Potential end point (the upperbound) of the jump table. We use inclusive
     /// range.
     mutable PotentialEndPoint: Addr
-    /// The number of entries, from the first, that the range check of the
-    /// jump table admits, or None if no check of its own bounds the table.
-    OwnRangeEntries: int option
+    /// The number of entries held for overlap checks, if known.
+    GuardBoundedEntryCount: int option
     /// Functions that recover this table while another function owns its note.
     WaitingFunctions: HashSet<Addr> }

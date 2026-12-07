@@ -49,7 +49,8 @@ type JmpTableInfoTests() =
       NumEntries = 0
       WaitingInstructions = []
       IsSingleEntry = false
-      OwnRangeEntries = None
+      AdmittedEntryCount = None
+      GuardBoundedEntryCount = None
       MaskedEntries = None
       EntriesBeforeData = None
       IsFunctionPointerTable = false }
@@ -92,7 +93,7 @@ type JmpTableInfoTests() =
           EntrySize = 1
           EntryShift = 2
           IsSignedEntry = false
-          OwnRangeEntries = Some 1 }
+          AdmittedEntryCount = Some 1 }
     let unshifted = { shifted with EntryShift = 0 }
     let read tbl = JmpTableInfo.tryReadTarget hdl tbl 1
     Assert.AreEqual<Addr option>(None, read shifted)
