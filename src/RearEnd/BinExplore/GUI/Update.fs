@@ -127,18 +127,27 @@ let private enqueueBinary (model: Model) path =
     | false, None ->
       { model with BinaryLoads = model.BinaryLoads @ [ request ] }
 
-let private selectExistingBinaryCmd (model: Model) paths =
+let private tryFindExistingBinary (model: Model) paths =
   paths
   |> List.tryLast
   |> Option.map BinaryLoad.create
   |> Option.bind (fun request ->
-    model.Binaries |> Map.toList |> List.tryFind (fun (_, binary) ->
+    model.Binaries.Values |> Seq.tryFind (fun binary ->
       BinaryLoad.samePath binary.Info.Path request.Path))
-  |> Option.map (fun (id, _) -> Elmish.Cmd.ofMsg (Message.SelectBinary id))
-  |> Option.defaultValue Elmish.Cmd.none
+
+let private rememberBinaries paths model =
+  { model with
+      RecentBinaries =
+        UserPreferences.record preferencePath paths model.RecentBinaries }
 
 let openBinaries arbiter model paths =
-  let selectCmd = selectExistingBinaryCmd model paths
+  let model, selectCmd =
+    match tryFindExistingBinary model paths with
+    | Some binary ->
+      let model = rememberBinaries [ binary.Info.Path ] model
+      model, Elmish.Cmd.ofMsg (Message.SelectBinary binary.Info.BinaryID)
+    | None ->
+      model, Elmish.Cmd.none
   let model = List.fold enqueueBinary model paths
   let model, loadCmd =
     { model with StatusMessage = None }
@@ -477,6 +486,8 @@ let initializeSession (arbiter: Arbiter<_, _>) model =
     { model with
         Binaries = binaries
         BinaryOrder = order }
+  let paths = snapshot.Binaries |> List.rev |> List.map (fun info -> info.Path)
+  let model = rememberBinaries paths model
   match snapshot.CurrentBinaryID with
   | Some id -> activateLoadedBinary arbiter model id
   | None -> model, Elmish.Cmd.none
@@ -504,6 +515,7 @@ let openBinaryCompleted arbiter model requestID (info: BinaryInfo) =
             Binaries = Map.add id binary model.Binaries
             BinaryOrder = model.BinaryOrder @ [ id ] }
         |> growBinaryList
+    let model = rememberBinaries [ info.Path ] model
     let model, analysisCmd = activateLoadedBinary arbiter model id
     let model, loadCmd = startNextBinaryLoad arbiter model
     model, Elmish.Cmd.batch [ analysisCmd; loadCmd ]

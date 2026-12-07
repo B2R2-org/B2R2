@@ -61,6 +61,22 @@ let private openBinaryDialog dispatch (source: obj) =
         dispatch (UpdateStatusMsg $"Failed to open file dialog: {ex.Message}")
     } |> Async.StartImmediate
 
+let private menuRecent model dispatch =
+  MenuItem.create [
+    MenuItem.header "Open Recent"
+    MenuItem.background model.Theme.Menu.ItemBackground
+    MenuItem.foreground model.Theme.Menu.ItemForeground
+    MenuItem.isEnabled (not model.RecentBinaries.IsEmpty)
+    MenuItem.viewItems (
+      model.RecentBinaries |> List.map (fun path ->
+        MenuItem.create [
+          MenuItem.header (TextBlock.create [ TextBlock.text path ])
+          MenuItem.background model.Theme.Menu.ItemBackground
+          MenuItem.foreground model.Theme.Menu.ItemForeground
+          MenuItem.onClick (fun _ -> dispatch (OpenBinaries [ path ]))
+        ]))
+  ]
+
 let private menuFile model dispatch =
   MenuItem.create [
     MenuItem.header "File"
@@ -73,6 +89,7 @@ let private menuFile model dispatch =
         MenuItem.foreground model.Theme.Menu.ItemForeground
         MenuItem.onClick (fun e -> openBinaryDialog dispatch e.Source)
       ]
+      menuRecent model dispatch
       MenuItem.create [
         MenuItem.header "Close Session"
         MenuItem.background model.Theme.Menu.ItemBackground

@@ -49,6 +49,7 @@ type MainWindow<'FnCtx, 'GlCtx>
       BinaryListHeight = None
       SelectedBinaryID = None
       BinaryLoads = []
+      RecentBinaries = UserPreferences.load preferencePath
       RootPane = rootPane
       FocusedPaneID = Some rootPane.ID
       DraggingTab = None
