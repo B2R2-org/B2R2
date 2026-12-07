@@ -549,6 +549,38 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x40102dUL fns.Addresses)
 
   [<TestMethod>]
+  member _.``A table left out past a function found later is no phantom``() =
+    (* As parse_datetime2 of gnulib jumps to parse_datetime_body, the function
+       at 0x401020 jumps over the function at 0x401030 to the code at
+       0x401040, which it takes in, switch and all, until the code calls the
+       function at 0x401030 past a call to the one at 0x401090. The switch
+       then lies past where the function at 0x401020 ends, which tells
+       nothing of its table, so the function at 0x401040 recovers it. *)
+    let fns =
+      [ "e91b000000" (* 0x401020: jmp 0x401040 *)
+        String.replicate 11 "cc" (* int3 *)
+        "33c0c3" (* 0x401030: xor eax,eax; ret *)
+        String.replicate 13 "cc" (* int3 *)
+        "83f902" (* 0x401040: cmp ecx,2 *)
+        "7707" (* ja 0x40104c *)
+        "ff248d74104000" (* jmp [ecx*4+0x401074] *)
+        "85d2" (* 0x40104c: test edx,edx *)
+        "7406" (* je 0x401056 *)
+        "b801000000c3" (* mov eax,1; ret *)
+        "e835000000" (* 0x401056: call 0x401090 *)
+        "e8d0ffffff" (* call 0x401030 *)
+        "33c0c3" (* xor eax,eax; ret *)
+        "b80a000000c3" (* 0x401063: mov eax,10; ret *)
+        "b80b000000c3" (* 0x401069: mov eax,11; ret *)
+        "8d410ac3" (* 0x40106f: lea eax,[ecx+10]; ret *)
+        "90" (* nop *)
+        "63104000691040006f104000" (* 0x401074: the cases *)
+        String.replicate 16 "cc" (* int3 *)
+        "33c0c3" ] (* 0x401090: xor eax,eax; ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<int>(1, fns[0x401040UL].JumpTables.Length)
+
+  [<TestMethod>]
   member _.``A near jump past nothing but int3 is a tail call``() =
     (* As coff_find_nearest_line of BFD does, the function at 0x401020 ends
        with a near jump past its padding to the code at 0x401030, which only
