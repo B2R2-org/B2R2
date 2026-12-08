@@ -30,6 +30,7 @@ open B2R2
 open B2R2.FrontEnd
 open B2R2.MiddleEnd
 open B2R2.MiddleEnd.ControlFlowGraph
+open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
 /// Tests the CFG recovery of Mach-O images.
 [<TestClass>]
@@ -49,9 +50,31 @@ type MachBinaryBrewTests() =
     let hdl = BinHandle.LoadFileBytes(renameImport name, ISA "x64")
     BinaryBrew(hdl).Functions
 
+  /// Loads mach_x64_switch, whose source, mach_x64_switch.s, says what each of
+  /// its functions is for.
+  let loadSwitches () =
+    BinHandle.LoadFileBytes(readZippedMach "mach_x64_switch", ISA "x64")
+
   [<TestMethod>]
   member _.``A stub to _exit never returns``() =
     (* __exit is what _exit(2) is called in Mach-O, whose C names all take a
        leading underscore; no ELF library names a function so. *)
     let fns = recoverWithImport "__exit"
     Assert.AreEqual<NonReturningStatus>(NoRet, fns[0x1000004b2UL].NoRet)
+
+  [<TestMethod>]
+  member _.``A Mach-O image that lists its function starts names them all``() =
+    let hdl = loadSwitches ()
+    let namesAll = SymbolFunctionIdentification.NamesEveryFunction hdl
+    Assert.AreEqual<bool>(true, namesAll)
+
+  [<TestMethod>]
+  member _.``A jump to a function before the frame is made is a tail call``() =
+    (* _cond_tail jumps to _zero_pad on a condition, which compact unwind
+       cannot tell runs before its frame, but _zero_pad starts a function. *)
+    let fns = BinaryBrew(loadSwitches ()).Functions
+    let blockAddrs =
+      fns[0x100000530UL].CFG.Vertices
+      |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+      |> Array.map (fun v -> v.VData.Internals.BlockAddress)
+    CollectionAssert.DoesNotContain(blockAddrs, 0x100000330UL)

@@ -598,6 +598,12 @@ type MachBinFile private(path, bytes: byte[], toolBox, regFactoryOpt) =
 
   member internal _.Relocations with get() = relocs.Value
 
+  /// Tells whether the image lists where its functions start, which ld64 does
+  /// with LC_FUNCTION_STARTS for every function, local ones as well, and which
+  /// strip keeps.
+  member _.ListsFunctionStarts with get() =
+    cmds.Value |> Array.exists (function FuncStarts _ -> true | _ -> false)
+
   /// Opens the image a fileset container holds under the given name, reading
   /// it in place: its load commands point into the container, so it is read
   /// against the same bytes rather than against a copy cut out of them.
