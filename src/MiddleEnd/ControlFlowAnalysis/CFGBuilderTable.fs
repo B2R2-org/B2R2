@@ -158,6 +158,7 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
   let getNoReturnStatusFromKnownFunc symbol =
     match hdl.File.Format with
     | FileFormat.PEBinary -> PE.getNoReturnStatusFromKnownFunc symbol
+    | FileFormat.MachBinary -> Mach.getNoReturnStatusFromKnownFunc symbol
     | _ -> ELF.getNoReturnStatusFromKnownFunc hdl.Conventions.Calling symbol
 
   let addExternalBuilder (reference: ExternalFunctionReference) symbol name =

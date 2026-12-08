@@ -149,3 +149,40 @@ module internal PE = begin
   let getNoReturnStatusFromKnownFunc name =
     if knownNoReturnFuncs.Contains name then NoRet else NotNoRet
 end
+
+[<RequireQualifiedAccess>]
+module internal Mach = begin
+  /// Known non-returning functions that a Mach-O image imports, from
+  /// libSystem and the C++ runtime. A C name takes a leading underscore in
+  /// Mach-O, so exit is _exit, and _exit is __exit. None of them decides by an
+  /// argument whether it returns.
+  let private knownNoReturnFuncs =
+    HashSet [| "_abort"
+               "_exit"
+               "__exit"
+               "__Exit"
+               "_quick_exit"
+               "_longjmp"
+               "__longjmp"
+               "_siglongjmp"
+               "_err"
+               "_errx"
+               "_verr"
+               "_verrx"
+               "_pthread_exit"
+               "___assert_rtn"
+               "___stack_chk_fail"
+               "___cxa_bad_cast"
+               "___cxa_rethrow"
+               "___cxa_throw"
+               "___cxa_throw_bad_array_new_length"
+               "__Unwind_Resume"
+               "__ZSt9terminatev"
+               "__ZSt20__throw_length_errorPKc"
+               "__ZSt17__throw_bad_allocv"
+               "__ZSt16__throw_bad_castv" |]
+
+  /// Gets the status of the known function of the given name.
+  let getNoReturnStatusFromKnownFunc name =
+    if knownNoReturnFuncs.Contains name then NoRet else NotNoRet
+end

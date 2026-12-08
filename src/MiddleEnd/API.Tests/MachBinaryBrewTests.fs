@@ -1,0 +1,57 @@
+(*
+  B2R2 - the Next-Generation Reversing Platform
+
+  Copyright (c) SoftSec Lab. @ KAIST, since 2016
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+*)
+
+namespace B2R2.MiddleEnd.Tests
+
+open System.Text
+open Microsoft.VisualStudio.TestTools.UnitTesting
+open B2R2
+open B2R2.FrontEnd
+open B2R2.MiddleEnd
+open B2R2.MiddleEnd.ControlFlowGraph
+
+/// Tests the CFG recovery of Mach-O images.
+[<TestClass>]
+type MachBinaryBrewTests() =
+  /// Renames the one import of mach_x64, _write, which its stub at 0x1000004b2
+  /// jumps to, both where the chained fixups name it (0x2055) and where the
+  /// string table does (0x2114). The new name has to be as long.
+  let renameImport (name: string) =
+    let bytes = readZippedMach "mach_x64"
+    let name = Encoding.ASCII.GetBytes name
+    name.CopyTo(bytes, 0x2055)
+    name.CopyTo(bytes, 0x2114)
+    bytes
+
+  /// Recovers the functions of mach_x64 whose import bears the given name.
+  let recoverWithImport name =
+    let hdl = BinHandle.LoadFileBytes(renameImport name, ISA "x64")
+    BinaryBrew(hdl).Functions
+
+  [<TestMethod>]
+  member _.``A stub to _exit never returns``() =
+    (* __exit is what _exit(2) is called in Mach-O, whose C names all take a
+       leading underscore; no ELF library names a function so. *)
+    let fns = recoverWithImport "__exit"
+    Assert.AreEqual<NonReturningStatus>(NoRet, fns[0x1000004b2UL].NoRet)
