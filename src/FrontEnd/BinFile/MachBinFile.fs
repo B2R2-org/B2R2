@@ -61,7 +61,8 @@ type MachBinFile private(path, bytes: byte[], toolBox, regFactoryOpt) =
   let imageBase =
     lazy (Segment.tryGetImageBase segCmds.Value |> Option.defaultValue 0UL)
 
-  let syms = lazy SymbolStore.parse toolBox cmds.Value secs.Value
+  let syms =
+    lazy SymbolStore.parse toolBox cmds.Value secs.Value imageBase.Value
 
   let exports =
     lazy ExportedSymbols.parse toolBox cmds.Value segCmds.Value
@@ -223,11 +224,15 @@ type MachBinFile private(path, bytes: byte[], toolBox, regFactoryOpt) =
     | true, { FixupTarget = Rebase target } -> Some target
     | _ -> None
 
+  /// Checks if the symbol names where a function starts, as a function symbol
+  /// does, and as LC_FUNCTION_STARTS does, which strip keeps.
+  let namesFunction s =
+    Symbol.IsFunc(secText.Value, s) || Symbol.IsFunctionStart s
+
   let symbolFuncAddrs =
     lazy
       [| for s in syms.Value.SymbolArray do
-           if Symbol.IsFunc(secText.Value, s) && s.SymAddr > 0UL then s.SymAddr
-           else () |]
+           if namesFunction s && s.SymAddr > 0UL then s.SymAddr else () |]
 
   let functionAddrs =
     lazy

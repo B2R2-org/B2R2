@@ -66,13 +66,15 @@ module internal SymbolStore =
     | FuncStarts(_, _, c) -> Some c
     | _ -> None
 
-  let private parseFuncStarts toolBox cmds =
+  /// Reads the function starts, ULEB128 deltas the first of which counts from
+  /// the image base, the vmaddr of __TEXT, as the Mach-O header sits there.
+  let private parseFuncStarts toolBox imageBase cmds =
     let bytes, reader = toolBox.Bytes, toolBox.Reader
     let addrSet = HashSet<Addr>()
     for cmd in cmds do
       let dataSpan = ReadOnlySpan(bytes, cmd.DataOffset, int cmd.DataSize)
       let saddr, count = reader.ReadUInt64LEB128(dataSpan, 0)
-      let saddr = saddr + toolBox.BaseAddress
+      let saddr = saddr + imageBase
       addrSet.Add saddr |> ignore
       let mutable offset = count
       let mutable fnAddr = saddr
@@ -135,8 +137,20 @@ module internal SymbolStore =
         idx <- idx + 1
     symbols
 
-  let private addFuncs secText (starts: HashSet<Addr>) symbols =
+  /// Drops the starts that lie outside the text section, where the symbols
+  /// made of them would claim to be. The linker may list where __stubs starts,
+  /// right past __text, though no function of this binary starts there.
+  let private dropStartsOutsideText (secs: Section[]) secText starts =
+    if secText < 0 then
+      (starts: HashSet<Addr>).Clear()
+    else
+      let sec = secs[secText]
+      let secEnd = sec.SecAddr + sec.SecSize
+      starts.RemoveWhere(fun a -> a < sec.SecAddr || a >= secEnd) |> ignore
+
+  let private addFuncs secs secText (starts: HashSet<Addr>) symbols =
     starts.ExceptWith(symbols |> Seq.map (fun s -> s.SymAddr))
+    dropStartsOutsideText secs secText starts
     starts
     |> Seq.toArray
     |> Array.map (fun addr ->
@@ -144,7 +158,7 @@ module internal SymbolStore =
         SymType = SymbolType.N_SECT
         IsExternal = false
         SecNum = secText + 1
-        SymDesc = -1s (* To indicate this is B2R2-created symbols. *)
+        SymDesc = Symbol.FunctionStartDesc
         VerInfo = None
         SymAddr = addr })
     |> Array.append symbols
@@ -266,13 +280,15 @@ module internal SymbolStore =
       dict[symbol.SymAddr] <- symbol
     dict
 
-  let parse toolBox cmds secs =
+  let parse toolBox cmds secs imageBase =
     let secText = Section.getTextSectionIndex secs
     let libs = Array.choose chooseDyLib cmds
     let symtabs = Array.choose chooseSymTab cmds
     let dyntabs = Array.choose chooseDynSymTab cmds
-    let fnStarts = parseFuncStarts toolBox (Array.choose chooseFuncStarts cmds)
-    let symbs = parseSymTable toolBox libs symtabs |> addFuncs secText fnStarts
+    let fnStartCmds = Array.choose chooseFuncStarts cmds
+    let fnStarts = parseFuncStarts toolBox imageBase fnStartCmds
+    let symbs =
+      parseSymTable toolBox libs symtabs |> addFuncs secs secText fnStarts
     let staticsymbs = obtainStaticSymbols symbs
     let dynsymIndices = parseDynSymTable toolBox dyntabs
     let stubs = parseSymbolStubs secs symbs dynsymIndices
