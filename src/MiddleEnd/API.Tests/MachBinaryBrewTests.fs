@@ -97,3 +97,13 @@ type MachBinaryBrewTests() =
     let fns = BinaryBrew(loadSwitches ()).Functions
     let targets = jumpTargetsOf fns[0x1000004c0UL] 0x1000004d5UL
     CollectionAssert.AreEqual([| 0x1000004d7UL; 0x1000004f1UL |], targets)
+
+  [<TestMethod>]
+  member _.``A table ends before an entry that jumps into the table``() =
+    (* The zero padding past the three entries of _zero_pad reads as entries
+       of zero, which jump to the table at 0x100000460, whose first bytes,
+       eb fe, decode as a jump to itself. *)
+    let fns = BinaryBrew(loadSwitches ()).Functions
+    let targets = jumpTargetsOf fns[0x100000330UL] 0x100000349UL
+    let expected = [| 0x10000034bUL; 0x100000451UL; 0x100000457UL |]
+    CollectionAssert.AreEqual(expected, targets)

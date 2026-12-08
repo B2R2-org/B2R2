@@ -1469,6 +1469,25 @@ module internal CFGRecoveryCommon =
   let isEmptyEntry ctx (rules: ICFGRecoveryRules<_, _>) jmptbl idx target =
     idx > 0 && rules.IsEmptyJumpTableEntry(ctx, jmptbl, target)
 
+  /// Checks if the given target lies in the bytes of the given table up to
+  /// the entry at the given index, which holds the target. No case starts
+  /// there, yet an entry of zero sends the jump to the start of its table,
+  /// such as the padding past a table that clang lays among the code of a
+  /// Mach-O image on x86, which the table goes on into when read on.
+  let pointsIntoOwnTable (jmptbl: JmpTableInfo) idx dstAddr =
+    let tblAddr = jmptbl.TableAddress
+    let readEnd = tblAddr + uint64 ((idx + 1) * jmptbl.EntrySize)
+    tblAddr <= dstAddr && dstAddr < readEnd
+
+  /// Checks if the entry at the given index of the given table, which holds
+  /// the given target, lies past the table, which its first entry never does:
+  /// the jump goes where no case starts, such as the base that the code
+  /// dispatching the switch names, or the table itself.
+  let liesPastTable srcVertex jmptbl idx dstAddr =
+    idx > 0
+    && (isOwnDispatchBase srcVertex jmptbl dstAddr
+        || pointsIntoOwnTable jmptbl idx dstAddr)
+
   let recoverJumpTableEntry ctx cfgRec rules idx jmptbl dstAddr =
     let callsite = LeafCallSite (jmptbl: JmpTableInfo).InsAddr
     let srcVertex = getCallerVertex ctx callsite
@@ -1495,7 +1514,7 @@ module internal CFGRecoveryCommon =
         MoveOn
       | _ ->
         FailStop ErrorCase.FailedToRecoverCFG
-    elif idx > 0 && isOwnDispatchBase srcVertex jmptbl dstAddr then
+    elif liesPastTable srcVertex jmptbl idx dstAddr then
       endTableBefore ctx jmptbl idx
     elif jmptbl.IsFunctionPointerTable then
       if not isDstFuncEntry then (* End of the table. *)
