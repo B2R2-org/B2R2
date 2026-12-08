@@ -1648,6 +1648,32 @@ module internal CFGRecoveryCommon =
     | NoRet, ConditionalNoRet _ -> MoveOnButReloadCallers oldNoRetStatus
     | _ -> MoveOn
 
+  /// Finds the blocks of the function that start before the given block and
+  /// run into it.
+  let findBlocksRunningInto ctx (v: IVertex<LowUIRBasicBlock>) =
+    let addr = v.VData.Internals.PPoint.Address
+    (ctx: CFGBuildingContext<_, _>).CFG.Vertices
+    |> Array.filter (fun u ->
+      let blk = u.VData.Internals
+      not blk.IsAbstract && blk.PPoint.Position = 0
+      && blk.Range.Min < addr && addr <= blk.Range.Max)
+
+  /// Returns the later of the two given blocks if entries of one table led to
+  /// both, and the first one otherwise.
+  let laterEntryBlock v (u: IVertex<LowUIRBasicBlock>) =
+    let entryOf (w: IVertex<LowUIRBasicBlock>) =
+      w.VData.DominatingJumpTableEntry
+    match entryOf v, entryOf u with
+    | Some(tblAddr, i), Some(tblAddr', j) when tblAddr = tblAddr' && j > i -> u
+    | _ -> v
+
+  /// Picks the block to blame for the overlap at the given one. Of two blocks
+  /// that overlap, which entries of one table led to, it is the one that the
+  /// later entry led to. A table runs on from its start, so if either entry
+  /// lies past its end, the later one does.
+  let blameOverlap ctx v =
+    findBlocksRunningInto ctx v |> Array.fold laterEntryBlock v
+
   /// Checks if the given entry of the given table sends the jump to what the
   /// function by now takes for a hole, such as where the next function starts,
   /// as clang lays the label of an unreachable default there, the first time
@@ -1687,6 +1713,7 @@ module internal CFGRecoveryCommon =
     let nextFn = ctx.ManagerChannel.GetNextFunctionAddress ctx.FunctionAddress
     match ctx.FindOverlap nextFn with
     | Some v ->
+      let v = blameOverlap ctx v
 #if CFGDEBUG
       let addr = v.VData.Internals.PPoint.Address
       dbglog ctx.ThreadID "OnFinish"

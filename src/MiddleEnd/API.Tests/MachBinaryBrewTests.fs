@@ -30,6 +30,7 @@ open B2R2
 open B2R2.FrontEnd
 open B2R2.MiddleEnd
 open B2R2.MiddleEnd.ControlFlowGraph
+open B2R2.MiddleEnd.ControlFlowAnalysis
 open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
 /// Tests the CFG recovery of Mach-O images.
@@ -55,6 +56,15 @@ type MachBinaryBrewTests() =
   let loadSwitches () =
     BinHandle.LoadFileBytes(readZippedMach "mach_x64_switch", ISA "x64")
 
+  /// Returns where the indirect jump at the given address goes, in order.
+  let jumpTargetsOf (fn: Function) insAddr =
+    fn.CFG.Edges
+    |> Array.filter (fun e ->
+      e.Label = IndirectJmpEdge
+      && e.First.VData.Internals.LastInstruction.Address = insAddr)
+    |> Array.map (fun e -> e.Second.VData.Internals.BlockAddress)
+    |> Array.sort
+
   [<TestMethod>]
   member _.``A stub to _exit never returns``() =
     (* __exit is what _exit(2) is called in Mach-O, whose C names all take a
@@ -78,3 +88,12 @@ type MachBinaryBrewTests() =
       |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
       |> Array.map (fun v -> v.VData.Internals.BlockAddress)
     CollectionAssert.DoesNotContain(blockAddrs, 0x100000330UL)
+
+  [<TestMethod>]
+  member _.``A table read on into the next one blames the entry that does``() =
+    (* The third entry of _overlap's first table is the first of the second,
+       which leads into the move at 0x1000004f8, right before 0x1000004fd,
+       where the second entry leads. *)
+    let fns = BinaryBrew(loadSwitches ()).Functions
+    let targets = jumpTargetsOf fns[0x1000004c0UL] 0x1000004d5UL
+    CollectionAssert.AreEqual([| 0x1000004d7UL; 0x1000004f1UL |], targets)
