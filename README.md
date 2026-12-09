@@ -301,15 +301,23 @@ Dependencies
 
 B2R2 keeps its dependency footprint intentionally small to make builds simple
 and to keep the core focused on efficient algorithms and data structures for
-binary analysis. The core library has no external dependencies, and most
-external libraries are optional and used only by specific components or tools.
-Below is the list of external libraries used by the project.
+binary analysis. The core library (B2R2.Core) has no external dependencies.
+Below are the external libraries the project uses, grouped by what uses them.
 
-- [System.IO.Hashing](https://www.nuget.org/packages/System.IO.Hashing)
-- [FSharp.Compiler.Service](https://www.nuget.org/packages/FSharp.Compiler.Service)
-- [FParsec](https://www.nuget.org/packages/FParsec)
-- [BenchmarkDotNet](https://www.nuget.org/packages/BenchmarkDotNet)
-- [Avalonia.FuncUI](https://www.nuget.org/packages/Avalonia.FuncUI)
+- Libraries
+  - [FParsec](https://www.nuget.org/packages/FParsec): text parsing, such as
+    LowUIR and assembly code.
+- Tools
+  - [Avalonia](https://www.nuget.org/packages/Avalonia),
+    [Avalonia.FuncUI](https://www.nuget.org/packages/Avalonia.FuncUI), and
+    [Svg.Controls.Skia.Avalonia](https://www.nuget.org/packages/Svg.Controls.Skia.Avalonia):
+    the BinExplore GUI.
+  - [System.IO.Hashing](https://www.nuget.org/packages/System.IO.Hashing):
+    Transformer.
+  - [B2R2.FsOptParse](https://www.nuget.org/packages/B2R2.FsOptParse) and
+    [B2R2.FsReadLine](https://www.nuget.org/packages/B2R2.FsReadLine): option
+    parsing and line editing for the command-line tools. Both are our own
+    packages.
 
 API Documentation
 -----------------
