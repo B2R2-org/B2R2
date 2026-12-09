@@ -104,6 +104,16 @@ module DisasmCFG =
     | IntraJmpEdge | IntraCJmpTrueEdge | IntraCJmpFalseEdge -> true
     | _ -> false
 
+  (* The halves an intra-jump cuts an instruction into sit at the address of
+     the instruction, which is the address of their block only when the
+     instruction leads it. An instruction in the middle of its block leaves its
+     first half in that block, and the halves past the cut would make a block
+     of their own that nothing enters, hence their address is handed to the
+     block holding the first half. *)
+  let private adoptCutHalf (tempVMap: TempDisasmVMap) srcTmpV dst =
+    let addr = (dst: IVertex<LowUIRBasicBlock>).VData.Internals.PPoint.Address
+    tempVMap.TryAdd(addr, srcTmpV) |> ignore
+
   let private areConsecutive srcTmpV (dst: IVertex<LowUIRBasicBlock>) =
     let insList = (srcTmpV: TemporaryDisasmVertex).Instructions
     let lastIns = insList.Values |> Seq.last
@@ -142,8 +152,10 @@ module DisasmCFG =
 
   let private connectOrMerge tempVMap g src dst e =
     let srcTmpV = getTempVertex tempVMap src
-    if isAbsVertex dst || isIntraEdge e then (* Ignore calls and intra-jumps. *)
+    if isAbsVertex dst then (* Ignore calls. *)
       ()
+    elif isIntraEdge e then (* Keep the cut halves in one block. *)
+      adoptCutHalf tempVMap srcTmpV dst
     elif areMergable g src srcTmpV dst then (* Merge consecutive nodes. *)
       merge tempVMap dst srcTmpV
     else (* Otherwise, connect them. *)

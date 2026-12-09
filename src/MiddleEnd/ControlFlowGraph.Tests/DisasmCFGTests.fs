@@ -109,3 +109,30 @@ type DisasmCFGTests() =
     Assert.AreEqual<int>(2, merged.VData.Internals.Instructions.Length)
     let expected = [| 0x1000UL, 0x3000UL; 0x3000UL, 0x1000UL |]
     CollectionAssert.AreEqual(expected, edgeAddrs dcfg)
+
+  (* An instruction carrying an intra-jump in the middle of its block, such as
+     a DIV checking its divisor, leaves its first half in that block, while the
+     halves past the cut sit at the address of the instruction. They all belong
+     to the one block, which then runs on through the block that the last half
+     falls through to, rather than leaving a block that nothing enters. *)
+  [<TestMethod>]
+  member _.``DisasmCFG Mid-Block Intra Jump Test``() =
+    let g = LowUIRCFG.create Mutable
+    let div = liftedIns 0x1002UL 3u
+    let v1 = addBlock g 0x1000UL 0 [| liftedIns 0x1000UL 2u; div |]
+    let v2 = addBlock g 0x1002UL 2 [| div |]
+    let v3 = addBlock g 0x1002UL 4 [| div |]
+    let v4 = addBlock g 0x1005UL 0 [| liftedIns 0x1005UL 2u |]
+    let v5 = addBlock g 0x3000UL 0 [| liftedIns 0x3000UL 2u |]
+    g.AddEdge(v1, v2, IntraCJmpTrueEdge)
+    g.AddEdge(v1, v3, IntraCJmpFalseEdge)
+    g.AddEdge(v3, v2, IntraCJmpFalseEdge)
+    g.AddEdge(v3, v4, FallThroughEdge)
+    g.AddEdge(v4, v5, InterJmpEdge)
+    g.SetRoots [ v1 ]
+    let dcfg = DisasmCFG.create disasmBuilder g
+    let merged = dcfg.FindVertexBy(fun v -> addrOf v = 0x1000UL)
+    Assert.AreEqual<int>(2, dcfg.VertexCount)
+    Assert.AreEqual<int>(3, merged.VData.Internals.Instructions.Length)
+    let expected = [| 0x1000UL, 0x3000UL |]
+    CollectionAssert.AreEqual(expected, edgeAddrs dcfg)
