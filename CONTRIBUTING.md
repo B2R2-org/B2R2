@@ -25,7 +25,7 @@ using the following tags:
 - [MIPS]: when the commit is about MIPS module.
 - [Build]: when the commit is about the build system.
 - [IR]: when the commit is about the IR.
-- [WebUI]: when the commit is about the WebUI.
+- [BinExplore]: when the commit is about the BinExplore app.
 - [ELF]: when the commit is about the ELF binaries.
 - [PE]: when the commit is about the PE binaries.
 - [Mach]: when the commit is about the Mach binaries.
