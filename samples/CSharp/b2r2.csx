@@ -2,7 +2,7 @@
 // B2R2 C# Sample.
 // ----------------------------------------------------------------------------
 
-#r "nuget: B2R2.FrontEnd.API, 0.10.0"
+#r "nuget: B2R2.FrontEnd.API, 0.11.0"
 
 using System;
 using B2R2;
