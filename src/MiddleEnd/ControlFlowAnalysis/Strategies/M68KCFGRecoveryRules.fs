@@ -115,7 +115,7 @@ type internal M68KCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   override _.EndsJumpTableBefore(ctx, jmptbl, idx) =
     let size = uint64 jmptbl.EntrySize
     let isPast = Option.exists (fun n -> idx >= n)
-    isPast jmptbl.OwnRangeEntries
+    isPast jmptbl.AdmittedEntryCount
     || leadsToOddAddress ctx jmptbl idx
     || isInBuiltBlock ctx (jmptbl.TableAddress + uint64 idx * size)
 

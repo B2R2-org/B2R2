@@ -36,7 +36,7 @@ open B2R2.MiddleEnd.ControlFlowAnalysis
 type JmpTableRecoveryNotebookTests() =
   /// Builds a table of four-byte entries at the given address, whose range
   /// check admits the given number of entries from the first, if it has one.
-  let table insAddr tblAddr ownRange =
+  let table insAddr tblAddr guardBoundedCount =
     { InsAddr = insAddr
       JumpBase = 0UL
       TableAddress = tblAddr
@@ -46,7 +46,8 @@ type JmpTableRecoveryNotebookTests() =
       NumEntries = 0
       WaitingInstructions = []
       IsSingleEntry = false
-      OwnRangeEntries = ownRange
+      AdmittedEntryCount = guardBoundedCount
+      GuardBoundedEntryCount = guardBoundedCount
       MaskedEntries = None
       EntriesBeforeData = None
       IsFunctionPointerTable = false }
@@ -81,7 +82,10 @@ type JmpTableRecoveryNotebookTests() =
   member _.``Notebook keeps a table that checks its own range``() =
     let notes = JmpTableRecoveryNotebook()
     notes.Register(0x1000UL, holder) |> ignore
-    let checking = { folded with OwnRangeEntries = Some 6 }
+    let checking =
+      { folded with
+          AdmittedEntryCount = Some 6
+          GuardBoundedEntryCount = Some 6 }
     Assert.AreEqual<Addr option>(None, notes.TryFindHeldEnd checking)
 
   [<TestMethod>]

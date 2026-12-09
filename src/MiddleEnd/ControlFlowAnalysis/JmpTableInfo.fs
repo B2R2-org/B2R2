@@ -56,10 +56,12 @@ type JmpTableInfo =
     /// without any index computation (e.g., jmp qword ptr [constant_address]).
     /// If so, we do not expand the entries during jump table analysis.
     IsSingleEntry: bool
-    /// The number of entries, from the first, that the range check right before
-    /// the indirect branch admits, or None if no such check bounds the table
-    /// from its first entry.
-    OwnRangeEntries: int option
+    /// The number of consecutive entries from the first that the range check
+    /// admits, when known. Recovery can use this count as a read limit.
+    AdmittedEntryCount: int option
+    /// The entry count used to reserve space during overlap checks, when a
+    /// range check bounds the entries or the table consists of a single slot.
+    GuardBoundedEntryCount: int option
     /// The number of entries, from the first, that a constant mask on the
     /// index lets it select, or None if no mask bounds the table within its
     /// section. Unlike a range check, a mask may let the index select more
@@ -85,7 +87,7 @@ module JmpTableInfo =
   let private isPastIndexBound jmptbl idx =
     let isPast = Option.exists (fun n -> idx >= n)
     jmptbl.EntryShift > 0
-    && (isPast jmptbl.OwnRangeEntries || isPast jmptbl.MaskedEntries)
+    && (isPast jmptbl.AdmittedEntryCount || isPast jmptbl.MaskedEntries)
 
   /// Tells whether the slot of the given index runs into the data that comes
   /// next past the start of the given table, which the code addresses on its

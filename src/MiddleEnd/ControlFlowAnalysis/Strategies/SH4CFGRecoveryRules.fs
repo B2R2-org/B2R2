@@ -295,7 +295,7 @@ type internal SH4CFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
   override _.EndsJumpTableBefore(ctx, jmptbl, idx) =
     let isPast = Option.exists (fun n -> idx >= n)
-    isPast jmptbl.OwnRangeEntries
+    isPast jmptbl.AdmittedEntryCount
     || isPast jmptbl.MaskedEntries
     || leadsBelowFunction ctx jmptbl idx
 

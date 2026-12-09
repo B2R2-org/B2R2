@@ -528,7 +528,8 @@ type BinaryBrewTests() =
     let actual =
       fn.JumpTables
       |> Array.sortBy (fun jmptbl -> jmptbl.InsAddr)
-      |> Array.map (fun jmptbl -> jmptbl.TableAddress, jmptbl.OwnRangeEntries)
+      |> Array.map (fun jmptbl ->
+        jmptbl.TableAddress, jmptbl.AdmittedEntryCount)
       |> Array.toList
     Assert.AreEqual<(Addr * int option) list>(expected, actual)
 
@@ -539,7 +540,7 @@ type BinaryBrewTests() =
        other checks the second argument, which leaves the index unbounded. *)
     let fn = (recoverFunctions "elf_x86_bypassjmptbl")[0x401140UL]
     let jmptbl = Array.exactlyOne fn.JumpTables
-    Assert.AreEqual<int option>(None, jmptbl.OwnRangeEntries)
+    Assert.AreEqual<int option>(None, jmptbl.AdmittedEntryCount)
 
   [<TestMethod>]
   [<Timeout(10000)>]
@@ -549,7 +550,7 @@ type BinaryBrewTests() =
        which nothing checks. *)
     let fn = (recoverFunctions "elf_x86_bypassjmptbl")[0x401171UL]
     let jmptbl = Array.exactlyOne fn.JumpTables
-    Assert.AreEqual<int option>(None, jmptbl.OwnRangeEntries)
+    Assert.AreEqual<int option>(None, jmptbl.AdmittedEntryCount)
 
   [<TestMethod>]
   [<Timeout(10000)>]

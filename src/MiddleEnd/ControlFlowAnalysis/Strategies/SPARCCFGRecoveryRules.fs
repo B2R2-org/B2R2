@@ -122,7 +122,7 @@ type internal SPARCCFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
   override _.EndsJumpTableBefore(_, jmptbl, idx) =
     let isPast = Option.exists (fun n -> idx >= n)
-    isPast jmptbl.OwnRangeEntries || isPast jmptbl.MaskedEntries
+    isPast jmptbl.AdmittedEntryCount || isPast jmptbl.MaskedEntries
 
   override _.ForgetsWrittenSlots _ = true
 
