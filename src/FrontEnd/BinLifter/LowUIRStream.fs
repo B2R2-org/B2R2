@@ -63,6 +63,7 @@ type LowUIRStream(capacity) =
   ///   Append a new IR statement to the builder and set the instruction
   ///   address. This is used for the very first statement of an instruction.
   /// </summary>
+  /// <param name="addr">Address of the instruction.</param>
   /// <param name="stmt">IR statement to add.</param>
   member _.Append(addr, stmt) =
     insAddress <- addr

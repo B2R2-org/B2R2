@@ -512,7 +512,7 @@ let loadTagMultiple ins bld =
   }
 
 /// <summary>
-/// Clears the block DC ZVA clears around an address: 4 << DCZID_EL0.BS
+/// Clears the block DC ZVA clears around an address: 4 &lt;&lt; DCZID_EL0.BS
 /// bytes, from the address aligned down to that size, a word at a time.
 /// </summary>
 let private zeroBlock bld address =

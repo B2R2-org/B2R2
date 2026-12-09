@@ -4378,7 +4378,6 @@ type LifterTests() =
     oracle only64 "f0221808" given wanted
 #endif
 
-  /// <summary>
 #if EMULATION
   [<TestMethod>]
   member _.``[PPC] XSMADDASP uses the mixed precision FMA helper``() =
@@ -4389,6 +4388,7 @@ type LifterTests() =
       Assert.AreEqual<bool>(true, mixed)
 #endif
 
+  /// <summary>
   /// vmaddfp vD, vA, vC, vB writes vA times vC plus vB for each single,
   /// rounded once to nearest; the NaN taken is vA's, then vB's, then vC's.
   /// With VSCR[NJ] set, a denormal operand counts as a zero of its sign and a
@@ -25288,7 +25288,7 @@ type LifterTests() =
 
   /// <summary>
   /// bclrl and bcctrl leave the address of the next instruction in LR
-  /// whether the branch is taken or not (Book I 2.4, "if LK then LR <- CIA +
+  /// whether the branch is taken or not (Book I 2.4, "if LK then LR &lt;- CIA +
   /// 4"), and a taken bclrl goes to the LR it read before writing it. Values
   /// from QEMU, the branch at 0x20100000.
   /// </summary>
@@ -30895,7 +30895,7 @@ type VLELifterTests() =
     for isa in vleTargets do sameAs isa "0023" "7c6318f8"
 
   /// <summary>
-  /// se_and RX,RY puts RX & RY into RX and leaves CR0 alone. (Book VLE 5.9)
+  /// se_and RX,RY puts RX &amp; RY into RX and leaves CR0 alone. (Book VLE 5.9)
   /// </summary>
   [<TestMethod>]
   member _.``[PPC VLE] SE_AND ANDs RY into RX``() =
@@ -30918,10 +30918,10 @@ type VLELifterTests() =
     for isa in vleTargets do sameAs isa "4643" "7c632038"
 
   /// <summary>
-  /// se_and. RX,RY puts RX & RY into RX and records it in CR0: LT, GT and EQ
-  /// from a signed comparison of the whole register with zero -- so a word with
-  /// its top bit set is negative on a 32-bit processor and positive on a 64-bit
-  /// one -- and SO copied from XER[SO]. (Book VLE 5.9)
+  /// se_and. RX,RY puts RX &amp; RY into RX and records it in CR0: LT, GT and
+  /// EQ from a signed comparison of the whole register with zero -- so a word
+  /// with its top bit set is negative on a 32-bit processor and positive on a
+  /// 64-bit one -- and SO copied from XER[SO]. (Book VLE 5.9)
   /// </summary>
   [<TestMethod>]
   member _.``[PPC VLE] SE_AND. ANDs RY into RX and records the result``() =
@@ -30951,7 +30951,8 @@ type VLELifterTests() =
     for isa in vleTargets do sameAs isa "4743" "7c632039"
 
   /// <summary>
-  /// se_andc RX,RY puts RX & ~RY into RX and leaves CR0 alone. (Book VLE 5.9)
+  /// se_andc RX,RY puts RX &amp; ~RY into RX and leaves CR0
+  /// alone. (Book VLE 5.9)
   /// </summary>
   [<TestMethod>]
   member _.``[PPC VLE] SE_ANDC ANDs the complement of RY into RX``() =
@@ -31082,8 +31083,8 @@ type VLELifterTests() =
       check isa "2643" given wanted
 
   /// <summary>
-  /// se_andi RX,UI5 puts RX & UI5, with UI5 zero-extended, into RX: the sample
-  /// is 5. CR0 is left alone. (Book VLE 5.9)
+  /// se_andi RX,UI5 puts RX &amp; UI5, with UI5 zero-extended, into RX: the
+  /// sample is 5. CR0 is left alone. (Book VLE 5.9)
   /// </summary>
   [<TestMethod>]
   member _.``[PPC VLE] SE_ANDI ANDs a five-bit number into RX``() =
@@ -32898,8 +32899,8 @@ type VLELifterTests() =
     sameAs vle32 "1864980c" "3464000c"
 
   /// <summary>
-  /// e_andi RA,RS,SCI8 puts RS & SCI8 into RA and leaves CR0 alone. RA is the
-  /// first register and RS the second. (Book VLE 5.9)
+  /// e_andi RA,RS,SCI8 puts RS &amp; SCI8 into RA and leaves CR0 alone. RA is
+  /// the first register and RS the second. (Book VLE 5.9)
   /// </summary>
   [<TestMethod>]
   member _.``[PPC VLE] E_ANDI ANDs with a scaled immediate``() =
@@ -32934,8 +32935,8 @@ type VLELifterTests() =
       check isa "1883c512" given wanted
 
   /// <summary>
-  /// e_andi. RA,RS,SCI8 puts RS & SCI8 into RA and records it in CR0 as e_addi.
-  /// does. (Book VLE 5.9) It is andi. with a wider number.
+  /// e_andi. RA,RS,SCI8 puts RS &amp; SCI8 into RA and records it in CR0 as
+  /// e_addi. does. (Book VLE 5.9) It is andi. with a wider number.
   /// </summary>
   [<TestMethod>]
   member _.``[PPC VLE] E_ANDI. ANDs with a scaled immediate and records``() =
@@ -33539,8 +33540,8 @@ type VLELifterTests() =
       check isa "73e697ff" given wanted
 
   /// <summary>
-  /// e_and2i. RT,UI puts RT & UI, with UI zero-extended, into RT and records it
-  /// in CR0 as e_add2i. does. (Book VLE 5.9)
+  /// e_and2i. RT,UI puts RT &amp; UI, with UI zero-extended, into RT and
+  /// records it in CR0 as e_add2i. does. (Book VLE 5.9)
   /// </summary>
   [<TestMethod>]
   member _.``[PPC VLE] E_AND2I. ANDs with a 16-bit immediate and records``() =
@@ -33568,7 +33569,7 @@ type VLELifterTests() =
       check isa "70e2ca34" given wanted
 
   /// <summary>
-  /// e_and2is. RT,UI puts RT & (UI || 0x0000), the 32-bit number UI x 65536
+  /// e_and2is. RT,UI puts RT &amp; (UI || 0x0000), the 32-bit number UI x 65536
   /// zero-extended, into RT and records it in CR0 as e_add2i. does. (Book VLE
   /// 5.9)
   /// </summary>

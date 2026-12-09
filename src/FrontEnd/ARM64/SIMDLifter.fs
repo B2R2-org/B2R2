@@ -5433,7 +5433,7 @@ let bfmmla (ins: Instruction) bld =
 /// written, and only the saturation looks at the narrow width. The rounding
 /// constant is added to the element's integer value, which no width bounds:
 /// added at the source width it wraps an element near the top. (x + 2^(n-1))
-/// >> n is (x >> n) + x<n-1>, which needs no wider operand.
+/// &gt;&gt; n is (x &gt;&gt; n) + x&lt;n-1&gt;, which needs no wider operand.
 /// </summary>
 let sqshrn (ins: Instruction) bld isPart2 isRound srcUnsigned dstUnsigned =
   lift bld ins {

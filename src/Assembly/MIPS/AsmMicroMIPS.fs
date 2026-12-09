@@ -143,8 +143,8 @@ let private memWideFP major ins =
     wrongOperands ins
 
 /// <summary>
-/// Encodes <rs>, <rt>, <place>: the two branches that compare a pair of
-/// registers.
+/// Encodes &lt;rs&gt;, &lt;rt&gt;, &lt;place&gt;: the two branches that compare
+/// a pair of registers.
 ///
 /// The operands are written the way the older encoding writes them, so the
 /// first of the two lands in the LOWER of the wide fields -- the one the
@@ -215,8 +215,8 @@ let private loadScaled ins =
     wrongOperands ins
 
 /// <summary>
-/// Encodes <rt>, <rs>, <pos>, <size>: the two that name one field of a
-/// register.
+/// Encodes &lt;rt&gt;, &lt;rs&gt;, &lt;pos&gt;, &lt;size&gt;: the two that name
+/// one field of a register.
 ///
 /// The encoding holds where the field starts and where it ENDS, and the two
 /// end differently: the extract keeps the length in the upper field while the
@@ -268,7 +268,8 @@ let private trap sub ins =
     wrongOperands ins
 
 /// <summary>
-/// Encodes <rt>, <rd>, <sel>: a move to or from a coprocessor 0 register.
+/// Encodes &lt;rt&gt;, &lt;rd&gt;, &lt;sel&gt;: a move to or from a
+/// coprocessor 0 register.
 ///
 /// The select field lies where the pool's other members keep the top of
 /// their extension, which is why what tells these two apart is two bits
@@ -519,7 +520,8 @@ let private hint12 major minor ins =
     wrongOperands ins
 
 /// <summary>
-/// Encodes <rt>, <rt+1>, <offset>(<base>): a pair moved in one instruction.
+/// Encodes &lt;rt&gt;, &lt;rt+1&gt;, &lt;offset&gt;(&lt;base&gt;): a pair moved
+/// in one instruction.
 ///
 /// Only the first of the two registers is held; the second is the one above
 /// it, so a source naming any other pair is asking for an instruction that
@@ -1179,7 +1181,7 @@ let private reg3 (reg: Register) =
   | _ -> fail (string reg + " is not one of the eight a short field names")
 
 /// <summary>
-/// Encodes <rd>, <place>: the add of a distance to the address this
+/// Encodes &lt;rd&gt;, &lt;place&gt;: the add of a distance to the address this
 /// instruction is at.
 ///
 /// What the encoding holds counts from that address with the low TWO bits
@@ -1290,8 +1292,8 @@ let private branchWideR6 major ins =
     wrongOperands ins
 
 /// <summary>
-/// Encodes <rt>, <place>: a member of PCREL, the major opcode Release 6 gave
-/// to the family that reads from a distance away.
+/// Encodes &lt;rt&gt;, &lt;place&gt;: a member of PCREL, the major opcode
+/// Release 6 gave to the family that reads from a distance away.
 ///
 /// The field that says which member it is starts at bit 20 and its LENGTH
 /// varies, so what a member holds below its own selector is what is left.
@@ -1349,10 +1351,10 @@ let private sigrie ins =
   | _ -> wrongOperands ins
 
 /// <summary>
-/// Encodes <rt>, <rs>, <sel> and <rt>, <rs>: RDHWR. MD00582 moves it into
-/// POOL32A's grid with a select at Release 6, and the revision 6.01
-/// microMIPS64 book still gives it the older place in POOL32Axf, which is
-/// what the form with no select is written as.
+/// Encodes &lt;rt&gt;, &lt;rs&gt;, &lt;sel&gt; and &lt;rt&gt;, &lt;rs&gt;:
+/// RDHWR. MD00582 moves it into POOL32A's grid with a select at Release 6, and
+/// the revision 6.01 microMIPS64 book still gives it the older place in
+/// POOL32Axf, which is what the form with no select is written as.
 /// </summary>
 let private rdhwrR6 ins =
   match ins.Operands with

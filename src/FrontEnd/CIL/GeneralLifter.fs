@@ -600,7 +600,7 @@ let ckfinite (ins: Instruction) bld =
 /// and its unsigned order, so a comparison of two of them comes out as the
 /// 32-bit one would. The unordered forms of the floating-point comparisons are
 /// the negations of the ordered ones they are named against: cgt.un holds
-/// where a <= b does not, which is where a > b or either is a NaN.
+/// where a &lt;= b does not, which is where a &gt; b or either is a NaN.
 /// </summary>
 let private condition bld fcmp icmp =
   let struct (b, tb) = peek bld 0

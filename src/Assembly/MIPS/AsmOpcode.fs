@@ -476,7 +476,7 @@ let private linkedPair func ins =
     wrongOperands ins
 
 /// <summary>
-/// Encodes <rt>, <rs>, <rt>: one step of a CRC.
+/// Encodes &lt;rt&gt;, &lt;rs&gt;, &lt;rt&gt;: one step of a CRC.
 ///
 /// The running value is named twice because it is an input as well as the
 /// destination, so a source naming two different registers there is asking
