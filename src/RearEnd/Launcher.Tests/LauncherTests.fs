@@ -35,3 +35,10 @@ type LauncherTests() =
   [<TestMethod>]
   member _.``An unknown app name fails without raising``() =
     Assert.AreEqual<int>(1, Launcher.handleCommands "assemble" [||])
+
+  /// Transformer tells users to run it as `b2r2 transformer`, so the launcher
+  /// has to know that name.
+  [<TestMethod>]
+  member _.``The transformer app is reachable by name``() =
+    let exitCode = Launcher.handleCommands "transformer" [| "--help" |]
+    Assert.AreEqual<int>(0, exitCode)

@@ -72,6 +72,15 @@ let private asmHelp = """
   $ b2r2 asm --help
 """
 
+/// What `b2r2 transformer` does, as the usage text puts it.
+let private transformerHelp = """
+  This is an interactive environment for binary analysis, where actions
+  compose into pipelines whose results can be named and reused. To
+  learn more about the tool, type the following command:
+
+  $ b2r2 transformer --help
+"""
+
 /// Every app the launcher can invoke: the name it is asked for, the longer
 /// name it also answers to, and what it does.
 let private apps =
@@ -79,7 +88,8 @@ let private apps =
     "disasm", Some "bindisasm", disasmHelp
     "explore", Some "binexplore", exploreHelp
     "repl", None, replHelp
-    "asm", Some "assembler", asmHelp ]
+    "asm", Some "assembler", asmHelp
+    "transformer", None, transformerHelp ]
 
 /// One entry in the list of apps, named and then described.
 let private printApp (name, alias, description) =
@@ -139,6 +149,7 @@ let handleCommands (cmd: string) (rest: string[]) =
   | "binexplore" | "explore" -> BinExplore.Program.main rest
   | "repl" -> Repl.Program.main rest
   | "assembler" | "asm" -> Assembler.Program.main rest
+  | "transformer" -> Transformer.Program.main rest
   | _ -> reportUnknownApp cmd
 
 [<EntryPoint>]
