@@ -16,6 +16,16 @@ jobs:
       uses: actions/setup-dotnet@v5
       with:
         dotnet-version: 11.0.x
+    # The packages take their version from Directory.Build.props, not from the
+    # tag, so stop before a tag publishes them under a version it does not name.
+    - name: Check version
+      run: |
+        version=$(dotnet msbuild src/Core/B2R2.Core.fsproj -getProperty:Version)
+        tag="${GITHUB_REF_NAME#v}"
+        if [ "$version" != "$tag" ]; then
+          echo "::error::Tagged $tag, but the packages say $version."
+          exit 1
+        fi
     - name: Restore project
       run: dotnet restore
     - name: Build project
