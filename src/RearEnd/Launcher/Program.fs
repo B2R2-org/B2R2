@@ -48,9 +48,9 @@ let private disasmHelp = """
 
 /// What `b2r2 explore` does, as the usage text puts it.
 let private exploreHelp = """
-  This is a recursive-descent disassembler that provides a web-based
-  GUI as well as its own CLI terminal. To learn more about the tool,
-  type the following command:
+  This is a recursive-descent disassembler that comes with a native
+  GUI. Run it with --no-gui to use its own CLI terminal instead. To
+  learn more about the tool, type the following command:
 
   $ b2r2 explore --help
 """
