@@ -22,7 +22,9 @@
          version. Must stay at or above what our own packages require. -->
     <FSharpCoreImplicitPackageVersion>11.0.101</FSharpCoreImplicitPackageVersion>
 
-    <WarnOn>$(WarnOn);3389</WarnOn>
+    <!-- 3390 flags a doc comment that is not well-formed XML, which fsdocs
+         would otherwise reject only when a release tag builds the docs. -->
+    <WarnOn>$(WarnOn);3389;3390</WarnOn>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
 
     <CustomPropTarget>$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))</CustomPropTarget>
