@@ -398,6 +398,7 @@ If you use B2R2 in your research, please consider citing our
   author = {Sehoon Kim, Jung Hyun Kim, Seung Il Jung, Jun Tae Kim, HyungJoon Yoon and Sang Kil Cha},
   title = {{B2R2} in Action: From Vulnerability Analysis to Binary Repair},
   booktitle = {Proceedings of the Asia-Pacific Software Engineering Conference},
+  pages = {843--847},
   year = 2026
 }
 ```
@@ -415,6 +416,7 @@ Publications
 Below are papers that introduce, use, or build on B2R2. If your work should be
 included, please open a pull request.
 
+- Speculative CFG Recovery: Revisiting Jump Table Analysis of Binary Code, Oakland 2027 [(PDF)](https://softsec.kaist.ac.kr/~sangkilc/papers/kim-oakland27.pdf)
 - B2R2 in Action: From Vulnerability Analysis to Binary Repair, APSEC 2026 [(PDF)](https://softsec.kaist.ac.kr/~sangkilc/papers/kim-apsec26.pdf)
 - BinForge: Facilitating Generation of Diversified Binary Datasets, APSEC 2026
   [(PDF)](https://softsec.kaist.ac.kr/~sangkilc/papers/yoon-apsec26.pdf)
