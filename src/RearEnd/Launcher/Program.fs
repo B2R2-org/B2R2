@@ -124,6 +124,12 @@ B2R2, please visit our official website: https://b2r2.org/."""
 
 let printMyVersion () = printsn <| "v" + (Meta.getVersion ())
 
+/// Reports that no app goes by the given name, and lists the ones that do.
+let private reportUnknownApp name =
+  let names = apps |> List.map (fun (app, _, _) -> app) |> String.concat ", "
+  eprintsn $"Unknown app '{name}'; try one of {names}."
+  1
+
 let handleCommands (cmd: string) (rest: string[]) =
   match cmd.ToLowerInvariant() with
   | "help" | "--help" | "-h" -> showUsage (); 0
@@ -133,7 +139,7 @@ let handleCommands (cmd: string) (rest: string[]) =
   | "binexplore" | "explore" -> BinExplore.Program.main rest
   | "repl" -> Repl.Program.main rest
   | "assembler" | "asm" -> Assembler.Program.main rest
-  | _ -> Terminator.futureFeature ()
+  | _ -> reportUnknownApp cmd
 
 [<EntryPoint>]
 let main argv =

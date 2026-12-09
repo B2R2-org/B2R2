@@ -98,6 +98,7 @@
   <Project Path="src/RearEnd/BinExplore/B2R2.RearEnd.BinExplore.fsproj" />
   <Project Path="src/RearEnd/BinQL.Tests/B2R2.RearEnd.BinQL.Tests.fsproj" />
   <Project Path="src/RearEnd/BinQL/B2R2.RearEnd.BinQL.fsproj" />
+  <Project Path="src/RearEnd/Launcher.Tests/B2R2.RearEnd.Launcher.Tests.fsproj" />
   <Project Path="src/RearEnd/Launcher/B2R2.RearEnd.Launcher.fsproj" />
   <Project Path="src/RearEnd/Repl/B2R2.RearEnd.Repl.fsproj" />
   <Project Path="src/RearEnd/ROP/B2R2.RearEnd.ROP.fsproj" />
