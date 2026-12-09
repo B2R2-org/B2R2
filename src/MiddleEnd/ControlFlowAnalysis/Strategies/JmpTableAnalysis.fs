@@ -965,21 +965,57 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
     else
       None
 
+  /// Finds which way the given guard, paired with what the root stands for
+  /// along its edge, branches while the root holds the given value: toward the
+  /// indirect jump or away from it, or None if it cannot tell or is none.
+  let tryBranchAlong findDefFor value (root, guard) =
+    guard |> Option.bind (tryTakeBranch findDefFor root value)
+
+  /// Checks if each of the given guards, paired with what the root stands for
+  /// along its edge, branches toward the indirect jump while the index selects
+  /// the first entry of the given table, which shows that it reads the root
+  /// even where it cannot tell. CCMP compares the index only when another
+  /// comparison holds, so its guard lets the first entries in either way, and
+  /// the rest only if the other comparison holds.
+  let letFirstEntryIn findDefFor (jmptbl: JmpTableInfo) origin guards =
+    let addr = int64 jmptbl.TableAddress
+    let value = tryComputeRootValue findDefFor jmptbl origin addr
+    let letsIn guard = tryBranchAlong findDefFor value guard = Some true
+    List.forall letsIn guards
+
+  /// Checks if the given guards, which every path to the indirect jump passes,
+  /// let the given root reach the jump while it holds the given value: none of
+  /// them branches away from the jump with that value, while one of them
+  /// branches toward it.
+  let passesDominating findDefFor (domGuards: Lazy<_>) root value =
+    let branches =
+      domGuards.Value |> List.map (tryTakeBranch findDefFor root value)
+    not (List.contains (Some false) branches)
+    && List.contains (Some true) branches
+
   /// Checks if the given guards, one per edge into the indirect jump or None
   /// for an edge without one, each paired with what the root stands for along
   /// its edge, let the index of the given table select the entry at addr: the
   /// root has to hold the value with which the index selects that entry, and
   /// with that value one of the guards has to branch to the indirect jump. An
   /// edge whose guard cannot tell lets the index in unchecked, and then there
-  /// is no range check to admit the entry.
-  let admits findDefFor guards jmptbl origin addr =
+  /// is no range check to admit the entry, unless the guard reads the index
+  /// only where another comparison holds, as CCMP does, and the given guards
+  /// on every path to the jump admit the entry instead.
+  let admits findDefFor guards domGuards jmptbl origin addr =
     match tryComputeRootValue findDefFor jmptbl origin addr with
     | Some _ as value ->
-      let branches =
-        guards
-        |> List.map (fun (root, guard) ->
-          guard |> Option.bind (tryTakeBranch findDefFor root value))
-      List.forall Option.isSome branches && List.contains (Some true) branches
+      let branches = guards |> List.map (tryBranchAlong findDefFor value)
+      let undecided =
+        List.zip guards branches
+        |> List.filter (snd >> Option.isNone)
+        |> List.map fst
+      if List.isEmpty undecided then
+        List.contains (Some true) branches
+      elif letFirstEntryIn findDefFor jmptbl origin undecided then
+        passesDominating findDefFor domGuards origin.Root value
+      else
+        false
     | None ->
       false
 
@@ -999,17 +1035,18 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
       false
 
   /// Lets the origin of the index tell which entries the range check admits,
-  /// which the given guards of the indirect branch decide, and which entry it
-  /// selects first, which the given guards on every path to it decide. A guard
-  /// of the branch reads the root as it flows in along its own edge, which is
-  /// the operand from that edge if the root is a phi of the branch. The given
-  /// function makes the one that finds definitions while a given root holds a
-  /// value.
+  /// which the given guards of the indirect branch decide, or the given guards
+  /// on every path to it where those compare the index only conditionally, and
+  /// which entry it selects first, which the guards on every path to it
+  /// decide. A guard of the branch reads the root as it flows in along its own
+  /// edge, which is the operand from that edge if the root is a phi of the
+  /// branch. The given function makes the one that finds definitions while a
+  /// given root holds a value.
   let guardOrigin findDefFor guards domGuards (jmptbl: JmpTableInfo, origin) =
     let guard o =
       let guards = guards |> List.map (fun (along, g) -> along o.Root, g)
       { o with
-          Admits = admits findDefFor guards jmptbl o
+          Admits = admits findDefFor guards domGuards jmptbl o
           StartsAt = startsAt findDefFor domGuards jmptbl o }
     jmptbl, Option.map guard origin
 
