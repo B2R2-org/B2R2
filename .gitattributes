@@ -20,12 +20,12 @@
 *.ttf binary
 
 # GitHub's language bar counts every programming-language file it finds, so
-# the few here that are not F# -- the Mach fixture generator, the packaging
-# scripts, the docs template and the VB sample -- show up beside it. Marking
-# them vendored keeps them out of the count, so that the bar reports what the
-# project is written in. Data and prose formats (JSON, XML, YAML, Markdown,
-# SVG) are not counted to begin with; they are listed all the same so that
-# the list is complete.
+# the few here that are not F# -- the Mach fixture generator and source, the
+# packaging scripts, the docs template and the VB sample -- show up beside
+# it. Marking them vendored keeps them out of the count, so that the bar
+# reports what the project is written in. Data and prose formats (JSON, XML,
+# YAML, Markdown, SVG) are not counted to begin with; they are listed all the
+# same so that the list is complete.
 *.md linguist-vendored
 *.json linguist-vendored
 *.xml linguist-vendored
@@ -39,6 +39,7 @@
 *.slnx linguist-vendored
 *.sh linguist-vendored
 *.py linguist-vendored
+*.s linguist-vendored
 *.html linguist-vendored
 *.vb linguist-vendored
 *.template linguist-vendored

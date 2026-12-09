@@ -36,6 +36,7 @@ and the feature fixtures are hand-crafted to isolate one parser capability.
 | `mach_x64_linkeropt` | An `MH_OBJECT` naming what it needs linked with `LC_LINKER_OPTION`, the way clang's autolinking writes it, rather than with `LC_LOAD_DYLIB`. |
 | `mach_x64_fileset` | An `MH_FILESET` container, as a kernel collection is: two images named by `LC_FILESET_ENTRY`, sharing one `__LINKEDIT`, plus a segment occupying no virtual memory. |
 | `mach_arm64_versionmin` | An arm64 executable naming its platform with `LC_VERSION_MIN_IPHONEOS` rather than with `LC_BUILD_VERSION`. |
+| `mach_x64_switch` | x86-64 switches whose tables clang lays inline in `__text`, as it does for Darwin: zero padding past a table, unreachable defaults that trap, two tables side by side, and a conditional tail call made before a frame. The CFG recovery tests read it. |
 
 The exception fixtures exercise the two Mach-O unwinding schemes: `__eh_frame`
 DWARF CFI (x64, needs a register factory) and Apple compact unwind (arm64).
@@ -82,3 +83,27 @@ clang -o mach_x64_weakdylib w.c -weak-la -lb -L. -arch x86_64
 In the last one the weak load has to come first on the command line, because
 ld64 emits the dylib load commands in the order it is given them and the point
 of the fixture is that the weak one takes ordinal 1.
+
+`mach_x64_switch` is assembled from [`mach_x64_switch.s`](mach_x64_switch.s),
+since what it tests hangs on exact bytes: where a table starts, what its first
+entry decodes as, and which byte an entry read past a table lands on. It is
+linked with ld64.lld against a stub of libSystem, so no SDK is needed:
+
+```bash
+cat > libSystem.tbd <<'TBD'
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ x86_64-macos ]
+install-name:    '/usr/lib/libSystem.B.dylib'
+exports:
+  - targets:         [ x86_64-macos ]
+    symbols:         [ dyld_stub_binder ]
+...
+TBD
+clang -target x86_64-apple-macos13 -c mach_x64_switch.s -o mach_x64_switch.o
+ld64.lld -arch x86_64 -platform_version macos 13.0 13.0 -L. -lSystem \
+         -o mach_x64_switch mach_x64_switch.o
+```
+
+The linker gives each build a UUID of its own, which is the only part that
+differs from one build to the next.

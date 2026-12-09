@@ -242,6 +242,36 @@ type AArch64BinaryBrewTests() =
     let actual = countEntriesInPatchedMain code rodata
     CollectionAssert.AreEqual([| 12 |], actual)
 
+  (* Clang folds `if (a == 1 && x >= 2)` into CMP and CCMP, and may then
+     switch on x where the condition fails, as objdump does on the number of
+     registers in a list. CCMP compares x only when a is 1, so the guard on the
+     edge into the dispatch cannot tell whether an x of 2 or 3 gets there. The
+     range check before it, which every path to the dispatch passes, bounds x
+     to four entries. The bytes past them, 1 and 3, would send the jump to the
+     RET of each case. *)
+  [<TestMethod>]
+  member _.``A range check before a conditional compare bounds a table``() =
+    let code =
+      [ "1f0c0071" (* cmp w0, #3 *)
+        "c8010054" (* b.hi 0x4005bc *)
+        "3f040071" (* cmp w1, #1 *)
+        "0008427a" (* ccmp w0, #2, #0, eq *)
+        "62010054" (* b.hs 0x4005bc *)
+        "09000090" (* adrp x9, 0x400000 *)
+        "29411c91" (* add x9, x9, #0x710 *)
+        "8a000010" (* adr x10, 0x4005ac *)
+        "2b496038" (* ldrb w11, [x9, w0, uxtw] *)
+        "4a090b8b" (* add x10, x10, x11, lsl #2 *)
+        "40011fd6" (* br x10 *)
+        "00008052" (* mov w0, #0 *)
+        "c0035fd6" (* ret *)
+        "20008052" (* mov w0, #1 *)
+        "c0035fd6" (* ret *)
+        "c0035fd6" (* ret *) ]
+    let rodata = "000202000103" (* .byte 0, 2, 2, 0, then 1, 3 *)
+    let actual = countEntriesInPatchedMain code rodata
+    CollectionAssert.AreEqual([| 4 |], actual)
+
   (* At -O0, clang adds an entry of four bytes to the address of an ADR that
      names itself, in the middle of the code that dispatches the switch. The
      zero that follows the table here would send the jump back to that ADR,

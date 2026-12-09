@@ -516,6 +516,26 @@ type MachTests() =
     | Ok _ -> Assert.Fail "_main should not resolve after stripping"
 
   [<TestMethod>]
+  member _.``[Mach] X64_Stripped function starts test``() =
+    (* strip keeps LC_FUNCTION_STARTS, which still names the local _helper as
+       well as _main, though no symbol does any more. *)
+    let addrs = (x64SFile :> IBinFile).Structure.Value.FunctionAddresses
+    CollectionAssert.AreEqual([| 0x100000470UL; 0x100000480UL |], addrs)
+
+  [<TestMethod>]
+  member _.``[Mach] X64_Stripped function start in stubs test``() =
+    (* The third byte of LC_FUNCTION_STARTS at 0x20a0 becomes a delta of 0x32,
+       which names 0x1000004b2, where __stubs starts. The linker may list that
+       address too, but no function of this binary starts there. *)
+    let name = "mach_x64_stripped"
+    let bytes = ZIPReader.readBytes MachBinary (name + ".zip") name
+    bytes[0x20a3] <- 0x32uy
+    let isa = ISA(Architecture.Intel, Endian.Little, WordSize.Bit64)
+    let file = MachBinFile(name, bytes, isa, None, None) :> IBinFile
+    let addrs = file.Structure.Value.FunctionAddresses
+    CollectionAssert.AreEqual([| 0x100000470UL; 0x100000480UL |], addrs)
+
+  [<TestMethod>]
   member _.``[Mach] ARM64 ISA test``() =
     let isa = (arm64File :> IBinFile).ISA
     Assert.AreEqual(Architecture.ARMv8, isa.Arch)

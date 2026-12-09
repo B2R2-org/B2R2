@@ -1469,6 +1469,25 @@ module internal CFGRecoveryCommon =
   let isEmptyEntry ctx (rules: ICFGRecoveryRules<_, _>) jmptbl idx target =
     idx > 0 && rules.IsEmptyJumpTableEntry(ctx, jmptbl, target)
 
+  /// Checks if the given target lies in the bytes of the given table up to
+  /// the entry at the given index, which holds the target. No case starts
+  /// there, yet an entry of zero sends the jump to the start of its table,
+  /// such as the padding past a table that clang lays among the code of a
+  /// Mach-O image on x86, which the table goes on into when read on.
+  let pointsIntoOwnTable (jmptbl: JmpTableInfo) idx dstAddr =
+    let tblAddr = jmptbl.TableAddress
+    let readEnd = tblAddr + uint64 ((idx + 1) * jmptbl.EntrySize)
+    tblAddr <= dstAddr && dstAddr < readEnd
+
+  /// Checks if the entry at the given index of the given table, which holds
+  /// the given target, lies past the table, which its first entry never does:
+  /// the jump goes where no case starts, such as the base that the code
+  /// dispatching the switch names, or the table itself.
+  let liesPastTable srcVertex jmptbl idx dstAddr =
+    idx > 0
+    && (isOwnDispatchBase srcVertex jmptbl dstAddr
+        || pointsIntoOwnTable jmptbl idx dstAddr)
+
   let recoverJumpTableEntry ctx cfgRec rules idx jmptbl dstAddr =
     let callsite = LeafCallSite (jmptbl: JmpTableInfo).InsAddr
     let srcVertex = getCallerVertex ctx callsite
@@ -1495,7 +1514,7 @@ module internal CFGRecoveryCommon =
         MoveOn
       | _ ->
         FailStop ErrorCase.FailedToRecoverCFG
-    elif idx > 0 && isOwnDispatchBase srcVertex jmptbl dstAddr then
+    elif liesPastTable srcVertex jmptbl idx dstAddr then
       endTableBefore ctx jmptbl idx
     elif jmptbl.IsFunctionPointerTable then
       if not isDstFuncEntry then (* End of the table. *)
@@ -1648,6 +1667,32 @@ module internal CFGRecoveryCommon =
     | NoRet, ConditionalNoRet _ -> MoveOnButReloadCallers oldNoRetStatus
     | _ -> MoveOn
 
+  /// Finds the blocks of the function that start before the given block and
+  /// run into it.
+  let findBlocksRunningInto ctx (v: IVertex<LowUIRBasicBlock>) =
+    let addr = v.VData.Internals.PPoint.Address
+    (ctx: CFGBuildingContext<_, _>).CFG.Vertices
+    |> Array.filter (fun u ->
+      let blk = u.VData.Internals
+      not blk.IsAbstract && blk.PPoint.Position = 0
+      && blk.Range.Min < addr && addr <= blk.Range.Max)
+
+  /// Returns the later of the two given blocks if entries of one table led to
+  /// both, and the first one otherwise.
+  let laterEntryBlock v (u: IVertex<LowUIRBasicBlock>) =
+    let entryOf (w: IVertex<LowUIRBasicBlock>) =
+      w.VData.DominatingJumpTableEntry
+    match entryOf v, entryOf u with
+    | Some(tblAddr, i), Some(tblAddr', j) when tblAddr = tblAddr' && j > i -> u
+    | _ -> v
+
+  /// Picks the block to blame for the overlap at the given one. Of two blocks
+  /// that overlap, which entries of one table led to, it is the one that the
+  /// later entry led to. A table runs on from its start, so if either entry
+  /// lies past its end, the later one does.
+  let blameOverlap ctx v =
+    findBlocksRunningInto ctx v |> Array.fold laterEntryBlock v
+
   /// Checks if the given entry of the given table sends the jump to what the
   /// function by now takes for a hole, such as where the next function starts,
   /// as clang lays the label of an unreachable default there, the first time
@@ -1687,6 +1732,7 @@ module internal CFGRecoveryCommon =
     let nextFn = ctx.ManagerChannel.GetNextFunctionAddress ctx.FunctionAddress
     match ctx.FindOverlap nextFn with
     | Some v ->
+      let v = blameOverlap ctx v
 #if CFGDEBUG
       let addr = v.VData.Internals.PPoint.Address
       dbglog ctx.ThreadID "OnFinish"

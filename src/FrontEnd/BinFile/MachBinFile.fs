@@ -61,7 +61,8 @@ type MachBinFile private(path, bytes: byte[], toolBox, regFactoryOpt) =
   let imageBase =
     lazy (Segment.tryGetImageBase segCmds.Value |> Option.defaultValue 0UL)
 
-  let syms = lazy SymbolStore.parse toolBox cmds.Value secs.Value
+  let syms =
+    lazy SymbolStore.parse toolBox cmds.Value secs.Value imageBase.Value
 
   let exports =
     lazy ExportedSymbols.parse toolBox cmds.Value segCmds.Value
@@ -223,11 +224,15 @@ type MachBinFile private(path, bytes: byte[], toolBox, regFactoryOpt) =
     | true, { FixupTarget = Rebase target } -> Some target
     | _ -> None
 
+  /// Checks if the symbol names where a function starts, as a function symbol
+  /// does, and as LC_FUNCTION_STARTS does, which strip keeps.
+  let namesFunction s =
+    Symbol.IsFunc(secText.Value, s) || Symbol.IsFunctionStart s
+
   let symbolFuncAddrs =
     lazy
       [| for s in syms.Value.SymbolArray do
-           if Symbol.IsFunc(secText.Value, s) && s.SymAddr > 0UL then s.SymAddr
-           else () |]
+           if namesFunction s && s.SymAddr > 0UL then s.SymAddr else () |]
 
   let functionAddrs =
     lazy
@@ -592,6 +597,12 @@ type MachBinFile private(path, bytes: byte[], toolBox, regFactoryOpt) =
   member internal _.ExportedSymbols with get() = exports.Value
 
   member internal _.Relocations with get() = relocs.Value
+
+  /// Tells whether the image lists where its functions start, which ld64 does
+  /// with LC_FUNCTION_STARTS for every function, local ones as well, and which
+  /// strip keeps.
+  member _.ListsFunctionStarts with get() =
+    cmds.Value |> Array.exists (function FuncStarts _ -> true | _ -> false)
 
   /// Opens the image a fileset container holds under the given name, reading
   /// it in place: its load commands point into the container, so it is read

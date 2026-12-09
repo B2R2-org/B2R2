@@ -66,6 +66,14 @@ with
       && s.SecNum = (secText + 1)
       && s.SymDesc = 0s)
 
+  /// Marks, as its n_desc, a symbol that B2R2 makes for a function that only
+  /// LC_FUNCTION_STARTS names, which no symbol of the file carries.
+  static member FunctionStartDesc = -1s
+
+  /// Checks if this symbol is one that B2R2 made for a function that only
+  /// LC_FUNCTION_STARTS names.
+  static member IsFunctionStart s = s.SymDesc = Symbol.FunctionStartDesc
+
   /// Checks if this symbol is a static symbol.
   static member inline IsStatic s =
     let isDebuggingInfo s = int s.SymType &&& 0xe0 <> 0
