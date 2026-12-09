@@ -13,4 +13,22 @@
     <None Include="$(MSBuildThisFileDirectory)assets/b2r2-240x240.png" Pack="true" PackagePath="" />
     <None Include="README.md" Pack="true" PackagePath="" />
   </ItemGroup>
+
+  <!-- SkiaSharp and HarfBuzzSharp, which Avalonia draws with, ship the Windows
+       PDBs of their native libraries: 335 MB that tripled the size of the
+       launcher package. Only native debugging inside those two libraries
+       reads them, so they are left out of every output and of its deps.json.
+       Every other PDB, our own included, stays. -->
+  <ItemGroup>
+    <_SkiaNativeSymbols Include="libSkiaSharp.pdb;libHarfBuzzSharp.pdb" />
+  </ItemGroup>
+
+  <Target Name="DropSkiaNativeSymbols" AfterTargets="ResolvePackageAssets">
+    <ItemGroup>
+      <NativeCopyLocalItems Remove="@(_SkiaNativeSymbols)"
+                            MatchOnMetadata="Filename;Extension" />
+      <RuntimeTargetsCopyLocalItems Remove="@(_SkiaNativeSymbols)"
+                                    MatchOnMetadata="Filename;Extension" />
+    </ItemGroup>
+  </Target>
 </Project>
