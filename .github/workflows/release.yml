@@ -1,0 +1,90 @@
+name: release
+
+# Publishes the GitHub release of a version tag: the tag's section of
+# CHANGELOG.md as its notes, and the BinExplore archives as its assets. The
+# macOS archives are built on macOS, where the app bundle can be signed. A tag
+# pushed before this workflow existed is released by running it by hand.
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The tag to release, such as v0.11.0"
+        required: true
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  binexplore:
+
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      matrix:
+        include:
+        - os: macos-latest
+          rids: osx-arm64 osx-x64
+        - os: ubuntu-latest
+          rids: linux-x64 linux-arm64 win-x64 win-arm64
+
+    steps:
+    - uses: actions/checkout@v5
+      with:
+        ref: ${{ env.TAG }}
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v5
+      with:
+        dotnet-version: 11.0.x
+    - name: Build BinExplore
+      run: scripts/publish-binexplore.sh ${{ matrix.rids }}
+    - name: Upload the archives
+      uses: actions/upload-artifact@v7
+      with:
+        name: binexplore-${{ matrix.os }}
+        path: |
+          artifacts/BinExplore-*.zip
+          artifacts/BinExplore-*.tar.gz
+        if-no-files-found: error
+        retention-days: 1
+
+  release:
+
+    needs: binexplore
+
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
+
+    steps:
+    - uses: actions/checkout@v5
+      with:
+        ref: ${{ env.TAG }}
+    - name: Download the archives
+      uses: actions/download-artifact@v8
+      with:
+        path: artifacts
+        merge-multiple: true
+    - name: Write the release notes
+      run: |
+        awk -v head="## ${TAG#v} " '
+          index($0, head) == 1 { on = 1; print; next }
+          on && /^## / { exit }
+          on { print }
+        ' CHANGELOG.md > notes.md
+        if [ ! -s notes.md ]; then
+          echo "::error::CHANGELOG.md has no section for $TAG."
+          exit 1
+        fi
+    - name: Publish the release
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        gh release create "$TAG" artifacts/* \
+          --verify-tag \
+          --title "$TAG" \
+          --notes-file notes.md
