@@ -1,9 +1,12 @@
 name: docs
 
+# A run by hand rebuilds the docs from the branch it runs on, which is how a
+# release whose docs failed gets them once the fix is in.
 on:
   push:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
 
 permissions:
   contents: write
