@@ -10,6 +10,10 @@ jobs:
 
     runs-on: ubuntu-latest
 
+    permissions:
+      contents: read
+      id-token: write
+
     steps:
     - uses: actions/checkout@v5
     - name: Setup .NET
@@ -32,9 +36,16 @@ jobs:
       run: dotnet build -c Release --no-restore
     - name: Pack
       run: dotnet pack -c Release --no-build --output .
+    # Trusted Publishing: nuget.org trades the OIDC token of this run for an
+    # API key that lasts an hour, so no key is stored in the repository.
+    - name: Log in to NuGet
+      uses: NuGet/login@v1
+      id: login
+      with:
+        user: ${{ secrets.NUGET_USER }}
     - name: Push
       env:
-        TOKEN: ${{ secrets.NUGET_TOKEN }}
+        TOKEN: ${{ steps.login.outputs.NUGET_API_KEY }}
       run: |
         dotnet nuget push *.nupkg \
           --source "https://api.nuget.org/v3/index.json" \
