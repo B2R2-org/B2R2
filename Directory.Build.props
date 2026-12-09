@@ -13,7 +13,7 @@
     <EnableSourceLink Condition="'$(ContinuousIntegrationBuild)' != 'true'">false</EnableSourceLink>
     <IncludeSourceRevisionInInformationalVersion Condition="'$(ContinuousIntegrationBuild)' != 'true'">false</IncludeSourceRevisionInInformationalVersion>
     <PackageProjectUrl>https://b2r2.org/B2R2</PackageProjectUrl>
-    <PackageTags>Binary;Disassembly;Assembly;CFG;Reversing;Binary Analysis;x86;AARCH64;ARM;MIPS;AVR;PPC;EVM;ELF;Mach-O;PE</PackageTags>
+    <PackageTags>Binary;BinaryAnalysis;Disassembly;Assembly;CFG;Reversing;x86;x86-64;ARM;AArch64;MIPS;M68K;Alpha;PA-RISC;PPC;SPARC;SH4;RISC-V;S390;S390x;TMS320C6000;AVR;CIL;EVM;eBPF;WASM;Python;ELF;PE;Mach-O</PackageTags>
     <FsDocsLogoSource>https://b2r2.org/images/b2r2-240x240.png</FsDocsLogoSource>
     <FsDocsReleaseNotesLink>https://github.com/B2R2-org/B2R2/blob/main/CHANGELOG.md</FsDocsReleaseNotesLink>
 
