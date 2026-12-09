@@ -1,21 +1,46 @@
 namespace B2R2.RearEnd.Transformer
 
-/// Sample Action for Transformer.
-type MyAction () =
+open System.Threading
+
+/// Returns the type of what it takes in; a sample action for Transformer.
+type MyAction() =
+  let metadata =
+    { ID = "myaction"
+      Input = ReplValueKind.Any
+      AlternativeInputs = []
+      Output = ReplValueKind.Text
+      OutputRelation = ActionOutputRelation.Fixed
+      Role = ActionRole.Transform
+      Syntaxes =
+        [ { Trigger = None; Arguments = []; Inputs = []; Output = None } ]
+      Signature = "myaction -> Text"
+      Description = "Take in an input object and returns its type."
+      Examples = [ "binary |> @myaction" ]
+      Priority = 50 }
+
   let rec toType (o: obj) =
-    let typ = o.GetType ()
+    let typ = o.GetType()
     if typ = typeof<ObjCollection> then
       (o :?> ObjCollection).Values
       |> Array.map toType
       |> String.concat ", "
-    else typ.ToString ()
+    else typ.ToString()
+
+  let transform (ct: CancellationToken) collection =
+    ct.ThrowIfCancellationRequested()
+    let res = box collection |> toType
+    { Values = [| res |] }
 
   interface IAction with
-    member __.ActionID with get() = "myaction"
-    member __.Signature with get() = "'a -> unit"
-    member __.Description with get() = """
-    Take in an input object and prints out its type.
-"""
-    member __.Transform _args o =
-      let res = box o |> toType
-      { Values = [| res |] }
+    member _.ActionID with get() = metadata.ID
+    member _.Signature with get() = metadata.Signature
+    member _.Description with get() = metadata.Description
+    member _.Transform(_args, collection) =
+      transform CancellationToken.None collection
+
+  interface ICancellableAction with
+    member _.Transform(_args, collection, ct) =
+      transform ct collection
+
+  interface IActionMetadataProvider with
+    member _.Metadata with get() = metadata
