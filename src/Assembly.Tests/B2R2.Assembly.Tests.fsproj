@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <Compile Include="MSTestSettings.fs" />
+    <Compile Include="AssemblerTests.fs" />
     <Compile Include="AlphaSweep.fs" />
     <Compile Include="AlphaRoundTripTests.fs" />
     <Compile Include="IntelTests.fs" />
