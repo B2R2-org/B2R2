@@ -1,5 +1,109 @@
 # B2R2 Change Log
 
+## 0.11.0 (2026-12-09)
+
+### Added
+
+- Support CFG recovery for ARM32 (ARM and Thumb), AArch64, MIPS, RISC-V,
+  PowerPC, m68k, s390/s390x, SPARC, Alpha, PA-RISC, and SH4, in addition to
+  x86 and x86-64 (#668, #674, #691, #694, #695, #696, #702, #703, #712, #713,
+  #715).
+- Support CFG recovery for Windows PE binaries built by MSVC, including x86 SEH
+  and C++ exception edges, and for macOS Mach-O binaries (#722, #727).
+- Find function entries in more places: MIPS .pdr, PA-RISC unwind tables,
+  PPC64 function descriptors, Mach-O LC_FUNCTION_STARTS, and init/fini arrays.
+- Identify functions in stripped ARM and SH4 binaries (#678, #715).
+- Use the symbol table of unstripped binaries during CFG recovery (#718).
+- Add a jump table benchmark check to CI for every supported architecture.
+- Add front ends for Alpha, eBPF, and m68k (#556, #559).
+- Add a Python bytecode front end, with a parser, disassembler, and lifter, for
+  Python 3.0 through 3.15 (#394, #463).
+- Add a PowerPC front end that covers 32- and 64-bit code, VLE, SPE, VSX, ISA
+  3.1 prefixed instructions, and transactional memory (#437, #652).
+- Support 32-bit RISC-V lifting and basic CIL lifting (#568, #564).
+- Decode and lift the Intel APX, AMX, and XOP instructions, and model the x87
+  FPU environment (#620, #623, #626, #642, #644).
+- Add a lifter DSL, local copy propagation for lifted IR, and a low-level
+  parsing API (#541, #578).
+- Add assemblers for Alpha, AArch64, AVR, eBPF, CIL, EVM, m68k, PA-RISC,
+  PowerPC, Python, RISC-V, s390/s390x, SH4, SPARC, and WASM, and support Thumb
+  in the ARM32 assembler.
+- Test every assembler against its decoder by round-tripping the whole
+  encoding space (run with `dotnet test -p:FullTest=true`).
+- Support editing and emitting ELF files, and add PE and Mach-O writers that
+  keep the original layout (#585).
+- Read more file metadata: ELF notes, extended section and symbol numbering,
+  ifunc PLTs, and the PLTs of more architectures; PE x86 SEH scope tables, IAT
+  bindings, and version info; Mach-O code signatures, fileset entries,
+  initializer routines, linker options, and encryption info.
+- Read the target OS and the ARM float ABI of a binary.
+- Look up the DWARF CFA in effect at an address, and map the DWARF registers
+  of more architectures.
+- Carry the rounding direction in LowUIR expressions, and add transcendental
+  operators, mixed-precision FMA, and round-to-odd (#569, #711, #720).
+- Add B2R2.ABI with calling conventions (stack, floating-point and vector
+  arguments, aggregates) and syscall tables for Windows, macOS, m68k, s390x,
+  and SH4.
+- Add concrete call hooks, undefined-value preservation, and ARM/MIPS decode
+  modes to ConcEval, and cancellation to the executors.
+- Add a weak intern table, IntervalSet.ofSeq, RingBuffer, LEB128 encoders, and
+  a warning channel to Core.
+- Add an interactive Transformer REPL with console and pane layouts,
+  completion, mouse input, a command palette, and concrete and symbolic
+  execution actions (#571, #591, #664).
+- Add `b2r2 transformer` to the launcher.
+- Remember user preferences in BinExplore, preload binaries given on the
+  command line, and load several binaries at once with tabs and state kept per
+  binary (#468, #725).
+
+### Changed
+
+- Upgrade to .NET 11 and pin FSharp.Core to 11.0.101 (#681).
+- Move BinExplore to Avalonia 12 and FuncUI 2.0 (#684).
+- Replace B2R2.FrontEnd.PPC32 with B2R2.FrontEnd.PPC, and
+  B2R2.FrontEnd.RISCV64 with B2R2.FrontEnd.RISCV.
+- Load a BinHandle through named factories: LoadFile, LoadFileBytes,
+  LoadRawImage, and LoadEmpty (#444).
+- Rename BinTranslator to Assembler, and reimplement the Intel assembler.
+- Rename FunctionAbstraction to FunctionSummary, and make the CFG types plain
+  graph interfaces.
+- Split persistent and mutable digraphs in BinGraph, and make subgraphs and
+  transposes views of their graph.
+- Rename EvalState to ConcState, and share the executor machinery between
+  ConcEval and SymbEval.
+- Turn the ARM32 mode of ISA into flags, make BitVector and AddrRange structs,
+  move Permission from BinFile to Core, and drop CILKind.
+- Key relocations by slot, not by address (#586).
+- Type CPU exception side effects and consolidate the SideEffect cases.
+- Lift each delay slot of SPARC, SH4, and PA-RISC into its branch (#698, #700,
+  #704).
+- Rework jump table recovery and fix overestimated table bounds (#654, #661,
+  #729).
+- Redesign the Intel parser and cut its parsing time (#336, #547, #590).
+- Speed up lifting and CFG recovery: reuse IR builders across block scans,
+  optimize lifters, defer DWARF unwind parsing, and trim the ELF, PE, and
+  Mach-O parsers (#574, #577, #579, #682).
+- Fix lifter bugs found by QEMU-based validation on ARM, MIPS, and PowerPC,
+  and every Intel instruction that decoded but failed to lift (#546, #641,
+  #652).
+- Lift previously unsupported PowerPC, s390, and SPARC instructions (#562).
+- Fix Intel EVEX compressed displacement scaling, crashes on invalid EVEX
+  encodings, VPERMQ lifting, MOVSXD memory parsing, and V/N.E. rows in 64-bit
+  mode (#400, #424, #538, #647, #651).
+- Fix the x86, x86-64, AAPCS, AAPCS64, and MIPS o32/n64 ABI register sets
+  (#709).
+- Fix ConcEval floating-point rounding (#690), SMOD serialization in SymbEval
+  (#719), SP propagation through RoundCtrl (#724), reaching definitions in
+  LowUIRSensitiveDataFlow (#528), post-dominance APIs (#458), SSA definitions
+  (#501, #511), Brandes-Köpf node alignment (#535), and the load config
+  directory in BinScan (#515).
+- Replace the legacy Transformer action CLI with the REPL, and require plugins
+  to implement ICancellableAction and IActionMetadataProvider.
+- Report unknown app names in the launcher instead of raising.
+- Publish NuGet packages through Trusted Publishing, and stop when the tag does
+  not match the package version.
+- Leave the native PDBs of SkiaSharp and HarfBuzz out of the launcher package.
+
 ## 0.10.1 (2026-06-17)
 
 ### Added
