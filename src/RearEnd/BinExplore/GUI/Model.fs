@@ -73,13 +73,14 @@ module Model =
   let getBinaryLabel id (model: Model) =
     match Map.tryFind id model.Binaries with
     | Some binary ->
-      let name = Path.GetFileName binary.Info.Path
+      let path = binary.Info.Target.Path
+      let name = Path.GetFileName path
       let duplicated =
         model.Binaries |> Map.exists (fun otherID other ->
-          let otherName = Path.GetFileName other.Info.Path
+          let otherName = Path.GetFileName other.Info.Target.Path
           otherID <> id
           && StringComparer.OrdinalIgnoreCase.Equals(otherName, name))
-      if duplicated then $"{name} - {Path.GetDirectoryName binary.Info.Path}"
+      if duplicated then $"{name} - {Path.GetDirectoryName path}"
       else name
     | None ->
       ""
@@ -219,7 +220,7 @@ type Model with
   member this.SelectedBinary = Model.tryGetSelectedBinary this
 
   member this.LoadedBinary =
-    this.SelectedBinary |> Option.map (fun binary -> binary.Info.Path)
+    this.SelectedBinary |> Option.map (fun binary -> binary.Info.Target.Path)
 
   member this.Functions =
     Model.getSelectedValue [] (fun binary -> binary.Functions) this

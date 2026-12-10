@@ -32,6 +32,14 @@ type Load() =
 
   let [<Literal>] Desc = "Load the given binary to the current workspace"
 
+  (* A slice named after the path picks one of a universal binary, by its
+     architecture name or by its index. A name may hold spaces, as in
+     "arm64 (subtype 12)" does, so the rest of the line is taken whole. *)
+  let resolve (arbiter: Arbiter<_, _>) file spec =
+    match spec with
+    | [] -> arbiter.ResolveTarget file
+    | words -> BinaryTarget.choose file (String.concat " " words)
+
   interface ICmd with
 
     member _.CmdName = CmdName
@@ -44,15 +52,19 @@ type Load() =
       ColoredString()
         .Append(NoColor, "Usage: ")
         .Append(DarkCyan, $"{CmdName}")
-        .Append(NoColor, " <path>\n\n")
-        .Append(NoColor, $"{Desc}")
+        .Append(NoColor, " <path> [slice]\n\n")
+        .Append(NoColor, $"{Desc}.\n\n")
+        .Append(NoColor, "A universal (FAT) binary of several slices needs ")
+        .Append(NoColor, "one named, by its architecture (e.g., arm64e) or ")
+        .Append(NoColor, "by its index.")
 
     member _.SubCommands = []
 
     member _.CallBack(arbiter, args) =
       match args with
-      | file :: _ ->
-        match arbiter.AddBinary file with
+      | file :: spec ->
+        let target = resolve arbiter file spec |> BinaryTarget.toResult
+        match Result.bind arbiter.AddBinary target with
         | Ok() -> [||] |> Array.map OutputNormal
         | Error e -> ICmd.buildErrorOutput e
       | [] ->

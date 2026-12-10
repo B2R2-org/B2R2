@@ -36,17 +36,17 @@ open B2R2.MiddleEnd.ControlFlowAnalysis
 /// Represents a command message that can be sent to the arbiter.
 type private ArbiterCommand<'FnCtx, 'GlCtx> =
   | Command of Action * AsyncReplyChannel<ReplyMsg<'FnCtx, 'GlCtx>>
-  | BinaryLoaded of string * CancellationTokenSource
+  | BinaryLoaded of BinaryTarget * CancellationTokenSource
                   * Result<BinaryBrew<'FnCtx, 'GlCtx>, string>
 
 and private Action =
-  /// Opens a binary or selects the existing binary at the given path.
-  | OpenBinaryFile of string * Guid
+  /// Opens a binary or selects the existing one of the given target.
+  | OpenBinaryFile of BinaryTarget * Guid
   /// Cancels one pending request without affecting other callers.
   | CancelBinaryLoad of Guid
-  /// Gets a binary brew instance by the given file path. If the given path is
+  /// Gets a binary brew instance by the given target. If the given target is
   /// None, it returns the current binary brew instance.
-  | GetBinaryBrew of string option
+  | GetBinaryBrew of BinaryTarget option
   /// Gets a binary by identity without changing the current selection.
   | GetBinaryByID of BinaryID
   /// Gets the opened binaries and current selection atomically.
@@ -85,10 +85,7 @@ type Arbiter<'FnCtx, 'GlCtx>
   let mutable session = AnalysisSession<'FnCtx, 'GlCtx>(brewLoader)
 
   let pending =
-    let comparer =
-      if OperatingSystem.IsWindows() then StringComparer.OrdinalIgnoreCase
-      else StringComparer.Ordinal
-    Dictionary<string, PendingLoad<'FnCtx, 'GlCtx>>(comparer)
+    Dictionary<BinaryTarget, PendingLoad<'FnCtx, 'GlCtx>>(BinaryTarget.comparer)
 
   let failPending () =
     for load in pending.Values do
@@ -97,46 +94,46 @@ type Arbiter<'FnCtx, 'GlCtx>
         channel.Reply(ReplyOpenedBinary(Error "Session closed."))
     pending.Clear()
 
-  let loadBinary inbox path (source: CancellationTokenSource) =
+  let loadBinary inbox target (source: CancellationTokenSource) =
     Async.Start(async {
       let result =
         try
           source.Token.ThrowIfCancellationRequested()
-          let brew = brewLoader.LoadBrew(path, source.Token)
+          let brew = brewLoader.LoadBrew(target, source.Token)
           source.Token.ThrowIfCancellationRequested()
           Ok brew
         with e ->
           Error e.Message
-      (inbox: MailboxProcessor<_>).Post(BinaryLoaded(path, source, result))
+      (inbox: MailboxProcessor<_>).Post(BinaryLoaded(target, source, result))
     })
 
-  let openBinary inbox (path, requestID) channel =
+  let openBinary inbox (target, requestID) channel =
     let channel: AsyncReplyChannel<ReplyMsg<_, _>> = channel
     try
-      let path = Path.GetFullPath path
-      match session.TryFindInfo(path) with
+      let target = { target with Path = Path.GetFullPath target.Path }
+      match session.TryFindInfo(target) with
       | Some info ->
         session.SelectBinary(info.BinaryID) |> ignore
         channel.Reply(ReplyOpenedBinary(Ok info))
       | None ->
-        match pending.TryGetValue path with
+        match pending.TryGetValue target with
         | true, load ->
           load.Channels[requestID] <- channel
         | false, _ ->
           let source = new CancellationTokenSource()
           let channels = Dictionary()
           channels[requestID] <- channel
-          pending[path] <- { Cancellation = source; Channels = channels }
-          loadBinary inbox path source
+          pending[target] <- { Cancellation = source; Channels = channels }
+          loadBinary inbox target source
     with e ->
       channel.Reply(ReplyOpenedBinary(Error e.Message))
 
-  let registerBinary path source result =
-    match pending.TryGetValue path with
+  let registerBinary target source result =
+    match pending.TryGetValue target with
     | true, load when obj.ReferenceEquals(load.Cancellation, source) ->
-      pending.Remove path |> ignore
+      pending.Remove target |> ignore
       let result =
-        result |> Result.map (fun brew -> session.RegisterBinary(path, brew))
+        result |> Result.map (fun brew -> session.RegisterBinary(target, brew))
       for channel in load.Channels.Values do
         channel.Reply(ReplyOpenedBinary result)
     | _ ->
@@ -167,17 +164,17 @@ type Arbiter<'FnCtx, 'GlCtx>
         async {
           let! msg = inbox.Receive()
           match msg with
-          | Command(OpenBinaryFile(path, requestID), ch) ->
-            openBinary inbox (path, requestID) ch
+          | Command(OpenBinaryFile(target, requestID), ch) ->
+            openBinary inbox (target, requestID) ch
           | Command(CancelBinaryLoad requestID, ch) ->
             ch.Reply(ReplyCancelled(cancelLoad requestID))
-          | BinaryLoaded(path, source, result) ->
-            registerBinary path source result
+          | BinaryLoaded(target, source, result) ->
+            registerBinary target source result
           | Command(GetBinaryBrew(None), ch) ->
             let brew = session.CurrentBinary
             ch.Reply(ReplyBinaryBrew brew)
-          | Command(GetBinaryBrew(Some path), ch) ->
-            let brew = session.TryFindBinary path
+          | Command(GetBinaryBrew(Some target), ch) ->
+            let brew = session.TryFindBinary target
             ch.Reply(ReplyBinaryBrew brew)
           | Command(GetBinaryByID id, ch) ->
             ch.Reply(ReplyBinaryBrew(session.TryGetBinary(id)))
@@ -203,16 +200,20 @@ type Arbiter<'FnCtx, 'GlCtx>
       loop ()
     )
 
+  /// Tells what opening the file at the given path comes to, which for a
+  /// universal binary may be a slice still to choose.
+  member _.ResolveTarget(path) = brewLoader.Resolve path
+
   /// Reserves a load immediately, while keeping session queries responsive.
-  member _.OpenBinaryAsync(path, ?requestID) =
+  member _.OpenBinaryAsync(target, ?requestID) =
     let requestID = defaultArg requestID (Guid.NewGuid())
     async {
       let! reply =
         mailbox.PostAndAsyncReply(fun ch ->
-          Command(OpenBinaryFile(path, requestID), ch))
+          Command(OpenBinaryFile(target, requestID), ch))
       match reply with
       | ReplyOpenedBinary(Ok info) ->
-        printsn $"[*] Successfully opened {info.Path}"
+        printsn $"[*] Successfully opened {BinaryTarget.toString info.Target}"
         return Ok info
       | ReplyOpenedBinary(Error e) ->
         return Error e
@@ -228,12 +229,12 @@ type Arbiter<'FnCtx, 'GlCtx>
     | ReplyCancelled canceled -> canceled
     | _ -> Terminator.fatalExit "Failed to cancel binary loading."
 
-  /// Opens and selects a binary, reusing an existing load of the same path.
-  member this.OpenBinary(path) =
-    this.OpenBinaryAsync(path).GetAwaiter().GetResult()
+  /// Opens and selects a binary, reusing an existing load of the same target.
+  member this.OpenBinary(target) =
+    this.OpenBinaryAsync(target).GetAwaiter().GetResult()
 
-  member this.AddBinary(path) =
-    this.OpenBinary(path) |> Result.map ignore
+  member this.AddBinary(target) =
+    this.OpenBinary(target) |> Result.map ignore
 
   /// Returns an immutable snapshot of the opened binaries and selection.
   member _.GetSessionSnapshot() =
@@ -252,12 +253,12 @@ type Arbiter<'FnCtx, 'GlCtx>
     | ReplyBinaryBrew(Some brew) -> Ok brew
     | _ -> Error "Failed to get current binary brew."
 
-  /// Looks up a binary by path without changing the current selection.
-  member _.GetBinaryBrew(path: string) =
-    let path = Some path
-    match mailbox.PostAndReply(fun ch -> Command(GetBinaryBrew path, ch)) with
+  /// Looks up a binary by target without changing the current selection.
+  member _.GetBinaryBrew(target: BinaryTarget) =
+    let target = Some target
+    match mailbox.PostAndReply(fun ch -> Command(GetBinaryBrew target, ch)) with
     | ReplyBinaryBrew(Some(brew)) -> Ok brew
-    | _ -> Error $"Failed to get binary brew for ({path})"
+    | _ -> Error $"Failed to get binary brew for ({target})"
 
   /// Looks up a binary by identity without changing the current selection.
   member _.GetBinaryBrew(id: BinaryID) =

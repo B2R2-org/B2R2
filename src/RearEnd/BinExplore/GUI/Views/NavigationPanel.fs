@@ -102,7 +102,7 @@ let private binaryRowView model dispatch (binary: BinaryModel) =
       if selected then model.Theme.Tab.ActiveBackground
       else model.Theme.Common.Transparent)
     Button.onClick (fun _ -> dispatch (Message.SelectBinary id))
-    ToolTip.tip (filePathView binary.Info.Path)
+    ToolTip.tip (filePathView binary.Info.Target.Path)
     Button.content (binaryRowContentView model id selected status)
   ] :> IView
 

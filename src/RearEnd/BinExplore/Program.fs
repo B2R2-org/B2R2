@@ -50,9 +50,14 @@ let private brewWithProgress (brew: unit -> BinaryBrew<_, _>) =
   brew.RecoveryFailures |> Array.iter reportFailure
   brew
 
-let private loadAllFiles (arbiter: Arbiter<_, _>) files =
+let private openFile (arbiter: Arbiter<_, _>) file =
+  arbiter.ResolveTarget file
+  |> BinaryTarget.toResult
+  |> Result.bind arbiter.AddBinary
+
+let private loadAllFiles arbiter files =
   for file in files do
-    match arbiter.AddBinary file with
+    match openFile arbiter file with
     | Ok() ->
       ()
     | Error reason ->
@@ -71,22 +76,32 @@ let private startServerAndUI files (opts: BinExploreOpts) loader =
     |> System.Console.Write
     CLI.start arbiter cmdStore
 
+/// Loads the given binary. A file whose format names no ISA, as a raw one does
+/// not, is taken to be of the given one.
+let private loadHandle isa target =
+  match target.Slice with
+  | Some slice -> BinHandle.LoadFatSlice(target.Path, slice.Index)
+  | None -> BinHandle.LoadFile(target.Path, isa, None)
+
 let private runWithBrewLoader files (opts: BinExploreOpts) =
+  let isa = opts.ISA |> Option.defaultWith (fun () -> ISA Architecture.Intel)
   match opts.ISA with
-  | EVM ->
+  | Some EVM ->
     { new IBrewLoadable<_, _> with
-        member _.LoadBrew(file, token) =
+        member _.Resolve path = BinaryTarget.resolve opts.ISA path
+        member _.LoadBrew(target, token) =
           token.ThrowIfCancellationRequested()
-          let hdl = BinHandle.LoadFile(file, opts.ISA, None)
+          let hdl = loadHandle isa target
           let cfgRecovery = Strategies.EVMCFGRecovery()
           let cfgRecovery = CancellableStrategy(cfgRecovery, token)
           brewWithProgress (fun () -> EVMBinaryBrew(hdl, cfgRecovery)) }
     |> startServerAndUI files opts
   | _ ->
     { new IBrewLoadable<_, _> with
-        member _.LoadBrew(file, token) =
+        member _.Resolve path = BinaryTarget.resolve opts.ISA path
+        member _.LoadBrew(target, token) =
           token.ThrowIfCancellationRequested()
-          let hdl = BinHandle.LoadFile(file, opts.ISA, None)
+          let hdl = loadHandle isa target
           let exnInfo = ExceptionInfo hdl
           let options = Strategies.CFGRecoveryOptions.Default
           let cfgRecovery = Strategies.CFGRecovery(hdl.ISA, options)
@@ -100,6 +115,5 @@ let private explore files opts =
 
 [<EntryPoint; System.STAThread>]
 let main args =
-  let isa = ISA Architecture.Intel (* default ISA *)
-  let opts = BinExploreOpts.Default isa
+  let opts = BinExploreOpts.Default
   CmdOpts.parseAndRun explore ToolName UsageTail BinExploreOpts.Spec opts args

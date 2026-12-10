@@ -26,5 +26,7 @@ namespace B2R2.RearEnd.BinExplore
 
 /// Describes an opened binary without exposing its analysis data.
 type BinaryInfo =
-  { BinaryID: BinaryID
-    Path: string }
+  { /// The identity of the binary, which outlives no session.
+    BinaryID: BinaryID
+    /// The file opened, and the slice of it for a universal binary.
+    Target: BinaryTarget }

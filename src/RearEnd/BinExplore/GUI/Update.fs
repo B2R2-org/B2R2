@@ -61,14 +61,25 @@ let private deferHexdumpScrollCmd tabID offsetY: Elmish.Cmd<Message> =
       DispatcherPriority.Background
     ))
 
-let private startLoadWorkflowCmd (arbiter: Arbiter<_, _>) request =
+(* A universal binary of several slices still fails to open here, since no
+   slice of it is picked without asking. *)
+let private resolveAndOpen (arbiter: Arbiter<_, _>) (request: BinaryLoad) =
+  async {
+    match arbiter.ResolveTarget request.Path |> BinaryTarget.toResult with
+    | Ok target ->
+      return!
+        arbiter.OpenBinaryAsync(target, requestID = request.RequestID)
+        |> Async.AwaitTask
+    | Error reason ->
+      return Error reason
+  }
+
+let private startLoadWorkflowCmd arbiter request =
   let request: BinaryLoad = request
   cmdOfSub (fun dispatch ->
-    let operation =
-      arbiter.OpenBinaryAsync(request.Path, requestID = request.RequestID)
     Async.Start(async {
       try
-        match! operation |> Async.AwaitTask with
+        match! resolveAndOpen arbiter request with
         | Ok info ->
           dispatchOnUi dispatch (OpenBinaryCompleted(request.RequestID, info))
         | Error reason ->
@@ -109,7 +120,7 @@ let private enqueueBinary (model: Model) path =
     let request = BinaryLoad.create path
     let exists =
       model.Binaries |> Map.exists (fun _ b ->
-        BinaryLoad.samePath b.Info.Path request.Path)
+        BinaryLoad.samePath b.Info.Target.Path request.Path)
     let pending =
       model.BinaryLoads |> List.tryFind (fun r ->
         BinaryLoad.samePath r.Path request.Path)
@@ -133,7 +144,7 @@ let private tryFindExistingBinary (model: Model) paths =
   |> Option.map BinaryLoad.create
   |> Option.bind (fun request ->
     model.Binaries.Values |> Seq.tryFind (fun binary ->
-      BinaryLoad.samePath binary.Info.Path request.Path))
+      BinaryLoad.samePath binary.Info.Target.Path request.Path))
 
 let private rememberBinaries paths model =
   { model with
@@ -144,7 +155,7 @@ let openBinaries arbiter model paths =
   let model, selectCmd =
     match tryFindExistingBinary model paths with
     | Some binary ->
-      let model = rememberBinaries [ binary.Info.Path ] model
+      let model = rememberBinaries [ binary.Info.Target.Path ] model
       model, Elmish.Cmd.ofMsg (Message.SelectBinary binary.Info.BinaryID)
     | None ->
       model, Elmish.Cmd.none
@@ -430,7 +441,7 @@ let private buildLoadedBinaryModel source model info =
         Sections = sections
         Hexdump = Some hexdump
         StatusBarState =
-          FileLoaded(info.Path, FileFormat.toString file.Format) }
+          FileLoaded(info.Target.Path, FileFormat.toString file.Format) }
   | Error reason, _, _
   | _, Error reason, _
   | _, _, Error reason ->
@@ -486,7 +497,8 @@ let initializeSession (arbiter: Arbiter<_, _>) model =
     { model with
         Binaries = binaries
         BinaryOrder = order }
-  let paths = snapshot.Binaries |> List.rev |> List.map (fun info -> info.Path)
+  let paths =
+    snapshot.Binaries |> List.rev |> List.map (fun info -> info.Target.Path)
   let model = rememberBinaries paths model
   match snapshot.CurrentBinaryID with
   | Some id -> activateLoadedBinary arbiter model id
@@ -515,7 +527,7 @@ let openBinaryCompleted arbiter model requestID (info: BinaryInfo) =
             Binaries = Map.add id binary model.Binaries
             BinaryOrder = model.BinaryOrder @ [ id ] }
         |> growBinaryList
-    let model = rememberBinaries [ info.Path ] model
+    let model = rememberBinaries [ info.Target.Path ] model
     let model, analysisCmd = activateLoadedBinary arbiter model id
     let model, loadCmd = startNextBinaryLoad arbiter model
     model, Elmish.Cmd.batch [ analysisCmd; loadCmd ]
