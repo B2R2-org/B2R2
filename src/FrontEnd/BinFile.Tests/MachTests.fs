@@ -880,6 +880,21 @@ type MachTests() =
     let fat64 = (fat64X64File :> IBinFile).RawBytes.ToArray()
     CollectionAssert.AreEqual(fat, fat64)
 
+  (* A universal binary may hold a slice B2R2 has no ISA for, such as the
+     PowerPC one of an old Mac binary. Looking for a slice must pass it over
+     rather than give up on the whole file. The first entry of the fixture,
+     its x86-64 one, is relabelled as PowerPC to stand in front of the arm64
+     slice asked for. *)
+  [<TestMethod>]
+  member _.``[Mach] FAT binary passes over an unsupported slice test``() =
+    let name = "mach_fat_x64_arm64"
+    let bytes = ZIPReader.readBytes MachBinary (name + ".zip") name
+    bytes[8..11] <- [| 0x00uy; 0x00uy; 0x00uy; 0x12uy |]
+    let isa = ISA(Architecture.ARMv8, Endian.Little, WordSize.Bit64)
+    let file = MachBinFile(name, bytes, isa, None, None) :> IBinFile
+    Assert.AreEqual(Architecture.ARMv8, file.ISA.Arch)
+    Assert.AreEqual<uint64>(16384UL, file.RawBytesOffset)
+
   [<TestMethod>]
   member _.``[Mach] X64 file without a text section parses test``() =
     let f = x64NoTextFile :> IBinFile

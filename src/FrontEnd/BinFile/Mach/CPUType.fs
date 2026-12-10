@@ -52,20 +52,27 @@ type internal CPUType =
   | ARM64 = 0x0100000C
 
 module internal CPUType =
-  let toArchWordSizeTuple cputype subtype =
+  /// Returns the architecture and the word size of the given CPU type and
+  /// subtype, or None when B2R2 has no ISA for them.
+  let tryToArchWordSizeTuple cputype subtype =
     match cputype with
     | CPUType.I386 ->
-      Architecture.Intel, WordSize.Bit32
+      Some(Architecture.Intel, WordSize.Bit32)
     | CPUType.X64 ->
-      Architecture.Intel, WordSize.Bit64
+      Some(Architecture.Intel, WordSize.Bit64)
     | CPUType.ARM ->
-      Architecture.ARMv7, WordSize.Bit32
+      Some(Architecture.ARMv7, WordSize.Bit32)
     | CPUType.ARM64 ->
-      Architecture.ARMv8, WordSize.Bit64
+      Some(Architecture.ARMv8, WordSize.Bit64)
     | CPUType.MIPS when CPUSubType.isKnownMIPS subtype ->
-      Architecture.MIPS, WordSize.Bit32
+      Some(Architecture.MIPS, WordSize.Bit32)
     | _ ->
-      raise InvalidISAException
+      None
+
+  let toArchWordSizeTuple cputype subtype =
+    match tryToArchWordSizeTuple cputype subtype with
+    | Some tuple -> tuple
+    | None -> raise InvalidISAException
 
   /// Returns the ISA of the given CPU type and subtype in the given byte order.
   let toISA cputype subtype endian =
