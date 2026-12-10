@@ -62,6 +62,7 @@
     <Compile Include="Collections\RegisterSet.fs" />
     <Compile Include="Collections\NoOverlapIntervalMap.fs" />
     <Compile Include="Collections\FingerTree.fs" />
+    <Compile Include="Collections\AddrIntervalTree.fs" />
     <Compile Include="Collections\IntervalMap.fs" />
     <Compile Include="Collections\IntervalSet.fs" />
     <Compile Include="Collections\RandomAccessQueue.fs" />
