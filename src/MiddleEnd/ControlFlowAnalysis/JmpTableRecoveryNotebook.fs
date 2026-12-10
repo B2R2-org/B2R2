@@ -25,12 +25,16 @@
 namespace B2R2.MiddleEnd.ControlFlowAnalysis
 
 open System.Collections.Generic
+open System.Runtime.CompilerServices
 open B2R2
 open B2R2.Collections
 
+[<assembly: InternalsVisibleTo("B2R2.MiddleEnd.API.Tests")>]
+do ()
+
 /// Represents a global collection of jump table recovery notes. This is not
 /// thread-safe, so it should be accessed only by TaskManager.
-type JmpTableRecoveryNotebook() =
+type internal JmpTableRecoveryNotebook() =
   let notes = SortedList<Addr, JmpTableRecoveryNote>()
 
   /// Starting points of the notes whose tables do not start there, which we
@@ -262,7 +266,7 @@ type JmpTableRecoveryNotebook() =
     $"{n.InsAddr:x} => {tblAddr:x}, {confirmed:x}, {n.PotentialEndPoint:x}"
 
 /// Represents the result of jump table registration.
-and [<Struct>] JmpTableRegistrationResult =
+and [<Struct>] internal JmpTableRegistrationResult =
   /// Registration has succeeded.
   | RegistrationSucceeded
   /// Registration has succeeded, but the entries that the range check of the
@@ -285,7 +289,7 @@ and [<Struct>] JmpTableRegistrationResult =
   | GivenUp
 
 /// Represents a note (or a recovery state) for jump table recovery.
-and JmpTableRecoveryNote =
+and internal JmpTableRecoveryNote =
   { /// Address of the host function that contains the indirect
     /// jump instruction.
     HostFunctionAddr: Addr

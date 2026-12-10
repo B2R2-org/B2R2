@@ -33,7 +33,7 @@ open B2R2.MiddleEnd.ControlFlowGraph
 /// storing auxiliary information about the function, such as caller
 /// information. Nothing builds an external function, so this is not an
 /// ICFGBuildable.
-type ExternalFnCFGBuilder
+type internal ExternalFnCFGBuilder
   public(hdl: BinHandle, reference, name, noretStatus) =
 
   let entryPoint = (reference: ExternalFunctionReference).ReferenceAddress

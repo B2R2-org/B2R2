@@ -24,7 +24,6 @@
 
 namespace B2R2.MiddleEnd.ControlFlowAnalysis
 
-open System.Collections.Generic
 open B2R2
 open B2R2.FrontEnd
 open B2R2.FrontEnd.BinFile
@@ -36,15 +35,13 @@ open B2R2.MiddleEnd.DataFlow
 /// for building the function CFG while maintaining its internal state. By
 /// "internal", we mean that the function is defined within the target binary as
 /// opposed to external (library) functions.
-type InternalFnCFGBuilder<'FnCtx, 'GlCtx>
+type internal InternalFnCFGBuilder<'FnCtx, 'GlCtx>
   public(ctx, nextFnAddr, manager: Agent<TaskManagerCommand<'FnCtx, 'GlCtx>>) =
 
   /// Internal builder state.
   let mutable state = Initialized
 
   let mutable nextFnAddr = nextFnAddr
-
-  let delayedBuilderRequests = Queue<DelayedBuilderRequest>()
 
   let mutable activation = Activated
 
@@ -159,8 +156,6 @@ type InternalFnCFGBuilder<'FnCtx, 'GlCtx>
 
     member _.Callers with get() = ctx.Callers
 
-    member _.DelayedBuilderRequests with get() = delayedBuilderRequests
-
     member _.Activation with get() = activation and set(v) = activation <- v
 
     member _.IsExternal with get() = false
@@ -198,7 +193,6 @@ type InternalFnCFGBuilder<'FnCtx, 'GlCtx>
 
     member _.Reset contexts =
       state <- Initialized
-      delayedBuilderRequests.Clear()
       ctx.Reset()
       contexts.ResetFunctionContext ctx.UserContext
 

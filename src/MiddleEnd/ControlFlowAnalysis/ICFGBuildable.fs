@@ -24,7 +24,6 @@
 
 namespace B2R2.MiddleEnd.ControlFlowAnalysis
 
-open System.Collections.Generic
 open B2R2
 
 /// Represents the interface for building a function that the binary defines.
@@ -35,12 +34,6 @@ type ICFGBuildable<'FnCtx, 'GlCtx> =
 
   /// Returns the current building context.
   abstract Context: CFGBuildingContext<'FnCtx, 'GlCtx>
-
-  /// Returns the currently pending DelayedBuilderRequest(s). This queue can
-  /// only be populated when another builder wants to update the status of this
-  /// builder while it is running. Note that this queue is not thread-safe, and
-  /// thus, it should be accessed only by the task manager.
-  abstract DelayedBuilderRequests: Queue<DelayedBuilderRequest>
 
   /// Gets or sets the current activation status of the function builder. The
   /// default value is Activated, and it can be initially set to Deactivated

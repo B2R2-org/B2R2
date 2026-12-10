@@ -29,7 +29,7 @@ open B2R2
 /// Represents a delayed request that updates the status of the CFG
 /// builder. This is populated only when the builder is running and is consumed
 /// after regular CFGActions are consumed.
-type DelayedBuilderRequest =
+type internal DelayedBuilderRequest =
   /// Notify that the callee has been successfully built.
   | NotifyCalleeSuccess of callee: Addr * calleeInfo: CalleeInfo
   /// Rollback the current builder and make the callers to rollback if

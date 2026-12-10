@@ -32,7 +32,7 @@ open B2R2.MiddleEnd.ControlFlowGraph
 /// agent of its own. It handles every command that the builders post to the
 /// manager, hands the builders to build to the task workers, keeps track of
 /// the dependencies among functions, and decides when the recovery ends.
-type TaskScheduler<'FnCtx, 'GlCtx>
+type internal TaskScheduler<'FnCtx, 'GlCtx>
   public(builders: CFGBuilderTable<'FnCtx, 'GlCtx>,
          strategy: ICFGBuildingStrategy<'FnCtx, 'GlCtx>,
          taskStream: TaskWorkerCommandStream<'FnCtx, 'GlCtx>,
@@ -44,6 +44,11 @@ type TaskScheduler<'FnCtx, 'GlCtx>
   let mutable globalCtx = strategy.CreateGlobalContext()
 
   let workingSet = HashSet<Addr>()
+
+  /// The requests that wait for each builder to stop building, by its entry
+  /// point. Another builder posts one when it wants to update the status of
+  /// this builder while this builder is running.
+  let delayedRequests = Dictionary<Addr, Queue<DelayedBuilderRequest>>()
 
   /// Functions whose recovery raised an unexpected exception.
   let failures = List<CFGRecoveryFailure>()
@@ -119,12 +124,23 @@ type TaskScheduler<'FnCtx, 'GlCtx>
 
   let resetBuilder (builder: ICFGBuildable<_, _>) =
     dependenceMap.RemoveCallEdgesFrom builder.EntryPoint
+    delayedRequests.Remove builder.EntryPoint |> ignore
     builder.Reset strategy
 
   /// Restarts the builder, i.e., resets and reschedules it.
   let restartBuilder (builder: ICFGBuildable<_, _>) =
     resetBuilder builder
     scheduleCFGBuilding builder.EntryPoint
+
+  /// Returns the requests that wait for the given builder to stop building.
+  let delayedRequestsOf (builder: ICFGBuildable<_, _>) =
+    match delayedRequests.TryGetValue builder.EntryPoint with
+    | true, requests ->
+      requests
+    | false, _ ->
+      let requests = Queue<DelayedBuilderRequest>()
+      delayedRequests[builder.EntryPoint] <- requests
+      requests
 
   /// Conditionally restarts (resets and reloads) the builder based on its
   /// state. If the builder is currently building, then it will send a delayed
@@ -135,7 +151,7 @@ type TaskScheduler<'FnCtx, 'GlCtx>
   /// currently handled by the manager.
   let restartBuilderIfNotInProgress (builder: ICFGBuildable<_, _>) =
     if builder.BuilderState <> InProgress then restartBuilder builder
-    else builder.DelayedBuilderRequests.Enqueue ResetBuilder
+    else (delayedRequestsOf builder).Enqueue ResetBuilder
 
   let jumpTables = JumpTableCoordinator(builders, restartBuilderIfNotInProgress)
 
@@ -166,7 +182,7 @@ type TaskScheduler<'FnCtx, 'GlCtx>
 #endif
     match callerBuilder.BuilderState with
     | InProgress ->
-      callerBuilder.DelayedBuilderRequests.Enqueue
+      (delayedRequestsOf callerBuilder).Enqueue
       <| NotifyCalleeSuccess(calleeAddr, calleeInfo)
     | _ ->
       if rechargeActionQueue callerBuilder.Context calleeAddr calleeInfo then
@@ -230,7 +246,7 @@ type TaskScheduler<'FnCtx, 'GlCtx>
 #endif
     match builder.BuilderState with
     | ForceFinished -> ()
-    | InProgress -> builder.DelayedBuilderRequests.Enqueue Rollback
+    | InProgress -> (delayedRequestsOf builder).Enqueue Rollback
     | _ -> rollback builder
 
   /// Refutes the guess that a function starts at the given address. A builder
@@ -573,7 +589,7 @@ type TaskScheduler<'FnCtx, 'GlCtx>
       checkAndResolveCyclicDependencies ()
 
   let rec consumeUntilPendingReset (builder: ICFGBuildable<_, _>) =
-    match builder.DelayedBuilderRequests.TryDequeue() with
+    match (delayedRequestsOf builder).TryDequeue() with
     | true, NotifyCalleeSuccess(calleeAddr, calleeInfo) ->
 #if CFGDEBUG
       dbglog ManagerTid (nameof NotifyCalleeSuccess) $"{calleeAddr:x}"
@@ -585,7 +601,7 @@ type TaskScheduler<'FnCtx, 'GlCtx>
       dbglog ManagerTid (nameof Rollback) $"{builder.EntryPoint:x}"
 #endif
       rollback builder
-      builder.DelayedBuilderRequests.Clear()
+      (delayedRequestsOf builder).Clear()
     | true, NotifyCalleeChange(calleeAddr, calleeInfo) ->
 #if CFGDEBUG
       dbglog ManagerTid (nameof NotifyCalleeChange)
@@ -610,7 +626,7 @@ type TaskScheduler<'FnCtx, 'GlCtx>
 
   /// Returns true if there was a consumed request.
   let consumeDelayedRequests (builder: ICFGBuildable<_, _>) =
-    if builder.DelayedBuilderRequests.Count = 0 then false
+    if (delayedRequestsOf builder).Count = 0 then false
     else consumeUntilPendingReset builder; true
 
   /// Conditionally updates the builder based on its state. If the builder is
@@ -642,7 +658,7 @@ type TaskScheduler<'FnCtx, 'GlCtx>
       dbglog ManagerTid "ReloadDueCalleeChange"
       <| $"{callee.EntryPoint:x} -> {caller.EntryPoint:x} (delayed)"
 #endif
-      caller.DelayedBuilderRequests.Enqueue
+      (delayedRequestsOf caller).Enqueue
       <| NotifyCalleeChange(calleeAddr, calleeInfo)
 
   /// Analyzes gaps and returns true if there was a meaningful gap to analyze so
@@ -667,7 +683,7 @@ type TaskScheduler<'FnCtx, 'GlCtx>
   /// Finalizes a callee that has been successfully built. It propagates the
   /// success to its callers who are waiting for the builder.
   let finalizeBuilder (builder: ICFGBuildable<_, _>) entryPoint =
-    assert (builder.DelayedBuilderRequests.Count = 0)
+    assert ((delayedRequestsOf builder).Count = 0)
 #if CFGDEBUG
     let nextFnAddrOpt = builder.NextFunctionAddress
     if builder.Context.JumpTables.Count > 0 then

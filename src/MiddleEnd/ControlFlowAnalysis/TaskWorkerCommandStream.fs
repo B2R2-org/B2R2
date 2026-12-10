@@ -31,7 +31,7 @@ open System.Threading
 /// Represents a stream of commands consumed by task workers. A worker blocks
 /// on the stream until a command arrives, and posting the command wakes it up
 /// directly instead of queueing work on the thread pool.
-type TaskWorkerCommandStream<'FnCtx, 'GlCtx>() =
+type internal TaskWorkerCommandStream<'FnCtx, 'GlCtx>() =
   let stream = new BlockingCollection<TaskWorkerCommand<'FnCtx, 'GlCtx>>()
 
   /// Posts a command to the stream. A command posted after the stream is
@@ -53,7 +53,7 @@ type TaskWorkerCommandStream<'FnCtx, 'GlCtx>() =
   member _.Close() = stream.CompleteAdding()
 
 /// Status of a task worker command.
-and TaskWorkerCommandStatus<'FnCtx, 'GlCtx> =
+and internal TaskWorkerCommandStatus<'FnCtx, 'GlCtx> =
   /// The stream is closed, and no command is left.
   | NotAvailable
   /// A command has arrived.

@@ -30,7 +30,7 @@ open B2R2.MiddleEnd.BinGraph
 
 /// Represents a map from a function (callee) to its caller functions. This is
 /// not thread-safe, and thus should be used only by TaskManager.
-type FunctionDependenceMap() =
+type internal FunctionDependenceMap() =
   /// A temporary call graph that only contains unconfirmed edges.
   let tg = MutableDiGraph<Addr, unit>() :> IMutableDiGraph<Addr, unit>
 

@@ -32,7 +32,7 @@ open B2R2.FrontEnd.BinFile
 /// can be shared or overlapped by multiple functions, so this arbitrates them
 /// across functions. This is not thread-safe, so it should be accessed only by
 /// the TaskManager.
-type JumpTableCoordinator<'FnCtx, 'GlCtx>
+type internal JumpTableCoordinator<'FnCtx, 'GlCtx>
   public(builders: CFGBuilderTable<'FnCtx, 'GlCtx>,
          restartIfNotInProgress: ICFGBuildable<'FnCtx, 'GlCtx> -> unit) =
 

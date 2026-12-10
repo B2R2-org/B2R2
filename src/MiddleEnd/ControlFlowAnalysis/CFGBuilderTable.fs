@@ -278,11 +278,11 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
 
   /// Whether the table makes no more builders of functions that the binary
   /// defines.
-  member _.IsClosed with get() = isClosed
+  member internal _.IsClosed with get() = isClosed
 
   /// Returns where the function at the given address starts, and notes the
   /// instruction set that the address states for the builder to come.
-  member _.RegisterEntry(addr: Addr) =
+  member internal _.RegisterEntry(addr: Addr) =
     match trySplitEntry addr with
     | Some(entry, mode) ->
       entryModes[entry] <- mode
@@ -293,39 +293,40 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
   /// Notes the instruction set that the function at the given address starts
   /// in, which a call switching instruction sets says, unless a builder or a
   /// note for the function came first.
-  member _.NoteEntryMode(addr, mode) = noteEntryMode addr mode
+  member internal _.NoteEntryMode(addr, mode) = noteEntryMode addr mode
 
   /// Notes that the callee starts in the instruction set of its caller, as a
   /// call that does not switch instruction sets says, unless a builder or a
   /// note for the callee came first.
-  member _.InheritEntryMode(callee, caller) =
+  member internal _.InheritEntryMode(callee, caller) =
     noteEntryMode callee (entryModeOf caller)
 
   /// Returns the current termination status of all function builders.
-  member _.GetTerminationStatus() =
+  member internal _.GetTerminationStatus() =
     getTerminationStatus builders.Values [] (builders.Count - 1)
 
   /// Gets or creates the builder of the function at the given address. This
   /// returns None if an external function sits at the address, as there is
   /// nothing to build, or if the table is closed and no function is known to
   /// start there.
-  member _.TryGetOrCreateBuilder(managerMsgbox, addr) =
+  member internal _.TryGetOrCreateBuilder(managerMsgbox, addr) =
     getOrCreateInternalBuilder managerMsgbox addr
 
   /// Closes the table to functions other than those whose builders it holds,
   /// if the recovery knows every function up front, so that it makes no
   /// builder where no function is known to start. The table of a recovery
   /// that finds functions as it goes stays open.
-  member _.CloseEntries() = if knowsAllEntries then isClosed <- true else ()
+  member internal _.CloseEntries() =
+    if knowsAllEntries then isClosed <- true else ()
 
   /// Gets or creates an external function builder for the given reference.
-  member _.GetOrCreateExternalBuilder(reference, name) =
+  member internal _.GetOrCreateExternalBuilder(reference, name) =
     getOrCreateExternalBuilder reference name
 
   /// Retires the builder of the function at the given address, which turns out
   /// to start no function: the builder stays, but the function before it
   /// reaches as far as the one after it.
-  member _.Retire(addr: Addr) =
+  member internal _.Retire(addr: Addr) =
     if retired.Add addr then
       let idx = builders.IndexOfKey addr
       let prev = boundingIndexAtOrBefore (idx - 1)
@@ -339,7 +340,7 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
 
   /// Brings back the builder of the function at the given address, which turns
   /// out to start a function after all, to bound the functions around it.
-  member _.Revive(addr: Addr) =
+  member internal _.Revive(addr: Addr) =
     if retired.Remove addr then updateNextFunctionAddrs builders[addr] addr
     else ()
 
@@ -352,7 +353,7 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
 
 /// Represents whether every builder in the table has finished, which tells the
 /// task manager whether the recovery may end.
-and TerminationStatus<'FnCtx, 'GlCtx> =
+and internal TerminationStatus<'FnCtx, 'GlCtx> =
   /// Everything is finished and there's no forcefully terminated builders.
   | AllDone
   /// Everything is finished, but there are some builders that are forcefully

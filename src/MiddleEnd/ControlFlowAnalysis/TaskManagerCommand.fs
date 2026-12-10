@@ -28,7 +28,7 @@ open B2R2
 open B2R2.MiddleEnd.ControlFlowGraph
 
 /// Represents request messages for the task manager.
-type TaskManagerCommand<'FnCtx, 'GlCtx> =
+type internal TaskManagerCommand<'FnCtx, 'GlCtx> =
   /// Start building a CFG for a function at the given address using the given
   /// operation mode.
   | StartBuilding of Addr
@@ -73,7 +73,7 @@ type TaskManagerCommand<'FnCtx, 'GlCtx> =
 
 /// Represents jump table recovery requests, which the JumpTableCoordinator of
 /// the task manager handles.
-and JumpTableRequest =
+and internal JumpTableRequest =
   /// Notify the manager that a new jump table entry is about to be recovered.
   /// The manager returns the decision about the next action.
   | NotifyRecovery of fn: Addr
