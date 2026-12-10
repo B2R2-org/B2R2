@@ -35,6 +35,10 @@ type BinaryLoad =
     /// The slice of a universal binary chosen to open, or None until one is
     /// and for any other file.
     Slice: FatSlice option
+    /// The name of the slice to open without asking, as one opened lately is
+    /// remembered by; the user is asked after all when the file no longer
+    /// holds a slice of that name.
+    WantedSlice: string option
     State: BinaryLoadState }
 
 and BinaryLoadState =
@@ -52,7 +56,11 @@ module BinaryLoad =
     let path =
       try Path.GetFullPath path
       with _ -> path
-    { RequestID = Guid.NewGuid(); Path = path; Slice = None; State = Queued }
+    { RequestID = Guid.NewGuid()
+      Path = path
+      Slice = None
+      WantedSlice = None
+      State = Queued }
 
   let samePath left right =
     let comparer =

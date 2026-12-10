@@ -44,7 +44,7 @@ type Model =
     /// Requested files waiting, loading, or available for retry.
     BinaryLoads: BinaryLoad list
     /// Most recently opened binaries, newest first.
-    RecentBinaries: string list
+    RecentBinaries: RecentBinary list
     /// Root of the editor pane tree.
     RootPane: Pane
     /// Currently focused leaf pane.

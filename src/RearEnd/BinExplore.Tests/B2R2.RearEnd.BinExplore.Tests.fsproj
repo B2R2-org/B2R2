@@ -7,6 +7,7 @@
   <ItemGroup>
     <Compile Include="FatImage.fs" />
     <Compile Include="BinaryTargetTests.fs" />
+    <Compile Include="RecentBinaryTests.fs" />
   </ItemGroup>
 
   <ItemGroup>

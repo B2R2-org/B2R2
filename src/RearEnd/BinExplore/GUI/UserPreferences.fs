@@ -31,6 +31,7 @@ open System.Text.Json
 open System.Text.Json.Nodes
 open System.Text.Json.Serialization
 open System.Threading
+open B2R2.RearEnd.BinExplore
 
 let [<Literal>] private RecentBinariesKey = "recentBinaries"
 
@@ -39,7 +40,7 @@ let [<Literal>] private ThemeKey = "theme"
 [<CLIMutable>]
 type Preferences =
   { [<JsonPropertyName(RecentBinariesKey)>]
-    RecentBinaries: string array
+    RecentBinaries: RecentBinary array
     [<JsonPropertyName(ThemeKey)>]
     [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
     Theme: BuiltinTheme option
@@ -67,7 +68,7 @@ let private deserialize (json: string) =
   with :? JsonException ->
     match JsonNode.Parse json with
     | :? JsonObject as preferences ->
-      discardInvalid<string array> preferences RecentBinariesKey
+      discardInvalid<RecentBinary array> preferences RecentBinariesKey
       discardInvalid<BuiltinTheme option> preferences ThemeKey
       preferences.Deserialize<Preferences>(jsonOptions)
     | _ ->
@@ -81,23 +82,27 @@ let private readFile path =
   | :? DirectoryNotFoundException
   | :? JsonException -> empty
 
-let private addRecent path recent =
+let private isSameRecent (a: RecentBinary) (b: RecentBinary) =
+  BinaryLoad.samePath a.FilePath b.FilePath && a.SliceName = b.SliceName
+
+let private addRecent opened recent =
   recent
-  |> List.filter (BinaryLoad.samePath path >> not)
-  |> List.insertAt 0 path
+  |> List.filter (isSameRecent opened >> not)
+  |> List.insertAt 0 opened
   |> List.truncate MaxRecentBinaries
+
+let private isRemembered (recent: RecentBinary) =
+  not (isNull (box recent))
+  && not (String.IsNullOrWhiteSpace recent.FilePath)
+  && Path.IsPathFullyQualified recent.FilePath
 
 let internal recentBinaries preferences =
   match preferences.RecentBinaries with
   | null ->
     []
   | recent ->
-    let paths =
-      recent
-      |> Array.toList
-      |> List.filter (fun path ->
-        not <| String.IsNullOrWhiteSpace path && Path.IsPathFullyQualified path)
-    List.foldBack addRecent paths []
+    let remembered = recent |> Array.toList |> List.filter isRemembered
+    List.foldBack addRecent remembered []
 
 let internal load path =
   try

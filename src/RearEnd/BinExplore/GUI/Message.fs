@@ -33,6 +33,8 @@ open B2R2.RearEnd.BinExplore
 type Message =
   /// Opens all selected or dropped files without replacing the session.
   | OpenBinaries of string list
+  /// Opens a binary opened lately, at the slice of it opened then.
+  | OpenRecentBinary of RecentBinary
   /// Retries a failed file with a fresh request identity.
   | RetryBinaryLoad of System.Guid
   /// Cancels a queued or active file load.

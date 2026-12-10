@@ -75,6 +75,8 @@ type MainWindow<'FnCtx, 'GlCtx>
       Update.routeTabMessage update model tabID message
     | OpenBinaries paths ->
       Update.openBinaries arbiter model paths
+    | OpenRecentBinary recent ->
+      Update.openRecentBinary arbiter model recent
     | RetryBinaryLoad requestID ->
       Update.retryBinaryLoad arbiter model requestID
     | Message.CancelBinaryLoad requestID ->
