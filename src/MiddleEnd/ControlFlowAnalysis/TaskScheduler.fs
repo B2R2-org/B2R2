@@ -28,6 +28,10 @@ open System.Collections.Generic
 open B2R2
 open B2R2.MiddleEnd.ControlFlowGraph
 
+/// Represents the scheduler at the heart of the task manager, which runs on an
+/// agent of its own. It handles every command that the builders post to the
+/// manager, hands the builders to build to the task workers, keeps track of
+/// the dependencies among functions, and decides when the recovery ends.
 type TaskScheduler<'FnCtx, 'GlCtx>
   public(builders: CFGBuilderTable<'FnCtx, 'GlCtx>,
          strategy: ICFGBuildingStrategy<'FnCtx, 'GlCtx>,
@@ -884,6 +888,8 @@ type TaskScheduler<'FnCtx, 'GlCtx>
         try globalCtx <- updater globalCtx
         with e -> abort e
 
+  /// Creates a scheduler without an identification that finds more functions
+  /// in what the recovery builds.
   new(builders, strategy, taskStream, dependenceMap) =
     TaskScheduler(builders, strategy, taskStream, dependenceMap, None)
 

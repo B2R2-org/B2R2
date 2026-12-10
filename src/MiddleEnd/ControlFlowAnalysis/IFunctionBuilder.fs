@@ -54,6 +54,8 @@ type IFunctionBuilder =
   /// Converts this builder to a function.
   abstract ToFunction: unit -> Function
 
+/// Represents the state of a function builder, which tells where it stands in
+/// building its function.
 and CFGBuilderState =
   /// Initialized but not started.
   | Initialized

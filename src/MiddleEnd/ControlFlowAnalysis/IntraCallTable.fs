@@ -78,6 +78,7 @@ type IntraCallTable() =
   member _.TryGetFrameDistance(callsite: CallSite) =
     frameDistances.TryGetValue callsite
 
+  /// Clears the table, forgetting every callee, callsite, and frame distance.
   member _.Reset() =
     callees.Clear()
     callsites.Clear()

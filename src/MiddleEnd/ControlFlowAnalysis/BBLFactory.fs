@@ -389,6 +389,7 @@ type BBLFactory(hdl: BinHandle,
         ()
     Ok dividedEdges
 
+  /// Creates a factory that lifts basic blocks without optimizing their IR.
   new(hdl: BinHandle, instrs) = BBLFactory(hdl, instrs, null)
 
   /// Returns the number of BBLs in the factory.

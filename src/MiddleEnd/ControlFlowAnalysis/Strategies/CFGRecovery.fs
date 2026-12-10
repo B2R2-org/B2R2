@@ -306,13 +306,17 @@ type CFGRecovery<'FnCtx, 'GlCtx
       | _ ->
         [||]
 
+  /// Creates the strategy with the default options.
   new() = CFGRecovery(CFGRecoveryOptions.Default)
 
+  /// Creates the strategy with the given options.
   new(options: CFGRecoveryOptions) =
     let sretAnalysis =
       SRetAnalysis() :> ISRetAnalyzable<_, _>
     CFGRecovery(sretAnalysis, options)
 
+  /// Creates the strategy with the given options and the struct return (sret)
+  /// analysis that suits the given ISA.
   new(isa: ISA, options: CFGRecoveryOptions) =
     let sretAnalysis: ISRetAnalyzable<'FnCtx, 'GlCtx> =
       match isa with
@@ -320,6 +324,8 @@ type CFGRecovery<'FnCtx, 'GlCtx
       | _ -> SRetAnalysis()
     CFGRecovery(sretAnalysis, options)
 
+  /// Creates the strategy with the given struct return analysis and options,
+  /// along with the default analyses for the rest.
   new(sretAnalysis, options: CFGRecoveryOptions) =
     let summarizer = FunctionSummarizer()
     let syscallAnalysis = SyscallAnalysis()
@@ -352,18 +358,25 @@ type CFGRecovery<'FnCtx, 'GlCtx
 type CFGRecovery =
   inherit CFGRecovery<DummyContext, DummyContext>
 
+  /// Creates the strategy with the default options.
   new() = { inherit CFGRecovery<DummyContext, DummyContext>() }
 
+  /// Creates the strategy with the given options.
   new(options: CFGRecoveryOptions) =
     { inherit CFGRecovery<DummyContext, DummyContext>(options) }
 
+  /// Creates the strategy with the given options and the struct return (sret)
+  /// analysis that suits the given ISA.
   new(isa: ISA, options: CFGRecoveryOptions) =
     { inherit CFGRecovery<DummyContext, DummyContext>(isa, options) }
 
+  /// Creates the strategy with the given struct return analysis and options,
+  /// along with the default analyses for the rest.
   new(sretAnalysis: ISRetAnalyzable<DummyContext, DummyContext>,
       options: CFGRecoveryOptions) =
     { inherit CFGRecovery<DummyContext, DummyContext>(sretAnalysis, options) }
 
+  /// Creates the strategy with the given analyses and options.
   new(summarizer,
       jmptblAnalysis,
       sretAnalysis,

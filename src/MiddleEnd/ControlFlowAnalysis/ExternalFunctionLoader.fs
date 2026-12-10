@@ -22,6 +22,8 @@
   SOFTWARE.
 *)
 
+/// Provides what the CFG recovery knows of the well-known external functions,
+/// such as whether they return, for each file format.
 module B2R2.MiddleEnd.ControlFlowAnalysis.ExternalFunctionLoader
 
 open System.Collections.Generic

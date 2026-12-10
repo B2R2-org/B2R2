@@ -945,7 +945,10 @@ module private EVMCFGRecovery =
     | EndGapAnalysis ->
       Terminator.impossible ()
 
-
+/// Represents the CFG recovery strategy for EVM bytecode, which follows the
+/// stack through a data-flow analysis to resolve the jumps whose targets come
+/// off the stack. The given callback finds the functions to analyze again
+/// once every builder is done.
 type EVMCFGRecovery(fnCallback) as this =
   let syscallAnalysis = SyscallAnalysis()
 
@@ -1026,6 +1029,8 @@ type EVMCFGRecovery(fnCallback) as this =
 
     member _.FindCandidatesForPostProcessing builders = fnCallback builders
 
+  /// Creates the strategy with a callback that finds no function to analyze
+  /// again.
   new() =
     let fnCallback _ = [||] (* Does nothing. *)
     EVMCFGRecovery(fnCallback)

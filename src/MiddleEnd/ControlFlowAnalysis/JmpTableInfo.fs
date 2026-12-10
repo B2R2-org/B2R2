@@ -28,7 +28,22 @@ open B2R2
 open B2R2.FrontEnd
 open B2R2.FrontEnd.BinFile
 
+/// <namespacedoc>
+///   <summary>
+///   Contains the CFG recovery engine of B2R2's middle-end, which builds the
+///   control-flow graphs of <c>B2R2.MiddleEnd.ControlFlowGraph</c> from a
+///   binary. A task manager runs one builder per function in parallel; each
+///   builder grows its function's CFG by processing CFG actions, and leaves
+///   every decision along the way to a pluggable building strategy. The
+///   namespace offers the builders, their contexts, and the interfaces a
+///   strategy implements, while the strategies themselves live one level down,
+///   in <c>B2R2.MiddleEnd.ControlFlowAnalysis.Strategies</c>.
+///   </summary>
+/// </namespacedoc>
+///
+/// <summary>
 /// Represents jump table information.
+/// </summary>
 type JmpTableInfo =
   { /// The address of the indirect branch instruction corresponding to the jump
     /// table.

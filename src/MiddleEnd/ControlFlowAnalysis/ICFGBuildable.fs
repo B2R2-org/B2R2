@@ -89,6 +89,8 @@ type ICFGBuildable<'FnCtx, 'GlCtx> =
   /// The given provider resets the user context.
   abstract Reset: IContextProvidable<'FnCtx, 'GlCtx> -> unit
 
+/// Represents whether the task manager has ever scheduled a builder, which it
+/// may never do for a function that the recovery is not asked to build.
 and CFGBuilderActivation =
   /// The builder has been once scheduled (i.e., activated).
   | Activated
@@ -162,5 +164,7 @@ and ICFGRevisingStrategy<'FnCtx, 'GlCtx> =
 /// candidates to build, and it is defined as part of the strategy because some
 /// strategies may want to build only a subset of the candidates.
 and RecoveryTargets =
+  /// Builds every candidate.
   | All
+  /// Builds only the functions at the given addresses.
   | Specific of Addr[]

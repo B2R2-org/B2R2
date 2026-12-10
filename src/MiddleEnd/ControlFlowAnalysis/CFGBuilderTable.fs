@@ -30,6 +30,11 @@ open B2R2.FrontEnd
 open B2R2.FrontEnd.BinFile
 open B2R2.MiddleEnd.ControlFlowAnalysis.ExternalFunctionLoader
 
+/// Represents the table of the function builders that the CFG recovery keeps,
+/// one for each function by its entry point, including the functions defined
+/// outside of the binary. The table makes the builder of a function when the
+/// function is first asked for. It is not thread-safe, so only the task
+/// manager updates it while the recovery runs.
 type CFGBuilderTable<'FnCtx, 'GlCtx>
   public(hdl, exnInfo, irBlkOptimizer, strategy, ?knowsAllEntries) =
 
@@ -345,6 +350,8 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
     | true, builder -> Ok builder
     | false, _ -> Error ErrorCase.ItemNotFound
 
+/// Represents whether every builder in the table has finished, which tells the
+/// task manager whether the recovery may end.
 and TerminationStatus<'FnCtx, 'GlCtx> =
   /// Everything is finished and there's no forcefully terminated builders.
   | AllDone

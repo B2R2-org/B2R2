@@ -42,6 +42,8 @@ type Function(entryPoint,
               jmptbls,
               isExtern) =
 
+  /// Creates a function without a CFG nor callees, as for an external
+  /// function, which has no code to build one from.
   new(entryPoint, name, noret, callers, jmptbls, isExtern) =
     let dummy = LowUIRCFG.create Persistent
     Function(entryPoint, name, dummy, noret, null, callers, jmptbls, isExtern)

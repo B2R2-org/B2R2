@@ -40,6 +40,8 @@ type CFGActionQueue(judge: IPrioritizable) =
   /// Returns the number of actions in the queue.
   member _.Count with get() = pq.Count
 
+  /// Returns the actions in the queue, along with their priorities, in no
+  /// particular order.
   member _.UnorderedItems with get() = pq.UnorderedItems
 
   /// Pushes an action to the queue.

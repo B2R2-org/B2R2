@@ -788,6 +788,8 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
         <| $"{ctx.FunctionAddress:x}: {ctx.NonReturningStatus} (w/ SSA)"
 #endif
 
+/// Provides the checks of CondAwareNoretAnalysis on the arguments that a call
+/// passes, which the CFG recovery also makes on its own.
 module CondAwareNoretAnalysis =
   /// Locally analyzes the given basic block and checks if the argument at the
   /// given location, which the call ending the block passes, is non-zero.

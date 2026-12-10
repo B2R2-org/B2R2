@@ -33,14 +33,18 @@ type ICFGAnalysis<'Fn> =
   /// Unwraps the CFG-based analysis (`'Fn`).
   abstract Unwrap: CFGAnalysisEnv<'FnCtx, 'GlCtx> -> 'Fn
 with
+  /// Chains the given CFG-based analyses, feeding the output of the first one
+  /// to the second one.
   static member inline (<+>) (a: ICFGAnalysis<_>, b: ICFGAnalysis<_>) =
     { new ICFGAnalysis<_> with
         member _.Unwrap env = a.Unwrap env >> b.Unwrap env }
 
 /// Represents the environment for a CFG-based analysis.
 and CFGAnalysisEnv<'FnCtx, 'GlCtx> =
-  { Context: CFGBuildingContext<'FnCtx, 'GlCtx> }
+  { /// The building context of the function that the analysis runs on.
+    Context: CFGBuildingContext<'FnCtx, 'GlCtx> }
 
+/// Provides functions to make and combine CFG-based analyses.
 module ICFGAnalysis =
   /// An empty CFG-based analysis, which does nothing.
   let empty =

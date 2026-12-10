@@ -129,6 +129,8 @@ type InternalFnCFGBuilder<'FnCtx, 'GlCtx>
 
   do ctx.JumpTableChannel <- jumpTableChannel
 
+  /// Creates a builder of the function at the given entry point, with a fresh
+  /// building context whose user context the given strategy creates.
   new(hdl, exnInfo, instrs, entryPoint, manager, irBlkOptimizer, strategy) =
     let name =
       match BinFileOps.tryResolveName (hdl: BinHandle).File entryPoint with

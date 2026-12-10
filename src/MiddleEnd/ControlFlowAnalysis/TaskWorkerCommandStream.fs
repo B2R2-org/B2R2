@@ -54,5 +54,7 @@ type TaskWorkerCommandStream<'FnCtx, 'GlCtx>() =
 
 /// Status of a task worker command.
 and TaskWorkerCommandStatus<'FnCtx, 'GlCtx> =
+  /// The stream is closed, and no command is left.
   | NotAvailable
+  /// A command has arrived.
   | Received of TaskWorkerCommand<'FnCtx, 'GlCtx>

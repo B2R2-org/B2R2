@@ -102,6 +102,8 @@ type TaskManager<'FnCtx, 'GlCtx>
   do initLogger numThreads
 #endif
 
+  /// Creates a task manager without an identification that finds more
+  /// functions in what the recovery builds.
   new(builders, strategy, numThreads) =
     TaskManager(builders, strategy, numThreads, None)
 
@@ -111,6 +113,10 @@ type TaskManager<'FnCtx, 'GlCtx>
   /// The global context that the recovery has built up.
   member _.GlobalContext with get(): 'GlCtx = scheduler.GlobalContext
 
+  /// Recovers the functions from the given candidate entry points, building
+  /// those that the strategy targets, and waits until the recovery is over.
+  /// This raises an AggregateException of the errors that aborted the
+  /// recovery, if any.
   member _.StartAndWait candidates =
     let candidates = Array.map builders.RegisterEntry candidates
     let targetAddrs = getInitialRecoveryAddrs candidates

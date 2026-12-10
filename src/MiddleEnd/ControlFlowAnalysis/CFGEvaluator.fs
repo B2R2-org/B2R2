@@ -22,6 +22,9 @@
   SOFTWARE.
 *)
 
+/// Provides functions that concretely evaluate the basic blocks of a CFG from
+/// a state made up for them, with which the CFG recovery finds the values that
+/// the blocks compute, such as the arguments that a call passes.
 module B2R2.MiddleEnd.ControlFlowAnalysis.CFGEvaluator
 
 open System

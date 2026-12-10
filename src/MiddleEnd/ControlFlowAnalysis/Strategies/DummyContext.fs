@@ -26,7 +26,21 @@ namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
 open B2R2.MiddleEnd.ControlFlowAnalysis
 
+/// <namespacedoc>
+///   <summary>
+///   Contains the CFG building strategies that drive the recovery engine of
+///   <c>B2R2.MiddleEnd.ControlFlowAnalysis</c>, along with the analyses they
+///   are assembled from: function identification, jump table recovery,
+///   non-returning function analysis, function summarization, and the
+///   architecture-specific rules that tell how each instruction set transfers
+///   control. <c>CFGRecovery</c> is the default strategy, and EVM has a
+///   strategy of its own.
+///   </summary>
+/// </namespacedoc>
+///
+/// <summary>
 /// Represents a dummy context.
+/// </summary>
 type DummyContext() =
   interface IResettable with
     member _.Reset() = ()

@@ -149,20 +149,34 @@ and EVMFuncUserContext() =
     verticesResumable.Remove v |> ignore
     perVertexStackPointerDelta.Remove v |> ignore
 
+  /// Returns the stack pointer difference from the entry point of the function
+  /// to its return block, once the analysis finds it.
   member _.StackPointerDiff with get() = stackPointerDiff
 
+  /// Returns the vertices that the data-flow analysis has not yet reached, so
+  /// that their processing is postponed.
   member _.PostponedVertices with get() = verticesPostponed
 
+  /// Returns the postponed vertices that the data-flow analysis has reached, so
+  /// that their processing can resume.
   member _.ResumableVertices with get() = verticesResumable
 
+  /// Returns the back edges of the CFG of the function.
   member _.BackEdges with get() = backEdges
 
+  /// Returns the stack pointer delta that each vertex makes, as far as it has
+  /// been computed.
   member _.PerVertexStackPointerDelta with get() = perVertexStackPointerDelta
 
+  /// Gets or sets the constant propagation that analyzes the function.
   member _.CP with get() = cp and set(v) = cp <- v
 
+  /// Sets the stack pointer difference from the entry point of the function to
+  /// its return block.
   member _.SetStackPointerDiff diff = stackPointerDiff <- Some diff
 
+  /// Returns the stack pointer delta that the given vertex makes, computing it
+  /// on the given state the first time it is asked for.
   member _.GetStackPointerDelta(state, v) = getStackPointerDelta state v
 
   interface IResettable with
@@ -174,6 +188,9 @@ and EVMFuncUserContext() =
       backEdges.Clear()
       stackPointerDiff <- None
 
+/// Represents the execution context that the EVM data-flow analysis tells
+/// apart at each vertex, so that the paths reaching a vertex with different
+/// stack offsets or conditions are analyzed separately.
 and EVMExeCtx =
   { /// The stack offset of the current vertex.
     StackOffset: int
