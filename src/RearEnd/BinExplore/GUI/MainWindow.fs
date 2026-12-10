@@ -36,7 +36,7 @@ open B2R2.MiddleEnd.ControlFlowAnalysis
 open B2R2.RearEnd.BinExplore
 
 type MainWindow<'FnCtx, 'GlCtx>
-  public(arbiter: Arbiter<'FnCtx, 'GlCtx>, theme, recent) as this =
+  public(arbiter: Arbiter<'FnCtx, 'GlCtx>, theme, recent, pending) as this =
   inherit HostWindow()
 
   let init () =
@@ -61,6 +61,7 @@ type MainWindow<'FnCtx, 'GlCtx>
       CFGPanPointer = None
       StatusMessage = None }
     |> Update.initializeSession arbiter
+    |> Update.openOnStart pending
 
   let rec update (msg: Message) (model: Model) =
     match msg with
@@ -80,6 +81,10 @@ type MainWindow<'FnCtx, 'GlCtx>
       Update.cancelBinaryLoad arbiter model requestID
     | DismissBinaryLoad requestID ->
       Update.dismissBinaryLoad model requestID
+    | BinaryTargetResolved(requestID, resolution) ->
+      Update.binaryTargetResolved arbiter model requestID resolution
+    | ChooseSlice(requestID, slice) ->
+      Update.chooseSlice arbiter model requestID slice
     | OpenBinaryCompleted(requestID, info) ->
       Update.openBinaryCompleted arbiter model requestID info
     | OpenBinaryFailed(requestID, reason) ->

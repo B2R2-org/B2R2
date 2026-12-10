@@ -25,6 +25,7 @@
 namespace B2R2.RearEnd.BinExplore.GUI
 
 open B2R2
+open B2R2.FrontEnd.BinFile
 open B2R2.RearEnd.Visualization
 open B2R2.RearEnd.BinExplore
 
@@ -38,6 +39,10 @@ type Message =
   | CancelBinaryLoad of System.Guid
   /// Removes a failed file from the opened-binary list.
   | DismissBinaryLoad of System.Guid
+  /// Message emitted when what opening a requested file comes to is told.
+  | BinaryTargetResolved of requestID: System.Guid * TargetResolution
+  /// Opens the given slice of a universal binary whose slice is to choose.
+  | ChooseSlice of requestID: System.Guid * FatSlice
   /// Message emitted when binary loading has finished.
   | OpenBinaryCompleted of requestID: System.Guid * BinaryInfo
   /// Message emitted when binary loading failed.

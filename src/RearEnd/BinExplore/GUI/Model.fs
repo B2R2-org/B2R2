@@ -26,6 +26,7 @@ namespace B2R2.RearEnd.BinExplore.GUI
 
 open System
 open System.IO
+open B2R2.FrontEnd.BinFile
 open B2R2.RearEnd.BinExplore
 
 /// Represents the state of the main view.
@@ -70,14 +71,26 @@ and TabDragState =
     Tab: Tab }
 
 module Model =
+  /// Returns the name of the given slice of a universal binary in brackets,
+  /// set apart by a space, or nothing when there is no slice.
+  let getSliceTag (slice: FatSlice option) =
+    match slice with
+    | Some slice -> $" [{slice.ArchName}]"
+    | None -> ""
+
+  /// Returns the file name of the given binary, tagged with its slice when it
+  /// is one of a universal binary.
+  let getBinaryName (info: BinaryInfo) =
+    Path.GetFileName info.Target.Path + getSliceTag info.Target.Slice
+
   let getBinaryLabel id (model: Model) =
     match Map.tryFind id model.Binaries with
     | Some binary ->
       let path = binary.Info.Target.Path
-      let name = Path.GetFileName path
+      let name = getBinaryName binary.Info
       let duplicated =
         model.Binaries |> Map.exists (fun otherID other ->
-          let otherName = Path.GetFileName other.Info.Target.Path
+          let otherName = getBinaryName other.Info
           otherID <> id
           && StringComparer.OrdinalIgnoreCase.Equals(otherName, name))
       if duplicated then $"{name} - {Path.GetDirectoryName path}"

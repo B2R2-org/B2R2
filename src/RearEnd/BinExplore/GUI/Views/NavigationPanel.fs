@@ -34,6 +34,8 @@ open Avalonia.Media
 open Avalonia.FuncUI
 open Avalonia.FuncUI.DSL
 open Avalonia.FuncUI.Types
+open B2R2.FrontEnd.BinFile
+open B2R2.RearEnd.BinExplore
 
 let [<Literal>] private HeaderHeight = 28.0
 
@@ -122,12 +124,48 @@ let private loadingStatus request =
   match request.State with
   | Queued ->
     "Queued", request.Path
-  | LoadingBinary ->
+  | ResolvingTarget | LoadingBinary ->
     "Loading", request.Path
+  | ChoosingSlice _ ->
+    "", request.Path
   | LoadCanceled ->
     "Canceled", request.Path
   | BinaryLoadState.LoadFailed reason ->
     "Failed", $"{request.Path}\n{reason}"
+
+let private isOpenSlice (model: Model) path slice =
+  let target: BinaryTarget = { Path = path; Slice = Some slice }
+  model.Binaries.Values |> Seq.exists (fun binary ->
+    BinaryTarget.comparer.Equals(binary.Info.Target, target))
+
+(* A slice already open is told apart, and choosing it selects it again. *)
+let private sliceItemView model dispatch (request: BinaryLoad) slice =
+  let name = slice.ArchName
+  MenuItem.create [
+    MenuItem.header (
+      if isOpenSlice model request.Path slice then $"{name} (open)" else name)
+    MenuItem.isEnabled (Option.isSome slice.ISA)
+    MenuItem.onClick (fun _ ->
+      dispatch (ChooseSlice(request.RequestID, slice)))
+  ]
+
+(* The slices are listed in a menu off the row rather than under it, since a
+   row is all the height the list gives a load. *)
+let private chooseSliceView model dispatch request (slices: FatSlice[]) =
+  Button.create [
+    Button.content "Choose a slice \u25BE"
+    Button.padding (4.0, 0.0, 4.0, 0.0)
+    Button.fontSize model.Theme.Font.Scale.XSmall
+    Button.foreground model.Theme.Text.Highlight
+    Button.background model.Theme.Common.Transparent
+    Button.flyout (
+      MenuFlyout.create [
+        MenuFlyout.viewItems [
+          for slice in slices do
+            sliceItemView model dispatch request slice
+        ]
+      ])
+  ]
 
 let private loadActionsView model dispatch request =
   let request: BinaryLoad = request
@@ -139,8 +177,11 @@ let private loadActionsView model dispatch request =
     StackPanel.orientation Orientation.Horizontal
     StackPanel.children [
       match request.State with
-      | Queued | LoadingBinary ->
+      | Queued | ResolvingTarget | LoadingBinary ->
         loadActionView model "Cancel" cancel dispatch
+      | ChoosingSlice slices ->
+        chooseSliceView model dispatch request slices
+        loadActionView model "\u00D7" dismiss dispatch
       | BinaryLoadState.LoadFailed _ | LoadCanceled ->
         loadActionView model "Retry" retry dispatch
         loadActionView model "\u00D7" dismiss dispatch
@@ -157,7 +198,8 @@ let private loadingRowView model dispatch request =
     ToolTip.tip (filePathView tooltip)
     Grid.children [
       TextBlock.create [
-        TextBlock.text (Path.GetFileName request.Path)
+        TextBlock.text (
+          Path.GetFileName request.Path + Model.getSliceTag request.Slice)
         TextBlock.foreground model.Theme.Text.Muted
         TextBlock.fontSize model.Theme.Font.Scale.Small
         TextBlock.verticalAlignment VerticalAlignment.Center

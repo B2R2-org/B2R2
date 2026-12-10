@@ -208,7 +208,9 @@ let private tabLabelView model pane tab =
   let title =
     match Map.tryFind tab.BinaryID model.Binaries with
     | Some binary ->
-      $"{shortFileName binary.Info.Target.Path} - {tab.Title}"
+      let target = binary.Info.Target
+      let tag = Model.getSliceTag target.Slice
+      $"{shortFileName target.Path}{tag} - {tab.Title}"
     | None ->
       tab.Title
   TextBlock.create [
@@ -241,8 +243,11 @@ let private tabButtonView paneID model dispatch tab =
 let private tabContentView paneID pane model dispatch (tab: Tab) =
   let tooltip =
     match Map.tryFind tab.BinaryID model.Binaries with
-    | Some binary -> $"{binary.Info.Target.Path}\n{tab.Title}"
-    | None -> tab.Title
+    | Some binary ->
+      let target = binary.Info.Target
+      $"{target.Path}{Model.getSliceTag target.Slice}\n{tab.Title}"
+    | None ->
+      tab.Title
   StackPanel.create [
     StackPanel.orientation Orientation.Horizontal
     StackPanel.children [

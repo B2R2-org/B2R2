@@ -28,10 +28,14 @@ module B2R2.RearEnd.BinExplore.GUI
 open System
 open Avalonia
 
-let start arbiter useDarkTheme =
+/// Starts the GUI over the given arbiter, opening the given files once it is
+/// shown, which is how a universal binary named on the command line gets the
+/// slice of it to open asked about.
+let start arbiter useDarkTheme pending =
   let builder =
     AppBuilder
-      .Configure<GUI.App<_, _>>(fun () -> GUI.App(arbiter, useDarkTheme))
+      .Configure<GUI.App<_, _>>(fun () ->
+        GUI.App(arbiter, useDarkTheme, pending))
       .UsePlatformDetect()
       .UseSkia()
   let builder =

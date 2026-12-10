@@ -50,24 +50,29 @@ let private brewWithProgress (brew: unit -> BinaryBrew<_, _>) =
   brew.RecoveryFailures |> Array.iter reportFailure
   brew
 
-let private openFile (arbiter: Arbiter<_, _>) file =
-  arbiter.ResolveTarget file
-  |> BinaryTarget.toResult
-  |> Result.bind arbiter.AddBinary
+let private openResolved (arbiter: Arbiter<_, _>) file resolution =
+  match BinaryTarget.toResult resolution |> Result.bind arbiter.AddBinary with
+  | Ok() ->
+    ()
+  | Error reason ->
+    Console.Error.WriteLine $"[!] Failed to open {file}: {reason}"
 
-let private loadAllFiles arbiter files =
-  for file in files do
-    match openFile arbiter file with
-    | Ok() ->
-      ()
-    | Error reason ->
-      Console.Error.WriteLine $"[!] Failed to open {file}: {reason}"
+(* The GUI asks which slice to open of a universal binary of several, so such
+   a file is handed over to it rather than given up on. *)
+let private openOrDefer (arbiter: Arbiter<_, _>) useGUI file =
+  match arbiter.ResolveTarget file with
+  | Ambiguous _ when useGUI ->
+    Some file
+  | resolution ->
+    openResolved arbiter file resolution
+    None
 
 let private startServerAndUI files (opts: BinExploreOpts) loader =
   let arbiter = Arbiter(loader, opts.LogFile)
-  loadAllFiles arbiter files
+  let deferred =
+    files |> Seq.choose (openOrDefer arbiter opts.UseGUI) |> List.ofSeq
   if opts.UseGUI then
-    GUI.start arbiter opts.UseDarkTheme
+    GUI.start arbiter opts.UseDarkTheme deferred
     |> ignore
   else
     let cmdStore = CLI.spec |> CmdStore
