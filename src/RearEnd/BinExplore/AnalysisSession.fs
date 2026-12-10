@@ -37,19 +37,16 @@ type AnalysisSession<'FnCtx, 'GlCtx>
 
   let binaries = Dictionary<BinaryID, BinaryBrew<'FnCtx, 'GlCtx>>()
 
-  let paths =
-    let comparer =
-      if OperatingSystem.IsWindows() then StringComparer.OrdinalIgnoreCase
-      else StringComparer.Ordinal
-    Dictionary<string, BinaryInfo>(comparer)
+  let targets = Dictionary<BinaryTarget, BinaryInfo>(BinaryTarget.comparer)
 
   let binaryOrder = ResizeArray<BinaryInfo>()
 
   let mutable currentBinaryID = None
 
-  let tryFindInfo path =
+  let tryFindInfo (target: BinaryTarget) =
     try
-      match paths.TryGetValue(Path.GetFullPath path) with
+      let target = { target with Path = Path.GetFullPath target.Path }
+      match targets.TryGetValue target with
       | true, info -> Some info
       | false, _ -> None
     with :? ArgumentException ->
@@ -67,48 +64,47 @@ type AnalysisSession<'FnCtx, 'GlCtx>
   member _.CurrentBinary with get() =
     currentBinaryID |> Option.map (fun id -> binaries[id])
 
-  /// Looks up the identity associated with a normalized file path.
-  member _.TryFindInfo(path) = tryFindInfo path
+  /// Looks up the identity associated with a binary to open.
+  member _.TryFindInfo(target) = tryFindInfo target
 
   /// Registers a completed load on the session's owning thread.
-  member _.RegisterBinary(path, brew) =
-    match paths.TryGetValue path with
+  member _.RegisterBinary(target, brew) =
+    match targets.TryGetValue target with
     | true, info ->
       currentBinaryID <- Some info.BinaryID
       info
     | false, _ ->
-      let info = { BinaryID = BinaryID.Create(); Path = path }
+      let info = { BinaryID = BinaryID.Create(); Target = target }
       binaries[info.BinaryID] <- brew
-      paths[path] <- info
+      targets[target] <- info
       binaryOrder.Add info
       currentBinaryID <- Some info.BinaryID
       info
 
   /// Opens and selects a binary, reusing its identity if already loaded.
-  member this.OpenBinary(path) =
+  member this.OpenBinary(target: BinaryTarget) =
     try
-      let path = Path.GetFullPath path
-      match paths.TryGetValue path with
+      let target = { target with Path = Path.GetFullPath target.Path }
+      match targets.TryGetValue target with
       | true, info ->
         currentBinaryID <- Some info.BinaryID
         Ok info
       | false, _ ->
-        let brew = brewLoader.LoadBrew(path, CancellationToken.None)
-        Ok(this.RegisterBinary(path, brew))
+        let brew = brewLoader.LoadBrew(target, CancellationToken.None)
+        Ok(this.RegisterBinary(target, brew))
     with e ->
       Error e.Message
 
   /// Opens and selects a binary for callers that do not need its identity.
-  member this.AddBinary(path) =
-    this.OpenBinary(path) |> Result.map ignore
+  member this.AddBinary(target) =
+    this.OpenBinary(target) |> Result.map ignore
 
-  /// Checks if a binary instance with the given file path is present in the
-  /// session.
-  member _.HasBinary path = tryFindInfo path |> Option.isSome
+  /// Checks if the given binary is present in the session.
+  member _.HasBinary target = tryFindInfo target |> Option.isSome
 
-  /// Looks up a binary by path without changing the current selection.
-  member _.TryFindBinary path =
-    tryFindInfo path |> Option.map (fun info -> binaries[info.BinaryID])
+  /// Looks up a binary without changing the current selection.
+  member _.TryFindBinary target =
+    tryFindInfo target |> Option.map (fun info -> binaries[info.BinaryID])
 
   /// Looks up a binary by identity without changing the current selection.
   member _.TryGetBinary(id) =
@@ -125,5 +121,10 @@ type AnalysisSession<'FnCtx, 'GlCtx>
       Error $"Binary ({id}) is not loaded."
 
 and IBrewLoadable<'FnCtx, 'GlCtx> =
+  /// Tells what opening the file at the given path comes to, which for a
+  /// universal binary may be a slice still to choose.
+  abstract Resolve: path: string -> TargetResolution
+
+  /// Loads the given binary.
   abstract LoadBrew:
-    path: string * CancellationToken -> BinaryBrew<'FnCtx, 'GlCtx>
+    target: BinaryTarget * CancellationToken -> BinaryBrew<'FnCtx, 'GlCtx>

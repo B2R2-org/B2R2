@@ -180,6 +180,7 @@
     <Compile Include="WasmBinFile.fs" />
     <Compile Include="ELFBinFile.fs" />
     <Compile Include="ELFWriter.fs" />
+    <Compile Include="FatSlice.fs" />
     <Compile Include="MachBinFile.fs" />
     <Compile Include="MachWriter.fs" />
     <Compile Include="PythonBinFile.fs" />

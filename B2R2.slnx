@@ -95,6 +95,7 @@
   <Project Path="src/RearEnd/Assembler/B2R2.RearEnd.Assembler.fsproj" />
   <Project Path="src/RearEnd/BinScan/B2R2.RearEnd.BinScan.fsproj" />
   <Project Path="src/RearEnd/BinDisasm/B2R2.RearEnd.BinDisasm.fsproj" />
+  <Project Path="src/RearEnd/BinExplore.Tests/B2R2.RearEnd.BinExplore.Tests.fsproj" />
   <Project Path="src/RearEnd/BinExplore/B2R2.RearEnd.BinExplore.fsproj" />
   <Project Path="src/RearEnd/BinQL.Tests/B2R2.RearEnd.BinQL.Tests.fsproj" />
   <Project Path="src/RearEnd/BinQL/B2R2.RearEnd.BinQL.fsproj" />

@@ -25,10 +25,51 @@
 namespace B2R2.FrontEnd.Tests
 
 open System
+open System.Buffers.Binary
 open B2R2
 open B2R2.FrontEnd
 open B2R2.FrontEnd.BinFile
 open Microsoft.VisualStudio.TestTools.UnitTesting
+
+/// Builds universal binaries of x86-64 slices, each a bare Mach-O header of a
+/// given CPU subtype with no load commands, so that no fixture is needed.
+module private FatImage =
+  let [<Literal>] SliceSize = 0x100
+
+  let [<Literal>] X64 = 0x01000007u
+
+  let writeBE (bytes: byte[]) offset (v: uint32) =
+    BinaryPrimitives.WriteUInt32BigEndian(Span(bytes, offset, 4), v)
+
+  let writeLE (bytes: byte[]) offset (v: uint32) =
+    BinaryPrimitives.WriteUInt32LittleEndian(Span(bytes, offset, 4), v)
+
+  let writeEntry bytes i offset subtype =
+    let entry = 8 + 20 * i
+    writeBE bytes entry X64
+    writeBE bytes (entry + 4) subtype
+    writeBE bytes (entry + 8) (uint32 offset)
+    writeBE bytes (entry + 12) 32u
+
+  let writeHeader bytes offset subtype =
+    writeLE bytes offset 0xfeedfacfu
+    writeLE bytes (offset + 4) X64
+    writeLE bytes (offset + 8) subtype
+    writeLE bytes (offset + 12) 2u (* MH_EXECUTE *)
+
+  let writeSlice bytes i subtype =
+    let offset = SliceSize * (i + 1)
+    writeEntry bytes i offset subtype
+    writeHeader bytes offset subtype
+
+  /// Returns the bytes of a universal binary whose slices are of the given
+  /// subtypes, the one at index i sitting at (i + 1) * 0x100.
+  let ofSubtypes (subtypes: uint32[]) =
+    let bytes = Array.zeroCreate (SliceSize * (subtypes.Length + 1))
+    writeBE bytes 0 0xcafebabeu
+    writeBE bytes 4 (uint32 subtypes.Length)
+    subtypes |> Array.iteri (writeSlice bytes)
+    bytes
 
 [<TestClass>]
 type BinHandleTests() =
@@ -139,6 +180,22 @@ type BinHandleTests() =
     Assert.AreEqual<FileFormat>(FileFormat.RawBinary, raw.File.Format)
     Assert.AreEqual<Addr>(0x1000UL, raw.File.BaseAddress)
     CollectionAssert.AreEqual(fragment, raw.ReadBytes(0x1000UL, 2))
+
+  (* Two slices may share an ISA, as x86_64 and x86_64h (subtype 8) do. Looking
+     a slice up by ISA lands on the first of them, so only its index picks out
+     the second. *)
+  [<TestMethod>]
+  member _.``[BinHandle] FAT slice loads by its index test``() =
+    let path = IO.Path.GetTempFileName()
+    try
+      IO.File.WriteAllBytes(path, FatImage.ofSubtypes [| 3u; 8u |])
+      let byISA = BinHandle.LoadFile(path, isa)
+      let byIndex = BinHandle.LoadFatSlice(path, 1)
+      Assert.AreEqual<uint64>(0x100UL, byISA.File.RawBytesOffset)
+      Assert.AreEqual<uint64>(0x200UL, byIndex.File.RawBytesOffset)
+      Assert.AreEqual<string>(path, byIndex.File.Path)
+    finally
+      IO.File.Delete path
 
   [<TestMethod>]
   member _.``[BinHandle] read bytes within the image test``() =

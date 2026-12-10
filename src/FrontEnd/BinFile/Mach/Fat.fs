@@ -80,10 +80,12 @@ let parseArchs (bytes: byte[]) =
         else readFatArch span reader offset
     archs
 
+(* A slice B2R2 has no ISA for matches no ISA, which leaves the slices after it
+   to be looked at rather than giving up on the whole file. *)
 let private matchingISA (isa: ISA) fatArch =
-  let arch, wordSize =
-    CPUType.toArchWordSizeTuple fatArch.CPUType fatArch.CPUSubType
-  isa.Arch = arch && isa.WordSize = wordSize
+  match CPUType.tryToArchWordSizeTuple fatArch.CPUType fatArch.CPUSubType with
+  | Some(arch, wordSize) -> isa.Arch = arch && isa.WordSize = wordSize
+  | None -> false
 
 /// Parses the FAT binary header and returns the `FatArch` record that matches
 /// the given ISA.
@@ -91,3 +93,10 @@ let parseArch bytes isa =
   parseArchs bytes
   |> Array.tryFind (matchingISA isa)
   |> function Some arch -> arch | None -> raise InvalidISAException
+
+/// Parses the FAT binary header and returns the `FatArch` record at the given
+/// index of its table of architectures.
+let parseArchAt bytes index =
+  match parseArchs bytes |> Array.tryItem index with
+  | Some arch -> arch
+  | None -> invalidArg (nameof index) "No slice at the given index."

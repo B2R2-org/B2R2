@@ -8,6 +8,8 @@
     <Compile Include="Config.fs" />
     <Compile Include="CancellableStrategy.fs" />
     <Compile Include="BinaryID.fs" />
+    <Compile Include="BinaryTarget.fs" />
+    <Compile Include="RecentBinary.fs" />
     <Compile Include="BinaryInfo.fs" />
     <Compile Include="SessionSnapshot.fs" />
     <Compile Include="IBinarySource.fs" />

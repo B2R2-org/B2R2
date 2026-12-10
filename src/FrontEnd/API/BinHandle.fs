@@ -40,16 +40,12 @@ open type FileFormat
 /// to parse/lift instructions from the binary through <see
 /// cref='T:B2R2.FrontEnd.LiftingUnit'/>.
 /// </summary>
-type BinHandle private(path, bytes, fmt, isa, baseAddrOpt, osOpt, dbgOpt) =
+type BinHandle private(isa, osOpt, loadFile) =
   let regFactory = ArchSupport.createRegisterFactory isa
 
-  let binFile =
-    match dbgOpt with
-    | None ->
-      FileFactory.load path bytes fmt isa regFactory baseAddrOpt
-    | Some dbg ->
-      let loadWith = FileFactory.loadWithDebugFile path bytes fmt isa
-      loadWith regFactory baseAddrOpt dbg
+  (* How the file is made out of its bytes is the factory's to say, which is
+     what lets one of them pick a slice of a universal binary by its index. *)
+  let binFile: IBinFile = loadFile regFactory
 
   (* A file that names the OS it was built for is believed, and naming the bare
      machine counts as naming one. Only an image saying nothing at all, which is
@@ -198,6 +194,10 @@ type BinHandle private(path, bytes, fmt, isa, baseAddrOpt, osOpt, dbgOpt) =
      name can, so every entry point below states it: Load*File* detects the
      format, LoadRawImage does not. *)
 
+  static member private Create(path, bytes, fmt, isa, baseAddrOpt, osOpt) =
+    let load regs = FileFactory.load path bytes fmt isa regs baseAddrOpt
+    BinHandle(isa, osOpt, load)
+
   /// <summary>
   /// Reads the file at the given path and loads it, detecting its file format
   /// and rebasing it to the given base address (baseAddrOpt) when one is given.
@@ -212,7 +212,7 @@ type BinHandle private(path, bytes, fmt, isa, baseAddrOpt, osOpt, dbgOpt) =
   static member LoadFile(path: string, isa, baseAddrOpt) =
     let bytes = File.ReadAllBytes path
     let struct (fmt, isa) = FormatDetector.identify bytes isa
-    BinHandle(path, bytes, fmt, isa, baseAddrOpt, None, None)
+    BinHandle.Create(path, bytes, fmt, isa, baseAddrOpt, None)
 
   /// <summary>
   /// Reads the file at the given path and loads it together with the debug
@@ -235,7 +235,8 @@ type BinHandle private(path, bytes, fmt, isa, baseAddrOpt, osOpt, dbgOpt) =
   static member LoadFile(path: string, isa, baseAddrOpt, debugPath: string) =
     let bytes = File.ReadAllBytes path
     let struct (fmt, isa) = FormatDetector.identify bytes isa
-    BinHandle(path, bytes, fmt, isa, baseAddrOpt, None, Some debugPath)
+    let loadWith = FileFactory.loadWithDebugFile path bytes fmt isa
+    BinHandle(isa, None, fun regs -> loadWith regs baseAddrOpt debugPath)
 
   /// <summary>
   /// Reads the file at the given path and loads it, detecting its file format.
@@ -262,6 +263,28 @@ type BinHandle private(path, bytes, fmt, isa, baseAddrOpt, osOpt, dbgOpt) =
     BinHandle.LoadFile(path, defaultISA, None)
 
   /// <summary>
+  /// Reads the universal (FAT) Mach-O binary at the given path and loads the
+  /// slice at the given index of its table of architectures, which <see
+  /// cref='T:B2R2.FrontEnd.BinFile.FatSlice'/> lists. Two slices may share an
+  /// ISA, as x86_64 and x86_64h do, so the index rather than an ISA is what
+  /// picks one out. Raises <see cref='T:B2R2.InvalidISAException'/> when B2R2
+  /// has no ISA for the slice, and <see cref='T:System.ArgumentException'/>
+  /// when the index names no slice.
+  /// </summary>
+  /// <param name="path">The path of the universal binary.</param>
+  /// <param name="index">The index of the slice to load.</param>
+  /// <returns>
+  /// Returns a new BinHandle.
+  /// </returns>
+  static member LoadFatSlice(path: string, index: int) =
+    let bytes = File.ReadAllBytes path
+    match (FatSlice.parseAt bytes index).ISA with
+    | Some isa ->
+      BinHandle(isa, None, FileFactory.loadFatSlice path bytes index)
+    | None ->
+      raise InvalidISAException
+
+  /// <summary>
   /// Loads a byte array holding the whole content of a binary file, detecting
   /// its file format and rebasing it to the given base address (baseAddrOpt)
   /// when one is given. This is the in-memory counterpart of <see
@@ -276,7 +299,7 @@ type BinHandle private(path, bytes, fmt, isa, baseAddrOpt, osOpt, dbgOpt) =
   /// </returns>
   static member LoadFileBytes(bytes: byte[], isa, baseAddrOpt) =
     let struct (fmt, isa) = FormatDetector.identify bytes isa
-    BinHandle("", bytes, fmt, isa, baseAddrOpt, None, None)
+    BinHandle.Create("", bytes, fmt, isa, baseAddrOpt, None)
 
   /// <summary>
   /// Loads a byte array holding the whole content of a binary file, detecting
@@ -305,7 +328,7 @@ type BinHandle private(path, bytes, fmt, isa, baseAddrOpt, osOpt, dbgOpt) =
   /// Returns a new BinHandle.
   /// </returns>
   static member LoadRawImage(bytes: byte[], isa, baseAddr: Addr, os: OS) =
-    BinHandle("", bytes, RawBinary, isa, Some baseAddr, Some os, None)
+    BinHandle.Create("", bytes, RawBinary, isa, Some baseAddr, Some os)
 
   /// <summary>
   /// Loads a byte array as a raw image based at 0UL, for the given target OS.
@@ -319,7 +342,7 @@ type BinHandle private(path, bytes, fmt, isa, baseAddrOpt, osOpt, dbgOpt) =
   /// Returns a new BinHandle.
   /// </returns>
   static member LoadRawImage(bytes: byte[], isa, os: OS) =
-    BinHandle("", bytes, RawBinary, isa, None, Some os, None)
+    BinHandle.Create("", bytes, RawBinary, isa, None, Some os)
 
   /// <summary>
   /// Loads a byte array as a raw image based at 0UL, with no target OS. No
@@ -333,7 +356,7 @@ type BinHandle private(path, bytes, fmt, isa, baseAddrOpt, osOpt, dbgOpt) =
   /// Returns a new BinHandle.
   /// </returns>
   static member LoadRawImage(bytes: byte[], isa) =
-    BinHandle("", bytes, RawBinary, isa, None, None, None)
+    BinHandle.Create("", bytes, RawBinary, isa, None, None)
 
   /// <summary>
   /// Loads an empty image, over which no read can succeed. Useful when only the
@@ -346,7 +369,7 @@ type BinHandle private(path, bytes, fmt, isa, baseAddrOpt, osOpt, dbgOpt) =
   /// Returns a new BinHandle.
   /// </returns>
   static member LoadEmpty(isa) =
-    BinHandle("", [||], RawBinary, isa, None, None, None)
+    BinHandle.Create("", [||], RawBinary, isa, None, None)
 
   /// Gets a new instance of lifting unit.
   member _.NewLiftingUnit() =

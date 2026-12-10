@@ -43,9 +43,7 @@ type MachEmitterTests() =
     if Header.IsFat bytes then
       Fat.parseArchs bytes
       |> Array.map (fun fatArch ->
-        let arch, wordSize =
-          CPUType.toArchWordSizeTuple fatArch.CPUType fatArch.CPUSubType
-        ISA(arch, Endian.Little, wordSize))
+        CPUType.toISA fatArch.CPUType fatArch.CPUSubType Endian.Little)
     else
       [| ISA(Architecture.Intel, Endian.Little, WordSize.Bit64) |]
 

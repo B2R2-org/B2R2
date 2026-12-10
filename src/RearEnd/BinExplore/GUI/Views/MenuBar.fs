@@ -28,6 +28,7 @@ open Avalonia.FuncUI.DSL
 open Avalonia.Controls
 open Avalonia.Controls.Primitives
 open Avalonia.Platform.Storage
+open B2R2.RearEnd.BinExplore
 
 let private tryGetHostTopLevel (source: obj) =
   match source with
@@ -68,12 +69,13 @@ let private menuRecent model dispatch =
     MenuItem.foreground model.Theme.Menu.ItemForeground
     MenuItem.isEnabled (not model.RecentBinaries.IsEmpty)
     MenuItem.viewItems (
-      model.RecentBinaries |> List.map (fun path ->
+      model.RecentBinaries |> List.map (fun recent ->
+        let name = RecentBinary.toString recent
         MenuItem.create [
-          MenuItem.header (TextBlock.create [ TextBlock.text path ])
+          MenuItem.header (TextBlock.create [ TextBlock.text name ])
           MenuItem.background model.Theme.Menu.ItemBackground
           MenuItem.foreground model.Theme.Menu.ItemForeground
-          MenuItem.onClick (fun _ -> dispatch (OpenBinaries [ path ]))
+          MenuItem.onClick (fun _ -> dispatch (OpenRecentBinary recent))
         ]))
   ]
 

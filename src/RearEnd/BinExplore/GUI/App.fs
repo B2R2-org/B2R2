@@ -31,7 +31,7 @@ open B2R2.MiddleEnd.ControlFlowAnalysis
 open B2R2.RearEnd.BinExplore
 
 type App<'FnCtx, 'GlCtx>
-  public(arbiter: Arbiter<'FnCtx, 'GlCtx>, useDarkTheme) =
+  public(arbiter: Arbiter<'FnCtx, 'GlCtx>, useDarkTheme, pending) =
   inherit Application()
 
   let preferences = UserPreferences.load preferencePath
@@ -50,6 +50,6 @@ type App<'FnCtx, 'GlCtx>
     match this.ApplicationLifetime with
     | :? IClassicDesktopStyleApplicationLifetime as desktopLifetime ->
       let recent = UserPreferences.recentBinaries preferences
-      desktopLifetime.MainWindow <- MainWindow(arbiter, theme, recent)
+      desktopLifetime.MainWindow <- MainWindow(arbiter, theme, recent, pending)
     | _ ->
       ()

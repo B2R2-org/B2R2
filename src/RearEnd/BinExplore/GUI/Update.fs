@@ -61,39 +61,74 @@ let private deferHexdumpScrollCmd tabID offsetY: Elmish.Cmd<Message> =
       DispatcherPriority.Background
     ))
 
-let private startLoadWorkflowCmd (arbiter: Arbiter<_, _>) request =
-  let request: BinaryLoad = request
+let private isUnderway (request: BinaryLoad) =
+  match request.State with
+  | ResolvingTarget | LoadingBinary -> true
+  | _ -> false
+
+let private updateLoad (model: Model) requestID update =
+  let loads =
+    model.BinaryLoads |> List.map (fun request ->
+      if request.RequestID = requestID then update request else request)
+  { model with BinaryLoads = loads }
+
+let private startLoadWorkflowCmd (arbiter: Arbiter<_, _>) requestID target =
   cmdOfSub (fun dispatch ->
-    let operation =
-      arbiter.OpenBinaryAsync(request.Path, requestID = request.RequestID)
+    let operation = arbiter.OpenBinaryAsync(target, requestID = requestID)
     Async.Start(async {
       try
         match! operation |> Async.AwaitTask with
         | Ok info ->
-          dispatchOnUi dispatch (OpenBinaryCompleted(request.RequestID, info))
+          dispatchOnUi dispatch (OpenBinaryCompleted(requestID, info))
         | Error reason ->
-          dispatchOnUi dispatch
-          <| OpenBinaryFailed(request.RequestID, reason)
+          dispatchOnUi dispatch (OpenBinaryFailed(requestID, reason))
       with ex ->
-        dispatchOnUi dispatch
-        <| OpenBinaryFailed(request.RequestID, ex.Message)
+        dispatchOnUi dispatch (OpenBinaryFailed(requestID, ex.Message))
     }))
 
+let private openTarget arbiter model requestID (target: BinaryTarget) =
+  let model =
+    updateLoad model requestID (fun request ->
+      { request with Slice = target.Slice; State = LoadingBinary })
+  model, startLoadWorkflowCmd arbiter requestID target
+
+(* A slice wanted by name, as one opened lately is, is opened without asking
+   as long as the file still holds it. *)
+let private resolveRequest (arbiter: Arbiter<_, _>) (request: BinaryLoad) =
+  let path = request.Path
+  match request.WantedSlice |> Option.map (BinaryTarget.choose path) with
+  | Some(Resolved _ as resolution) -> resolution
+  | _ -> arbiter.ResolveTarget path
+
+let private resolveTargetCmd arbiter (request: BinaryLoad) =
+  let requestID = request.RequestID
+  cmdOfSub (fun dispatch ->
+    Async.Start(async {
+      let resolution = resolveRequest arbiter request
+      dispatchOnUi dispatch (BinaryTargetResolved(requestID, resolution))
+    }))
+
+(* A file is looked at before it is opened, unless the slice of it to open has
+   been chosen already, since no slice of a universal binary of several is
+   opened unasked. *)
+let private startLoad arbiter model (request: BinaryLoad) =
+  match request.Slice with
+  | Some _ ->
+    let target: BinaryTarget = { Path = request.Path; Slice = request.Slice }
+    openTarget arbiter model request.RequestID target
+  | None ->
+    let model =
+      updateLoad model request.RequestID (fun request ->
+        { request with State = ResolvingTarget })
+    model, resolveTargetCmd arbiter request
+
 let private startNextBinaryLoad arbiter (model: Model) =
-  if model.BinaryLoads |> List.exists (fun r -> r.State = LoadingBinary) then
+  if model.BinaryLoads |> List.exists isUnderway then
     model, Elmish.Cmd.none
   else
     match model.BinaryLoads |> List.tryFind (fun r -> r.State = Queued) with
-    | Some request ->
-      let loads =
-        model.BinaryLoads |> List.map (fun r ->
-          if r.RequestID = request.RequestID then
-            { r with State = LoadingBinary }
-          else
-            r)
-      { model with BinaryLoads = loads }, startLoadWorkflowCmd arbiter request
-    | None ->
-      model, Elmish.Cmd.none
+    | Some request -> startLoad arbiter model request
+    | None -> model, Elmish.Cmd.none
 
 let private growBinaryList (model: Model) =
   let count = model.BinaryOrder.Length + model.BinaryLoads.Length
@@ -102,49 +137,57 @@ let private growBinaryList (model: Model) =
         model.BinaryListHeight
         |> Option.map (max (NavigationPanel.requiredHeight count)) }
 
-let private enqueueBinary (model: Model) path =
-  if String.IsNullOrWhiteSpace path then
+(* Only a file opened whole is merely selected when it is opened again. A
+   universal binary is asked about again even with a slice of it open, which
+   is how another slice of it gets opened. *)
+let private isOpenWhole path (binary: BinaryModel) =
+  let target = binary.Info.Target
+  Option.isNone target.Slice && BinaryLoad.samePath target.Path path
+
+let private enqueueRequest (model: Model) (request: BinaryLoad) =
+  let exists =
+    model.Binaries |> Map.exists (fun _ b -> isOpenWhole request.Path b)
+  let pending =
+    model.BinaryLoads |> List.tryFind (fun r ->
+      BinaryLoad.samePath r.Path request.Path)
+  match exists, pending with
+  | true, _ ->
     model
-  else
-    let request = BinaryLoad.create path
-    let exists =
-      model.Binaries |> Map.exists (fun _ b ->
-        BinaryLoad.samePath b.Info.Path request.Path)
-    let pending =
-      model.BinaryLoads |> List.tryFind (fun r ->
-        BinaryLoad.samePath r.Path request.Path)
-    match exists, pending with
-    | true, _ ->
-      model
-    | false, Some { State = BinaryLoadState.LoadFailed _ }
-    | false, Some { State = LoadCanceled } ->
-      let loads =
-        model.BinaryLoads |> List.map (fun r ->
-          if BinaryLoad.samePath r.Path request.Path then request else r)
-      { model with BinaryLoads = loads }
-    | false, Some _ ->
-      model
-    | false, None ->
-      { model with BinaryLoads = model.BinaryLoads @ [ request ] }
+  | false, Some { State = BinaryLoadState.LoadFailed _ }
+  | false, Some { State = LoadCanceled } ->
+    let loads =
+      model.BinaryLoads |> List.map (fun r ->
+        if BinaryLoad.samePath r.Path request.Path then request else r)
+    { model with BinaryLoads = loads }
+  | false, Some _ ->
+    model
+  | false, None ->
+    { model with BinaryLoads = model.BinaryLoads @ [ request ] }
+
+let private enqueueBinary model path =
+  if String.IsNullOrWhiteSpace path then model
+  else enqueueRequest model (BinaryLoad.create path)
 
 let private tryFindExistingBinary (model: Model) paths =
   paths
   |> List.tryLast
   |> Option.map BinaryLoad.create
   |> Option.bind (fun request ->
-    model.Binaries.Values |> Seq.tryFind (fun binary ->
-      BinaryLoad.samePath binary.Info.Path request.Path))
+    model.Binaries.Values |> Seq.tryFind (isOpenWhole request.Path))
 
-let private rememberBinaries paths model =
+let private rememberBinaries opened model =
   { model with
       RecentBinaries =
-        UserPreferences.record preferencePath paths model.RecentBinaries }
+        UserPreferences.record preferencePath opened model.RecentBinaries }
+
+let private rememberTarget target model =
+  rememberBinaries [ RecentBinary.ofTarget target ] model
 
 let openBinaries arbiter model paths =
   let model, selectCmd =
     match tryFindExistingBinary model paths with
     | Some binary ->
-      let model = rememberBinaries [ binary.Info.Path ] model
+      let model = rememberTarget binary.Info.Target model
       model, Elmish.Cmd.ofMsg (Message.SelectBinary binary.Info.BinaryID)
     | None ->
       model, Elmish.Cmd.none
@@ -155,13 +198,38 @@ let openBinaries arbiter model paths =
     |> startNextBinaryLoad arbiter
   model, Elmish.Cmd.batch [ selectCmd; loadCmd ]
 
+let private tryFindOpenRecent (model: Model) (recent: RecentBinary) =
+  model.Binaries.Values |> Seq.tryFind (fun binary ->
+    let opened = RecentBinary.ofTarget binary.Info.Target
+    BinaryLoad.samePath opened.FilePath recent.FilePath
+    && opened.SliceName = recent.SliceName)
+
+let private enqueueRecent arbiter model (recent: RecentBinary) =
+  let request =
+    { BinaryLoad.create recent.FilePath with WantedSlice = recent.SliceName }
+  let model = enqueueRequest model request
+  { model with StatusMessage = None }
+  |> growBinaryList
+  |> startNextBinaryLoad arbiter
+
+(* A slice opened lately is opened again at that slice without asking. *)
+let openRecentBinary arbiter model (recent: RecentBinary) =
+  match recent.SliceName, tryFindOpenRecent model recent with
+  | None, _ ->
+    openBinaries arbiter model [ recent.FilePath ]
+  | Some _, Some binary ->
+    let model = rememberBinaries [ recent ] model
+    model, Elmish.Cmd.ofMsg (Message.SelectBinary binary.Info.BinaryID)
+  | Some _, None ->
+    enqueueRecent arbiter model recent
+
 let retryBinaryLoad arbiter (model: Model) requestID =
   let loads =
     model.BinaryLoads |> List.map (fun request ->
       match request.State with
       | BinaryLoadState.LoadFailed _ | LoadCanceled
         when request.RequestID = requestID ->
-        BinaryLoad.create request.Path
+        { request with RequestID = Guid.NewGuid(); State = Queued }
       | _ ->
         request)
   { model with BinaryLoads = loads } |> startNextBinaryLoad arbiter
@@ -173,7 +241,7 @@ let cancelBinaryLoad (arbiter: Arbiter<_, _>) model requestID =
         request
       else
         match request.State with
-        | Queued ->
+        | Queued | ResolvingTarget ->
           { request with State = LoadCanceled }
         | LoadingBinary when arbiter.CancelBinaryLoad requestID ->
           { request with State = LoadCanceled }
@@ -185,11 +253,38 @@ let dismissBinaryLoad (model: Model) requestID =
   let loads =
     model.BinaryLoads |> List.filter (fun request ->
       match request.State with
-      | BinaryLoadState.LoadFailed _ | LoadCanceled ->
+      | BinaryLoadState.LoadFailed _ | LoadCanceled | ChoosingSlice _ ->
         request.RequestID <> requestID
       | _ ->
         true)
   { model with BinaryLoads = loads }, Elmish.Cmd.none
+
+(* An answer for a load no longer waiting on one, as a load canceled while the
+   file was being looked at is, is dropped. *)
+let binaryTargetResolved arbiter (model: Model) requestID resolution =
+  let isResolving (request: BinaryLoad) =
+    request.RequestID = requestID && request.State = ResolvingTarget
+  if model.BinaryLoads |> List.exists isResolving then
+    match resolution with
+    | Resolved target ->
+      openTarget arbiter model requestID target
+    | Ambiguous slices ->
+      updateLoad model requestID (fun request ->
+        { request with State = ChoosingSlice slices })
+      |> startNextBinaryLoad arbiter
+    | Unresolvable reason ->
+      updateLoad model requestID (fun request ->
+        { request with State = BinaryLoadState.LoadFailed reason })
+      |> startNextBinaryLoad arbiter
+  else
+    model, Elmish.Cmd.none
+
+let chooseSlice arbiter model requestID slice =
+  updateLoad model requestID (fun request ->
+    match request.State with
+    | ChoosingSlice _ -> { request with Slice = Some slice; State = Queued }
+    | _ -> request)
+  |> startNextBinaryLoad arbiter
 
 let private startLinearAnalysisCmd source request sections fontSize =
   cmdOfSub (fun dispatch ->
@@ -409,6 +504,14 @@ let private buildSpans (theme: Theme) (file: IBinFile) =
 let private buildHexAnnotations theme (file: IBinFile) (state: HexdumpState) =
   { state with AnnotationSpans = buildSpans theme file }
 
+(* A slice of a universal binary is named beside the format, since the file
+   alone does not say which of its slices is the one in view. *)
+let private formatOf (info: BinaryInfo) (file: IBinFile) =
+  let format = FileFormat.toString file.Format
+  match info.Target.Slice with
+  | Some slice -> $"{format} {slice.ArchName}"
+  | None -> format
+
 let private buildLoadedBinaryModel source model info =
   let binary = BinaryModel.init info
   match API.getFunctions source true,
@@ -429,8 +532,7 @@ let private buildLoadedBinaryModel source model info =
         Functions = functionItems
         Sections = sections
         Hexdump = Some hexdump
-        StatusBarState =
-          FileLoaded(info.Path, FileFormat.toString file.Format) }
+        StatusBarState = FileLoaded(info.Target.Path, formatOf info file) }
   | Error reason, _, _
   | _, Error reason, _
   | _, _, Error reason ->
@@ -486,11 +588,19 @@ let initializeSession (arbiter: Arbiter<_, _>) model =
     { model with
         Binaries = binaries
         BinaryOrder = order }
-  let paths = snapshot.Binaries |> List.rev |> List.map (fun info -> info.Path)
-  let model = rememberBinaries paths model
+  let opened =
+    snapshot.Binaries
+    |> List.rev
+    |> List.map (fun info -> RecentBinary.ofTarget info.Target)
+  let model = rememberBinaries opened model
   match snapshot.CurrentBinaryID with
   | Some id -> activateLoadedBinary arbiter model id
   | None -> model, Elmish.Cmd.none
+
+/// Opens the given files once the session is shown.
+let openOnStart paths (model: Model, cmd) =
+  if List.isEmpty paths then model, cmd
+  else model, Elmish.Cmd.batch [ cmd; Elmish.Cmd.ofMsg (OpenBinaries paths) ]
 
 let private isActiveBinaryLoad (model: Model) requestID =
   model.BinaryLoads |> List.exists (fun request ->
@@ -515,7 +625,7 @@ let openBinaryCompleted arbiter model requestID (info: BinaryInfo) =
             Binaries = Map.add id binary model.Binaries
             BinaryOrder = model.BinaryOrder @ [ id ] }
         |> growBinaryList
-    let model = rememberBinaries [ info.Path ] model
+    let model = rememberTarget info.Target model
     let model, analysisCmd = activateLoadedBinary arbiter model id
     let model, loadCmd = startNextBinaryLoad arbiter model
     model, Elmish.Cmd.batch [ analysisCmd; loadCmd ]

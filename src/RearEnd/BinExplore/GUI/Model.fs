@@ -26,6 +26,7 @@ namespace B2R2.RearEnd.BinExplore.GUI
 
 open System
 open System.IO
+open B2R2.FrontEnd.BinFile
 open B2R2.RearEnd.BinExplore
 
 /// Represents the state of the main view.
@@ -43,7 +44,7 @@ type Model =
     /// Requested files waiting, loading, or available for retry.
     BinaryLoads: BinaryLoad list
     /// Most recently opened binaries, newest first.
-    RecentBinaries: string list
+    RecentBinaries: RecentBinary list
     /// Root of the editor pane tree.
     RootPane: Pane
     /// Currently focused leaf pane.
@@ -70,16 +71,29 @@ and TabDragState =
     Tab: Tab }
 
 module Model =
+  /// Returns the name of the given slice of a universal binary in brackets,
+  /// set apart by a space, or nothing when there is no slice.
+  let getSliceTag (slice: FatSlice option) =
+    match slice with
+    | Some slice -> $" [{slice.ArchName}]"
+    | None -> ""
+
+  /// Returns the file name of the given binary, tagged with its slice when it
+  /// is one of a universal binary.
+  let getBinaryName (info: BinaryInfo) =
+    Path.GetFileName info.Target.Path + getSliceTag info.Target.Slice
+
   let getBinaryLabel id (model: Model) =
     match Map.tryFind id model.Binaries with
     | Some binary ->
-      let name = Path.GetFileName binary.Info.Path
+      let path = binary.Info.Target.Path
+      let name = getBinaryName binary.Info
       let duplicated =
         model.Binaries |> Map.exists (fun otherID other ->
-          let otherName = Path.GetFileName other.Info.Path
+          let otherName = getBinaryName other.Info
           otherID <> id
           && StringComparer.OrdinalIgnoreCase.Equals(otherName, name))
-      if duplicated then $"{name} - {Path.GetDirectoryName binary.Info.Path}"
+      if duplicated then $"{name} - {Path.GetDirectoryName path}"
       else name
     | None ->
       ""
@@ -219,7 +233,7 @@ type Model with
   member this.SelectedBinary = Model.tryGetSelectedBinary this
 
   member this.LoadedBinary =
-    this.SelectedBinary |> Option.map (fun binary -> binary.Info.Path)
+    this.SelectedBinary |> Option.map (fun binary -> binary.Info.Target.Path)
 
   member this.Functions =
     Model.getSelectedValue [] (fun binary -> binary.Functions) this

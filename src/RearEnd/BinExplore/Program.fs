@@ -50,19 +50,29 @@ let private brewWithProgress (brew: unit -> BinaryBrew<_, _>) =
   brew.RecoveryFailures |> Array.iter reportFailure
   brew
 
-let private loadAllFiles (arbiter: Arbiter<_, _>) files =
-  for file in files do
-    match arbiter.AddBinary file with
-    | Ok() ->
-      ()
-    | Error reason ->
-      Console.Error.WriteLine $"[!] Failed to open {file}: {reason}"
+let private openResolved (arbiter: Arbiter<_, _>) file resolution =
+  match BinaryTarget.toResult resolution |> Result.bind arbiter.AddBinary with
+  | Ok() ->
+    ()
+  | Error reason ->
+    Console.Error.WriteLine $"[!] Failed to open {file}: {reason}"
+
+(* The GUI asks which slice to open of a universal binary of several, so such
+   a file is handed over to it rather than given up on. *)
+let private openOrDefer (arbiter: Arbiter<_, _>) useGUI file =
+  match arbiter.ResolveTarget file with
+  | Ambiguous _ when useGUI ->
+    Some file
+  | resolution ->
+    openResolved arbiter file resolution
+    None
 
 let private startServerAndUI files (opts: BinExploreOpts) loader =
   let arbiter = Arbiter(loader, opts.LogFile)
-  loadAllFiles arbiter files
+  let deferred =
+    files |> Seq.choose (openOrDefer arbiter opts.UseGUI) |> List.ofSeq
   if opts.UseGUI then
-    GUI.start arbiter opts.UseDarkTheme
+    GUI.start arbiter opts.UseDarkTheme deferred
     |> ignore
   else
     let cmdStore = CLI.spec |> CmdStore
@@ -71,22 +81,32 @@ let private startServerAndUI files (opts: BinExploreOpts) loader =
     |> System.Console.Write
     CLI.start arbiter cmdStore
 
+/// Loads the given binary. A file whose format names no ISA, as a raw one does
+/// not, is taken to be of the given one.
+let private loadHandle isa target =
+  match target.Slice with
+  | Some slice -> BinHandle.LoadFatSlice(target.Path, slice.Index)
+  | None -> BinHandle.LoadFile(target.Path, isa, None)
+
 let private runWithBrewLoader files (opts: BinExploreOpts) =
+  let isa = opts.ISA |> Option.defaultWith (fun () -> ISA Architecture.Intel)
   match opts.ISA with
-  | EVM ->
+  | Some EVM ->
     { new IBrewLoadable<_, _> with
-        member _.LoadBrew(file, token) =
+        member _.Resolve path = BinaryTarget.resolve opts.ISA path
+        member _.LoadBrew(target, token) =
           token.ThrowIfCancellationRequested()
-          let hdl = BinHandle.LoadFile(file, opts.ISA, None)
+          let hdl = loadHandle isa target
           let cfgRecovery = Strategies.EVMCFGRecovery()
           let cfgRecovery = CancellableStrategy(cfgRecovery, token)
           brewWithProgress (fun () -> EVMBinaryBrew(hdl, cfgRecovery)) }
     |> startServerAndUI files opts
   | _ ->
     { new IBrewLoadable<_, _> with
-        member _.LoadBrew(file, token) =
+        member _.Resolve path = BinaryTarget.resolve opts.ISA path
+        member _.LoadBrew(target, token) =
           token.ThrowIfCancellationRequested()
-          let hdl = BinHandle.LoadFile(file, opts.ISA, None)
+          let hdl = loadHandle isa target
           let exnInfo = ExceptionInfo hdl
           let options = Strategies.CFGRecoveryOptions.Default
           let cfgRecovery = Strategies.CFGRecovery(hdl.ISA, options)
@@ -100,6 +120,5 @@ let private explore files opts =
 
 [<EntryPoint; System.STAThread>]
 let main args =
-  let isa = ISA Architecture.Intel (* default ISA *)
-  let opts = BinExploreOpts.Default isa
+  let opts = BinExploreOpts.Default
   CmdOpts.parseAndRun explore ToolName UsageTail BinExploreOpts.Spec opts args

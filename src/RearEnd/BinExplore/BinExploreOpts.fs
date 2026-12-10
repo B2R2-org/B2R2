@@ -47,24 +47,24 @@ type BinExploreOpts =
     /// Whether to use dark theme or light theme. This is only meaningful when
     /// UseGUI is true.
     UseDarkTheme: bool
-    /// ISA of the target binary. This is only meaningful for universal (FAT)
-    /// binaries because BinHandle will automatically detect file format by
-    /// default. When a FAT binary is given, we need to choose which ISA to use
-    /// with this option.
-    ISA: ISA
+    /// The ISA to open binaries with, which picks the slice of a universal
+    /// (FAT) binary and is what a raw binary is taken to be; every other format
+    /// names its own. None leaves the slice of a universal binary of several
+    /// to the user to choose, and takes a raw binary as x86-64.
+    ISA: ISA option
     /// Verbosity.
     Verbose: bool }
 with
   interface IVerboseOption with
     member this.IsVerbose with get() = this.Verbose
 
-  static member Default(isa: ISA) =
+  static member Default =
     { IP = "localhost"
       Port = 8282
       LogFile = None
       UseGUI = true
       UseDarkTheme = true
-      ISA = isa
+      ISA = None
       Verbose = false }
 
   static member Spec =
@@ -91,7 +91,7 @@ with
           short = "-a",
           long = "--isa",
           extra = 1,
-          callback = fun opts arg -> { opts with ISA = ISA arg[0] })
+          callback = fun opts arg -> { opts with ISA = Some(ISA arg[0]) })
       Opt(descr = noCol "Disable GUI (enabled by default)",
           long = "--no-gui",
           callback = fun opts _-> { opts with UseGUI = false })

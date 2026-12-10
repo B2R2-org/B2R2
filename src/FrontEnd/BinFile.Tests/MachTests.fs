@@ -880,6 +880,69 @@ type MachTests() =
     let fat64 = (fat64X64File :> IBinFile).RawBytes.ToArray()
     CollectionAssert.AreEqual(fat, fat64)
 
+  (* A universal binary may hold a slice B2R2 has no ISA for, such as the
+     PowerPC one of an old Mac binary. Looking for a slice must pass it over
+     rather than give up on the whole file. The first entry of the fixture,
+     its x86-64 one, is relabelled as PowerPC to stand in front of the arm64
+     slice asked for. *)
+  [<TestMethod>]
+  member _.``[Mach] FAT binary passes over an unsupported slice test``() =
+    let name = "mach_fat_x64_arm64"
+    let bytes = ZIPReader.readBytes MachBinary (name + ".zip") name
+    bytes[8..11] <- [| 0x00uy; 0x00uy; 0x00uy; 0x12uy |]
+    let isa = ISA(Architecture.ARMv8, Endian.Little, WordSize.Bit64)
+    let file = MachBinFile(name, bytes, isa, None, None) :> IBinFile
+    Assert.AreEqual(Architecture.ARMv8, file.ISA.Arch)
+    Assert.AreEqual<uint64>(16384UL, file.RawBytesOffset)
+
+  [<TestMethod>]
+  member _.``[Mach] FAT slices are listed in table order test``() =
+    let name = "mach_fat_x64_arm64"
+    let bytes = ZIPReader.readBytes MachBinary (name + ".zip") name
+    let describe (s: FatSlice) =
+      s.Index, s.ArchName, Option.map (fun (isa: ISA) -> isa.Arch) s.ISA
+    let expected =
+      [| 0, "x86_64", Some Architecture.Intel
+         1, "arm64", Some Architecture.ARMv8 |]
+    let actual = FatSlice.parseAll bytes |> Array.map describe
+    CollectionAssert.AreEqual(expected, actual)
+
+  (* A slice B2R2 has no ISA for is still one of the file, and is listed under
+     its name so that a reader can be told what the file holds. *)
+  [<TestMethod>]
+  member _.``[Mach] FAT slice without an ISA is listed test``() =
+    let name = "mach_fat_x64_arm64"
+    let bytes = ZIPReader.readBytes MachBinary (name + ".zip") name
+    bytes[8..15] <- [| 0x00uy; 0x00uy; 0x00uy; 0x12uy; 0uy; 0uy; 0uy; 0uy |]
+    let slice = (FatSlice.parseAll bytes)[0]
+    Assert.AreEqual<string>("ppc", slice.ArchName)
+    Assert.AreEqual<bool>(true, Option.isNone slice.ISA)
+
+  (* Apple's tools have no name for some subtypes, which leaves two slices of
+     one CPU type to be told apart by the subtype itself. The capability bits
+     in the top byte are no part of it. *)
+  [<TestMethod>]
+  member _.``[Mach] FAT slice of an unnamed subtype is told apart test``() =
+    let name = "mach_fat_x64_arm64"
+    let bytes = ZIPReader.readBytes MachBinary (name + ".zip") name
+    bytes[32..35] <- [| 0x80uy; 0x00uy; 0x00uy; 0x0cuy |]
+    let slice = (FatSlice.parseAll bytes)[1]
+    Assert.AreEqual<string>("arm64 (subtype 12)", slice.ArchName)
+    Assert.AreEqual(Architecture.ARMv8, slice.ISA.Value.Arch)
+
+  [<TestMethod>]
+  member _.``[Mach] Thin binary lists no FAT slices test``() =
+    let bytes = ZIPReader.readBytes MachBinary "mach_x64.zip" "mach_x64"
+    Assert.AreEqual<int>(0, (FatSlice.parseAll bytes).Length)
+
+  [<TestMethod>]
+  member _.``[Mach] FAT slice opens by its index test``() =
+    let name = "mach_fat_x64_arm64"
+    let bytes = ZIPReader.readBytes MachBinary (name + ".zip") name
+    let file = MachBinFile.OpenFatSlice(name, bytes, 1, None, None) :> IBinFile
+    Assert.AreEqual(Architecture.ARMv8, file.ISA.Arch)
+    Assert.AreEqual<uint64>(16384UL, file.RawBytesOffset)
+
   [<TestMethod>]
   member _.``[Mach] X64 file without a text section parses test``() =
     let f = x64NoTextFile :> IBinFile

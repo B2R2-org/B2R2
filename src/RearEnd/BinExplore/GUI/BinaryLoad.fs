@@ -26,15 +26,27 @@ namespace B2R2.RearEnd.BinExplore.GUI
 
 open System
 open System.IO
+open B2R2.FrontEnd.BinFile
 
 /// Represents one requested file, including a retryable loading failure.
 type BinaryLoad =
   { RequestID: Guid
     Path: string
+    /// The slice of a universal binary chosen to open, or None until one is
+    /// and for any other file.
+    Slice: FatSlice option
+    /// The name of the slice to open without asking, as one opened lately is
+    /// remembered by; the user is asked after all when the file no longer
+    /// holds a slice of that name.
+    WantedSlice: string option
     State: BinaryLoadState }
 
 and BinaryLoadState =
   | Queued
+  /// Telling whether the file is a universal binary of a slice to choose.
+  | ResolvingTarget
+  /// Waiting for the user to choose among the slices of a universal binary.
+  | ChoosingSlice of FatSlice[]
   | LoadingBinary
   | LoadCanceled
   | LoadFailed of string
@@ -44,7 +56,11 @@ module BinaryLoad =
     let path =
       try Path.GetFullPath path
       with _ -> path
-    { RequestID = Guid.NewGuid(); Path = path; State = Queued }
+    { RequestID = Guid.NewGuid()
+      Path = path
+      Slice = None
+      WantedSlice = None
+      State = Queued }
 
   let samePath left right =
     let comparer =

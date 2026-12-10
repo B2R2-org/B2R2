@@ -604,6 +604,14 @@ type MachBinFile private(path, bytes: byte[], toolBox, regFactoryOpt) =
   member _.ListsFunctionStarts with get() =
     cmds.Value |> Array.exists (function FuncStarts _ -> true | _ -> false)
 
+  /// Opens the slice at the given index of the table of architectures of a
+  /// universal binary, which <see cref='T:B2R2.FrontEnd.BinFile.FatSlice'/>
+  /// lists. Two slices may share an ISA, as x86_64 and x86_64h do, so the
+  /// index rather than an ISA is what picks one out.
+  static member OpenFatSlice(path, bytes, index, baseAddrOpt, regFactoryOpt) =
+    let hdr = Header.parseFatSlice bytes baseAddrOpt index
+    MachBinFile(path, bytes, Toolbox.Init(bytes, hdr), regFactoryOpt)
+
   /// Opens the image a fileset container holds under the given name, reading
   /// it in place: its load commands point into the container, so it is read
   /// against the same bytes rather than against a copy cut out of them.
