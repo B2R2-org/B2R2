@@ -119,19 +119,23 @@ module internal Header =
       SizeOfCmds = reader.ReadUInt32(headerSpan, 20)
       Flags = readFlags headerSpan reader }
 
+  /// Returns where the given slice of a universal binary starts within the
+  /// given bytes and how far it runs.
+  let private computeSliceBounds (bytes: byte[]) (fatArch: FatArch) =
+    let length = uint64 bytes.Length
+    if fatArch.Offset > length then
+      raise InvalidFileFormatException
+    else
+      struct (fatArch.Offset, min fatArch.Size (length - fatArch.Offset))
+
   /// Returns where the Mach-O image starts within the given bytes and how far
   /// it runs. A universal binary holds several, so the one matching the ISA is
   /// picked out; anything else is the whole file.
   let private computeMachBounds (bytes: byte[]) isa =
-    let length = uint64 bytes.Length
     if Header.IsFat bytes then
-      let fatArch = Fat.parseArch bytes isa
-      if fatArch.Offset > length then
-        raise InvalidFileFormatException
-      else
-        struct (fatArch.Offset, min fatArch.Size (length - fatArch.Offset))
+      computeSliceBounds bytes (Fat.parseArch bytes isa)
     else
-      struct (0UL, length)
+      struct (0UL, uint64 bytes.Length)
 
   let private computeBaseAddr machHdr baseAddr =
     if machHdr.Flags.HasFlag MachFlag.MH_PIE then defaultArg baseAddr 0UL
@@ -140,9 +144,8 @@ module internal Header =
   let private toISA hdr =
     CPUType.toISA hdr.CPUType hdr.CPUSubType (magicToEndian hdr.Magic)
 
-  /// Parse the Mach-O file format header, and return a Toolbox.
-  let parse bytes baseAddrOpt isa =
-    let struct (offset, _) as bounds = computeMachBounds bytes isa
+  let private parseWithin bytes baseAddrOpt bounds =
+    let struct (offset, _) = bounds
     if isMach bytes offset then
       let hdr = parseHeader bytes offset
       let baseAddr = computeBaseAddr hdr baseAddrOpt
@@ -151,6 +154,17 @@ module internal Header =
       struct (hdr, reader, baseAddr, bounds, isa)
     else
       raise InvalidFileFormatException
+
+  /// Parse the Mach-O file format header, and return a Toolbox.
+  let parse bytes baseAddrOpt isa =
+    computeMachBounds bytes isa |> parseWithin bytes baseAddrOpt
+
+  /// Parses the header of the slice at the given index of the table of
+  /// architectures of a universal binary. Two slices may share an ISA, as
+  /// x86_64 and x86_64h do, so the index is what picks one out.
+  let parseFatSlice bytes baseAddrOpt index =
+    computeSliceBounds bytes (Fat.parseArchAt bytes index)
+    |> parseWithin bytes baseAddrOpt
 
   /// Parses the header of one image held inside a fileset container, which
   /// sits at the offset the container names rather than at the start of the

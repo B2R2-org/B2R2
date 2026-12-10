@@ -93,3 +93,10 @@ let parseArch bytes isa =
   parseArchs bytes
   |> Array.tryFind (matchingISA isa)
   |> function Some arch -> arch | None -> raise InvalidISAException
+
+/// Parses the FAT binary header and returns the `FatArch` record at the given
+/// index of its table of architectures.
+let parseArchAt bytes index =
+  match parseArchs bytes |> Array.tryItem index with
+  | Some arch -> arch
+  | None -> invalidArg (nameof index) "No slice at the given index."

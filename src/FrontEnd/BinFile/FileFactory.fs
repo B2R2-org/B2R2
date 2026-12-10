@@ -128,3 +128,11 @@ module FileFactory =
   /// </summary>
   let loadMach path bytes isa regFactory baseAddrOpt =
     MachBinFile(path, bytes, isa, baseAddrOpt, Some regFactory)
+
+  /// <summary>
+  /// Creates a binary file object out of the slice at the given index of the
+  /// table of architectures of a universal (FAT) Mach-O binary.
+  /// </summary>
+  let loadFatSlice path bytes index regFactory =
+    MachBinFile.OpenFatSlice(path, bytes, index, None, Some regFactory)
+    :> IBinFile

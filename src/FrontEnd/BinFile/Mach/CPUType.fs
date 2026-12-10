@@ -50,6 +50,7 @@ type internal CPUType =
   | POWERPC64 = 0x01000012
   | VEO = 0x000000FF
   | ARM64 = 0x0100000C
+  | ARM64_32 = 0x0200000C
 
 module internal CPUType =
   /// Returns the architecture and the word size of the given CPU type and
@@ -69,17 +70,52 @@ module internal CPUType =
     | _ ->
       None
 
-  let toArchWordSizeTuple cputype subtype =
-    match tryToArchWordSizeTuple cputype subtype with
-    | Some tuple -> tuple
-    | None -> raise InvalidISAException
-
-  /// Returns the ISA of the given CPU type and subtype in the given byte order.
-  let toISA cputype subtype endian =
-    let arch, wordSize = toArchWordSizeTuple cputype subtype
+  let private makeISA cputype subtype endian (arch, wordSize) =
     match cputype with
     | CPUType.ARM ->
       let floatABI = CPUSubType.toARMFloatABI subtype
       ISA(arch, endian, wordSize, int floatABI)
     | _ ->
       ISA(arch, endian, wordSize)
+
+  /// Returns the ISA of the given CPU type and subtype in the given byte order,
+  /// or None when B2R2 has no ISA for them.
+  let tryToISA cputype subtype endian =
+    tryToArchWordSizeTuple cputype subtype
+    |> Option.map (makeISA cputype subtype endian)
+
+  /// Returns the ISA of the given CPU type and subtype in the given byte order.
+  let toISA cputype subtype endian =
+    match tryToISA cputype subtype endian with
+    | Some isa -> isa
+    | None -> raise InvalidISAException
+
+  let private baseArchName cputype =
+    match cputype with
+    | CPUType.I386 -> "i386"
+    | CPUType.X64 -> "x86_64"
+    | CPUType.ARM -> "arm"
+    | CPUType.ARM64 -> "arm64"
+    | CPUType.ARM64_32 -> "arm64_32"
+    | CPUType.POWERPC -> "ppc"
+    | CPUType.POWERPC64 -> "ppc64"
+    | CPUType.MIPS -> "mips"
+    | _ -> $"cputype 0x{int cputype:x}"
+
+  /// Returns the name Apple's tools give the architecture of the given CPU type
+  /// and subtype, such as x86_64h or arm64e. A subtype they have no name for
+  /// is spelled out after the name of the CPU type, since two slices of one
+  /// CPU type would read alike otherwise. The capability bits in the top byte
+  /// of the subtype are no part of it.
+  let toArchName cputype (subtype: CPUSubType) =
+    match cputype, int subtype &&& 0x00FFFFFF with
+    | CPUType.X64, 8 -> "x86_64h"
+    | CPUType.ARM, 6 -> "armv6"
+    | CPUType.ARM, 9 -> "armv7"
+    | CPUType.ARM, 11 -> "armv7s"
+    | CPUType.ARM, 12 -> "armv7k"
+    | CPUType.ARM64, 2 -> "arm64e"
+    | CPUType.ARM64_32, 1 -> baseArchName cputype
+    | (CPUType.I386 | CPUType.X64), 3 -> baseArchName cputype
+    | _, 0 -> baseArchName cputype
+    | _, sub -> $"{baseArchName cputype} (subtype {sub})"
