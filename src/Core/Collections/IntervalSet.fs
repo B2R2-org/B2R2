@@ -26,111 +26,60 @@ namespace B2R2.Collections
 
 open System.Collections.Generic
 open B2R2
-open B2R2.Collections.FingerTree
-
-/// An element for our interval set.
-type private IntervalSetElem(interval) =
-  member val Val: AddrRange = interval
-with
-  member this.Min = this.Val.Min
-  member this.Max = this.Val.Max
-  override this.ToString() = this.Val.ToString()
-  interface IMeasured<InterMonoid<Addr>> with
-    member this.Measurement =
-      InterMonoid<Addr>(Ordered(Key(this.Val.Min)),
-                        Priority(Prio(this.Val.Max)))
 
 /// <summary>
 /// Represents an interval-tree-based set, which stores intervals (<see
 /// cref='T:B2R2.AddrRange'/>) that can overlap unlike NoOverlapIntervalMap.
+/// The intervals are ordered by their lower bound, and of two intervals
+/// sharing it the wider comes first.
 /// </summary>
 type IntervalSet =
   private
-    IntervalSet of FingerTree<InterMonoid<Addr>, IntervalSetElem>
+    IntervalSet of AddrIntervalTree<unit>
 
 /// Provides functions for creating or manipulating interval sets.
 [<RequireQualifiedAccess>]
 module IntervalSet =
 
+  type private Ops = AddrIntervalTreeOps<unit>
+
   /// Empty interval tree.
   [<CompiledName("Empty")>]
-  let empty: IntervalSet = IntervalSet Empty
+  let empty: IntervalSet = IntervalSet Ops.Empty
 
   /// Checks if the given interval tree is empty.
   [<CompiledName("IsEmpty")>]
-  let isEmpty (s: IntervalSet) = s = IntervalSet Empty
+  let isEmpty (IntervalSet s) = Ops.Count s = 0
 
   /// Returns the number of intervals in the interval set.
   [<CompiledName("Count")>]
-  let count (IntervalSet s) =
-    foldl (fun acc (_: IntervalSetElem) -> acc + 1) 0 s
-
-  let private rangeExists i tree =
-    let rec loop tree =
-      match Op.ViewL tree with
-      | Nil ->
-        false
-      | Cons(x: IntervalSetElem, xs) ->
-        if x.Min = i.Min then
-          if x.Max = i.Max then true else loop xs
-        else
-          false
-    loop tree
+  let count (IntervalSet s) = Ops.Count s
 
   /// Adds an interval to the interval set. Overlapping intervals are allowed,
   /// but an exact duplicate range is not.
   [<CompiledName("Add")>]
-  let add (i: AddrRange) (IntervalSet m) =
-    let l, r = Op.Split((fun (e: InterMonoid<Addr>) -> Key i.Min <= e.Min), m)
-    if rangeExists i r then raise InvalidAddrRangeException
-    else IntervalSet <| Op.Concat(l, Op.Cons(IntervalSetElem i, r))
+  let add (i: AddrRange) (IntervalSet s) = IntervalSet(Ops.Add(i, (), s))
 
-  /// Builds an interval set out of the given intervals at once, appending them
-  /// in order rather than splitting the tree for each. An exact duplicate range
-  /// is not allowed, as in add.
+  /// Builds an interval set out of the given intervals at once, rather than
+  /// adding them one by one. An exact duplicate range is not allowed, as in
+  /// add.
   [<CompiledName("OfSeq")>]
   let ofSeq (intervals: seq<AddrRange>) =
-    let sorted =
-      intervals
-      |> Seq.toArray
-      |> Array.sortBy (fun (i: AddrRange) -> i.Min, i.Max)
-    let isSame (a: AddrRange, b: AddrRange) = a.Min = b.Min && a.Max = b.Max
-    if Array.pairwise sorted |> Array.exists isSame then
-      raise InvalidAddrRangeException
-    else
-      sorted
-      |> Array.fold (fun tree i -> Op.Snoc(tree, IntervalSetElem i)) Empty
-      |> IntervalSet
+    intervals
+    |> Seq.map (fun i -> i, ())
+    |> Ops.OfSeq
+    |> IntervalSet
 
   /// Checks whether the given address interval overlaps with any of the
   /// intervals in the interval set.
   [<CompiledName("OverlapsRange")>]
-  let overlapsRange (range: AddrRange) (IntervalSet s) =
-    let il = range.Min
-    let ih = range.Max
-    if Prio il <= ((s :> IMeasured<_>).Measurement).Max then
-      let z = (s.Monoid :> IMonoid<InterMonoid<Addr>>).Zero
-      let (_, x, _) =
-        Op.SplitTree((fun (e: InterMonoid<Addr>) -> Prio il <= e.Max), z, s)
-      x.Min <= ih
-    else
-      false
+  let overlapsRange (range: AddrRange) (IntervalSet s) = Ops.Overlaps(range, s)
 
   /// Finds all intervals that overlap with the given range. The returned list
-  /// follows the interval tree traversal order.
+  /// follows the order of the set.
   [<CompiledName("FindAll")>]
   let findAll (range: AddrRange) (IntervalSet s) =
-    let il = range.Min
-    let ih = range.Max
-    let dropMatcher (e: InterMonoid<Addr>) = Prio il <= e.Max
-    let rec matches acc xs =
-      let v = Op.DropUntil(dropMatcher, xs)
-      match Op.ViewL v with
-      | Nil -> acc
-      | Cons(x: IntervalSetElem, xs) -> matches (x.Val :: acc) xs
-    Op.TakeUntil((fun (elt: InterMonoid<Addr>) -> Key ih < elt.Min), s)
-    |> matches []
-    |> List.rev
+    Ops.FindAll(range, s) |> List.map fst
 
   /// Finds the interval that overlaps with the given range only when there is
   /// exactly one such interval.
@@ -167,19 +116,9 @@ module IntervalSet =
   /// when there is exactly one such interval.
   [<CompiledName("TryFindExactlyOneByMin")>]
   let tryFindExactlyOneByMin (addr: Addr) (IntervalSet s) =
-    let _, r = Op.Split((fun (e: InterMonoid<Addr>) -> Key addr <= e.Min), s)
-    let rec loop found xs =
-      match Op.ViewL xs with
-      | Nil ->
-        found
-      | Cons(x: IntervalSetElem, xs) ->
-        if x.Min = addr then
-          match found with
-          | None -> loop (Some x.Val) xs
-          | Some _ -> None
-        else
-          found
-    loop None r
+    match Ops.FindByMin(addr, s) with
+    | [ i, () ] -> Some i
+    | _ -> None
 
   /// Finds the interval whose low bound (Min) equals the given address when
   /// there is exactly one such interval; raises KeyNotFoundException otherwise.
@@ -196,36 +135,18 @@ module IntervalSet =
   /// Checks whether the exact interval exists in the interval set.
   [<CompiledName("ContainsRange")>]
   let containsRange (i: AddrRange) (IntervalSet s) =
-    let _, r = Op.Split((fun (e: InterMonoid<Addr>) -> Key i.Min <= e.Min), s)
-    let rec containLoop r =
-      match Op.ViewL r with
-      | Nil -> false
-      | Cons(x: IntervalSetElem, _) when x.Min = i.Min && x.Max = i.Max -> true
-      | Cons(x, xs) -> if i.Min = x.Min then containLoop xs else false
-    containLoop r
+    Ops.TryFind(i, s) |> Option.isSome
 
   /// Removes the interval that exactly matches the given range. Raises
   /// InvalidAddrRangeException if there is no such interval.
   [<CompiledName("Remove")>]
   let remove (range: AddrRange) (IntervalSet s) =
-    let l, r =
-      Op.Split((fun (e: InterMonoid<Addr>) -> Key range.Min <= e.Min), s)
-    let rec rmLoop l r =
-      match Op.ViewL r with
-      | Nil ->
-        raise InvalidAddrRangeException
-      | Cons(x: IntervalSetElem, xs)
-        when x.Min = range.Min && x.Max = range.Max ->
-        Op.Concat(l, xs)
-      | Cons(x, xs) ->
-        if range.Min = x.Min then rmLoop (Op.Snoc(l, x)) xs
-        else raise InvalidAddrRangeException
-    IntervalSet <| rmLoop l r
+    IntervalSet(Ops.Remove(range, s))
 
   /// Folds the elements in the interval set.
   [<CompiledName("Fold")>]
   let fold fn acc (IntervalSet s) =
-    foldl (fun acc (elt: IntervalSetElem) -> fn acc elt.Val) acc s
+    Ops.Fold((fun acc i () -> fn acc i), acc, s)
 
   /// Iterates the elements in the interval set.
   [<CompiledName("Iter")>]

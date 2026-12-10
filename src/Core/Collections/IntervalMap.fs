@@ -26,30 +26,18 @@ namespace B2R2.Collections
 
 open System.Collections.Generic
 open B2R2
-open B2R2.Collections.FingerTree
-
-/// An element for our interval map.
-type private IntervalMapElem<'V>(k, v) =
-  member val Key: AddrRange = k
-  member val Val: 'V = v
-  member this.Min = this.Key.Min
-  member this.Max = this.Key.Max
-  override this.ToString() = this.Key.ToString()
-  interface IMeasured<InterMonoid<Addr>> with
-    member this.Measurement =
-      InterMonoid<Addr>(Ordered(Key(this.Key.Min)),
-                        Priority(Prio(this.Key.Max)))
 
 /// <summary>
 /// Represents an interval map, which is a map based on an interval tree. This
 /// maps an interval (i.e., <see cref='T:B2R2.AddrRange'/>) to a value of type
-/// 'V. We currently implement this using the functional finger tree. Intervals
-/// in this map are not necessarily disjoint and can overlap. To disallow
-/// overlapping intervals, consider using NoOverlapIntervalMap instead.
+/// 'V. Intervals in this map are not necessarily disjoint and can overlap. To
+/// disallow overlapping intervals, consider using NoOverlapIntervalMap instead.
+/// The intervals are ordered by their lower bound, and of two intervals
+/// sharing it the wider comes first.
 /// </summary>
 type IntervalMap<'V> =
   private
-    IntervalMap of FingerTree<InterMonoid<Addr>, IntervalMapElem<'V>>
+    IntervalMap of AddrIntervalTree<'V>
 
 /// <summary>
 /// Provides functions for creating or manipulating interval maps.
@@ -57,65 +45,36 @@ type IntervalMap<'V> =
 [<RequireQualifiedAccess>]
 module IntervalMap =
 
+  type private Ops<'V> = AddrIntervalTreeOps<'V>
+
   /// Empty interval tree.
   [<CompiledName("Empty")>]
-  let empty: IntervalMap<'V> = IntervalMap Empty
+  let empty: IntervalMap<'V> = IntervalMap Leaf
 
   /// Checks if the given interval tree is empty.
   [<CompiledName("IsEmpty")>]
-  let isEmpty (m: IntervalMap<'V>) = m = IntervalMap Empty
+  let isEmpty (IntervalMap m) = Ops.Count m = 0
 
   /// Returns the number of mappings in the interval map.
   [<CompiledName("Count")>]
-  let count (IntervalMap m) =
-    foldl (fun acc (_: IntervalMapElem<'V>) -> acc + 1) 0 m
-
-  let private rangeExists i tree =
-    let rec loop tree =
-      match Op.ViewL tree with
-      | Nil ->
-        false
-      | Cons(x: IntervalMapElem<_>, xs) ->
-        if x.Min = i.Min then
-          if x.Max = i.Max then true else loop xs
-        else
-          false
-    loop tree
+  let count (IntervalMap m) = Ops.Count m
 
   /// Adds a mapping to the interval map. Overlapping intervals are allowed, but
   /// an exact duplicate range is not.
   [<CompiledName("Add")>]
-  let add (i: AddrRange) v (IntervalMap m) =
-    let l, r = Op.Split((fun (e: InterMonoid<Addr>) -> Key i.Min <= e.Min), m)
-    if rangeExists i r then raise InvalidAddrRangeException
-    else IntervalMap <| Op.Concat(l, Op.Cons(IntervalMapElem(i, v), r))
+  let add (i: AddrRange) v (IntervalMap m) = IntervalMap(Ops.Add(i, v, m))
 
-  let private findAllwithPredicate (range: AddrRange) (IntervalMap m) pred =
-    let il = range.Min
-    let ih = range.Max
-    let dropMatcher (e: InterMonoid<Addr>) = Prio il <= e.Max
-    let rec matches xs =
-      let v = Op.DropUntil(dropMatcher, xs)
-      match Op.ViewL v with
-      | Nil ->
-        []
-      | Cons(x: IntervalMapElem<_>, xs) ->
-        if pred x.Key then x.Val :: matches xs else matches xs
-    Op.TakeUntil((fun (elt: InterMonoid<Addr>) -> Key ih < elt.Min), m)
-    |> matches
-
-  /// Finds all values whose intervals overlap with the given range.
+  /// Finds all values whose intervals overlap with the given range, in the
+  /// order of the map.
   [<CompiledName("FindAll")>]
-  let findAll range m = findAllwithPredicate range m (fun _ -> true)
+  let findAll (range: AddrRange) (IntervalMap m) =
+    Ops.FindAll(range, m) |> List.map snd
 
   /// Finds the value whose interval exactly matches the given range only when
   /// there is exactly one matching interval.
   [<CompiledName("TryFindExactlyOne")>]
-  let tryFindExactlyOne range (m: IntervalMap<'V>) =
-    findAllwithPredicate range m (fun k -> k = range)
-    |> function
-      | [ v ] -> Some v
-      | _ -> None
+  let tryFindExactlyOne (range: AddrRange) (IntervalMap m) =
+    Ops.TryFind(range, m)
 
   /// Finds the value whose interval exactly matches the given range when there
   /// is exactly one matching interval; raises KeyNotFoundException otherwise.
@@ -129,19 +88,9 @@ module IntervalMap =
   /// address only when there is exactly one matching interval.
   [<CompiledName("TryFindExactlyOneByMin")>]
   let tryFindExactlyOneByMin (addr: Addr) (IntervalMap m) =
-    let _, r = Op.Split((fun (e: InterMonoid<Addr>) -> Key addr <= e.Min), m)
-    let rec loop found xs =
-      match Op.ViewL xs with
-      | Nil ->
-        found
-      | Cons(x: IntervalMapElem<'V>, xs) ->
-        if x.Min = addr then
-          match found with
-          | None -> loop (Some x.Val) xs
-          | Some _ -> None
-        else
-          found
-    loop None r
+    match Ops.FindByMin(addr, m) with
+    | [ _, v ] -> Some v
+    | _ -> None
 
   /// Finds the value whose interval has the same low bound (Min) as the given
   /// address when there is exactly one such interval; raises
@@ -186,16 +135,7 @@ module IntervalMap =
   /// Checks whether the given address interval overlaps with any of the
   /// intervals in the interval map.
   [<CompiledName("OverlapsRange")>]
-  let overlapsRange (range: AddrRange) (IntervalMap m) =
-    let il = range.Min
-    let ih = range.Max
-    if Prio il <= ((m :> IMeasured<_>).Measurement).Max then
-      let z = (m.Monoid :> IMonoid<InterMonoid<Addr>>).Zero
-      let _, x, _ =
-        Op.SplitTree((fun (e: InterMonoid<Addr>) -> Prio il <= e.Max), z, m)
-      x.Min <= ih
-    else
-      false
+  let overlapsRange (range: AddrRange) (IntervalMap m) = Ops.Overlaps(range, m)
 
   /// Checks whether the given address exists in the interval tree.
   [<CompiledName("ContainsAddr")>]
@@ -212,47 +152,23 @@ module IntervalMap =
   /// Raises InvalidAddrRangeException if there is no such interval.
   [<CompiledName("Replace")>]
   let replace (i: AddrRange) (v: 'V) (IntervalMap m) =
-    let l, r = Op.Split((fun (e: InterMonoid<Addr>) -> Key i.Min <= e.Min), m)
-    let rec replaceLoop l r =
-      match Op.ViewL r with
-      | Nil ->
-        raise InvalidAddrRangeException
-      | Cons(x: IntervalMapElem<'V>, xs)
-        when x.Min = i.Min && x.Max = i.Max ->
-        Op.Concat(l, Op.Cons(IntervalMapElem(i, v), xs))
-      | Cons(x, xs) ->
-        if i.Min = x.Min then replaceLoop (Op.Snoc(l, x)) xs
-        else raise InvalidAddrRangeException
-    IntervalMap <| replaceLoop l r
+    IntervalMap(Ops.Replace(i, v, m))
 
   /// Adds a new mapping to the IntervalMap in case there is no exactly matching
   /// interval. If there is a matching interval, this function will replace the
   /// existing mapping with the new one.
   [<CompiledName("AddOrReplace")>]
-  let addOrReplace (i: AddrRange) (v: 'V) m =
-    if containsRange i m then replace i v m else add i v m
+  let addOrReplace (i: AddrRange) (v: 'V) (IntervalMap m) =
+    IntervalMap(Ops.AddOrReplace(i, v, m))
 
   /// Removes the interval that exactly matches the given range. Raises
   /// InvalidAddrRangeException if there is no such interval.
   [<CompiledName("Remove")>]
-  let remove (i: AddrRange) (IntervalMap m) =
-    let l, r = Op.Split((fun (e: InterMonoid<Addr>) -> Key i.Min <= e.Min), m)
-    let rec rmLoop l r =
-      match Op.ViewL r with
-      | Nil ->
-        raise InvalidAddrRangeException
-      | Cons(x: IntervalMapElem<'V>, xs)
-        when x.Min = i.Min && x.Max = i.Max ->
-        Op.Concat(l, xs)
-      | Cons(x, xs) ->
-        if i.Min = x.Min then rmLoop (Op.Snoc(l, x)) xs
-        else raise InvalidAddrRangeException
-    IntervalMap <| rmLoop l r
+  let remove (i: AddrRange) (IntervalMap m) = IntervalMap(Ops.Remove(i, m))
 
   /// Folds the elements of the interval map.
   [<CompiledName("Fold")>]
-  let fold fn acc (IntervalMap m) =
-    foldl (fun acc (elt: IntervalMapElem<'V>) -> fn acc elt.Key elt.Val) acc m
+  let fold fn acc (IntervalMap m) = Ops.Fold(fn, acc, m)
 
   /// Iterates the elements of the interval map.
   [<CompiledName("Iter")>]

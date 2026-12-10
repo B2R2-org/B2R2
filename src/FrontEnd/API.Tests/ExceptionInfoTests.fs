@@ -157,6 +157,17 @@ type ExceptionInfoTests() =
       |> String.concat ","
     Assert.AreEqual<string>("1000,1500,3000", starts)
 
+  (* Blocks sharing a start used to come in the reverse order of their
+     addition, so a nested block added after its outer one came first. *)
+  [<TestMethod>]
+  member _.``[ExceptionInfo] outer block comes before nested one test``() =
+    let tbl =
+      handlers
+        [ 0x1000UL, 0x9000UL, 0xaaUL
+          0x1000UL, 0x1010UL, 0xbbUL ]
+    let pads = HandlerTable.toArray tbl |> Array.map snd
+    CollectionAssert.AreEqual([| 0xaaUL; 0xbbUL |], pads)
+
   [<TestMethod>]
   member _.``[ExceptionInfo] empty handler table test``() =
     let tbl = handlers []

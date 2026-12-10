@@ -110,6 +110,19 @@ type IntervalTreeTests() =
       IntervalSet.ofSeq [ 0x1UL -- 0x2UL; 0x1UL -- 0x2UL ] |> ignore)
     |> ignore
 
+  (* Of two intervals sharing a lower bound, the one added last used to come
+     first, while ofSeq put the narrower first. *)
+  [<TestMethod>]
+  member _.``IntervalSet Test Wider First Among Equal Starts``() =
+    let wide = 0x10UL -- 0x30UL
+    let narrow = 0x10UL -- 0x18UL
+    let all set = IntervalSet.findAll (0x10UL -- 0x10UL) set
+    let expected = [ wide; narrow ]
+    Assert.AreEqual<AddrRange list>(expected, all (setOf [ wide; narrow ]))
+    Assert.AreEqual<AddrRange list>(expected, all (setOf [ narrow; wide ]))
+    let built = IntervalSet.ofSeq [ narrow; wide ]
+    Assert.AreEqual<AddrRange list>(expected, all built)
+
   [<TestMethod>]
   member _.``IntervalSet Test Overlaps``() =
     let range1 = 0x100UL -- 0x200UL
@@ -216,6 +229,17 @@ type IntervalTreeTests() =
   member _.``IntervalMap Test tryFindExactlyOneByMin With Multiple Matches``() =
     let map = mapOf [ 0x100UL -- 0x1FFUL, 1; 0x100UL -- 0x2FFUL, 2 ]
     Assert.AreEqual(None, IntervalMap.tryFindExactlyOneByMin 0x100UL map)
+
+  (* Of two intervals sharing a lower bound, the one added last used to come
+     first. *)
+  [<TestMethod>]
+  member _.``IntervalMap Test Wider First Among Equal Starts``() =
+    let map = mapOf [ 0x10UL -- 0x30UL, 1; 0x10UL -- 0x18UL, 2 ]
+    let keys = IntervalMap.fold (fun acc k _ -> k :: acc) [] map |> List.rev
+    let expected = [ 0x10UL -- 0x30UL; 0x10UL -- 0x18UL ]
+    Assert.AreEqual<AddrRange list>(expected, keys)
+    let found = IntervalMap.findAll (0x10UL -- 0x10UL) map
+    Assert.AreEqual<int list>([ 1; 2 ], found)
 
   [<TestMethod>]
   member _.``IntervalMap Test Add Duplicate Range Exception``() =
