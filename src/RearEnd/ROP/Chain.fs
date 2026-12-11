@@ -147,14 +147,15 @@ module ROPHandle =
     let setterMap = getSetterMap rop
     let setableRegs = Map.fold (fun acc k _ -> acc + k) Set.empty setterMap
     let rec chainSetter = function
-      | (writer, (eip, ((aReg, aOff), (vReg, vOff)))) :: remain ->
-        match getRegsSetters setterMap (Set.ofList [ aReg; vReg ]) with
+      | (writer, (eip, w)) :: remain ->
+        let regs = Set.ofList [ w.AddrReg; w.ValueReg ]
+        match getRegsSetters setterMap regs with
         | Some(setter, regMap) ->
           (fun addr value ->
            setter
            |> setVals regMap
-               (Map.ofList [ aReg, ROPExpr.subNum32 addr aOff
-                             vReg, ROPExpr.subNum32 value vOff ])
+               (Map.ofList [ w.AddrReg, ROPExpr.subNum32 addr w.AddrOff
+                             w.ValueReg, ROPExpr.subNum32 value w.ValueOff ])
            |> ROPPayload.addGadget writer
            |> ROPPayload.addDummy32 eip) |> Some
         | None ->

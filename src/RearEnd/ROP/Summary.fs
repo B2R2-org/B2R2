@@ -37,6 +37,14 @@ type Summary =
     SysCall: Summary list
     SideEff: bool }
 
+/// Represents how a gadget stores a register to memory: the address is a
+/// register plus an offset, and so is the value stored.
+and MemWrite =
+  { AddrReg: Reg
+    AddrOff: uint32
+    ValueReg: Reg
+    ValueOff: uint32 }
+
 module Summary =
   let inline mergeInput (r1, m1) (r2, m2) = (r1 + r2, m1 + m2)
 
@@ -167,7 +175,11 @@ module Summary =
       match isLinear addr, isLinear value with
       | Some(reg1, off1), Some(reg2, off2) ->
         if reg1 <> reg2 && Set.contains reg1 regs && Set.contains reg2 regs then
-          Some((reg1, off1), (reg2, off2))
+          { AddrReg = reg1
+            AddrOff = off1
+            ValueReg = reg2
+            ValueOff = off2 }
+          |> Some
         else
           None
       | _, _ ->
