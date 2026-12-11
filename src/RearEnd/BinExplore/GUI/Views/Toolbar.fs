@@ -30,10 +30,10 @@ open Avalonia.Controls
 open Avalonia.Controls.Documents
 open Avalonia.Controls.Primitives
 open Avalonia.Controls.Primitives.PopupPositioning
-open Avalonia.Data
 open Avalonia.Input
 open Avalonia.Layout
 open Avalonia.Media
+open Avalonia.VisualTree
 open Avalonia.FuncUI
 open Avalonia.FuncUI.Builder
 open Avalonia.FuncUI.DSL
@@ -476,13 +476,23 @@ module internal SearchBox = begin
       else TextBlock.textTrimming TextTrimming.CharacterEllipsis
     ]
 
+  /// Opens the popup while the pointer is over the row it sits in, the nearest
+  /// Grid above it. The row is found once the popup is in the visual tree, as
+  /// a binding that named it by type would need reflection.
   let bindSearchResultHover (popup: Popup) =
-    let source = RelativeSource(AncestorType = typeof<Grid>)
-    let binding = ReflectionBinding("IsPointerOver", RelativeSource = source)
+    let hover = ref (null: IDisposable)
     popup.PlacementAnchor <- PopupAnchor.TopLeft
     popup.PlacementGravity <- PopupGravity.BottomRight
     popup.TakesFocusFromNativeControl <- false
-    popup.Bind(Popup.IsOpenProperty, binding) |> ignore
+    popup.AttachedToVisualTree.Add(fun _ ->
+      match popup.FindAncestorOfType<Grid>() with
+      | null ->
+        ()
+      | row ->
+        let isOver = row.GetObservable InputElement.IsPointerOverProperty
+        hover.Value <- popup.Bind(Popup.IsOpenProperty, isOver))
+    popup.DetachedFromVisualTree.Add(fun _ ->
+      if isNull hover.Value then () else hover.Value.Dispose())
 
   let searchResultPreview model query result (background: string) =
     Popup.create [
