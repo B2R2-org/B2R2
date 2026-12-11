@@ -47,7 +47,8 @@ type Parser(isa: ISA, reader) =
     { new ILiftable with
         member _.Lift(ins, builder) =
           Lifter.translate core pcMask ins builder
-        member _.Disasm(ins, builder) = Disasm.disasm ins builder; builder }
+        member _.Disasm(ins, builder) = Disasm.disasm ins builder; builder
+        member _.Express ins = OperandExprs.ofInstruction ins }
 
   /// Constructs a parser for a core whose program counter fits in two bytes,
   /// which is every AVR core up to avr51.

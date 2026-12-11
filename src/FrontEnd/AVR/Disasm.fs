@@ -166,7 +166,7 @@ let addrToString shift addr (builder: IDisasmBuilder) =
   let mark = if shift >= 0 then ".+" else "."
   builder.Accumulate(AsmWordKind.String, mark)
   builder.Accumulate(AsmWordKind.Value, string shift)
-  builder.Accumulate(AsmWordKind.String, "     ; ")
+  builder.Accumulate(AsmWordKind.CommentDelimiter, "     ; ")
   builder.Accumulate(AsmWordKind.Value, HexString.ofInt32 relAddr)
 
 /// An address written out in full, which needs nothing counted from anywhere.
@@ -217,12 +217,12 @@ let oprToString ins addr operand delim builder =
 let buildComment opr1 opr2 (builder: IDisasmBuilder) =
   match opr1, opr2 with
   | OprImm imm, _ | _, OprImm imm ->
-    builder.Accumulate(AsmWordKind.String, "     ; ")
+    builder.Accumulate(AsmWordKind.CommentDelimiter, "     ; ")
     builder.Accumulate(AsmWordKind.Value, string imm)
   | OprMemory addrMode, _ | _, OprMemory addrMode ->
     match addrMode with
     | DispMode(reg, c) ->
-      builder.Accumulate(AsmWordKind.String, "     ; ")
+      builder.Accumulate(AsmWordKind.CommentDelimiter, "     ; ")
       builder.Accumulate(AsmWordKind.Value, HexString.ofInt32 c)
     | _ ->
       ()

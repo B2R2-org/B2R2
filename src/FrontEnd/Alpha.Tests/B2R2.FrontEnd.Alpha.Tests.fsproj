@@ -8,6 +8,8 @@
     <Compile Include="DisasmTests.fs" />
     <Compile Include="RegisterFactoryTests.fs" />
     <Compile Include="ParserTests.fs" />
+    <Compile Include="..\BinLifter.Tests\OperandExprAgreement.fs" Link="OperandExprAgreement.fs" />
+    <Compile Include="OperandExprTests.fs" />
   </ItemGroup>
 
   <ItemGroup>

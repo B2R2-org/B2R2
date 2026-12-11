@@ -7,6 +7,9 @@
   <ItemGroup>
     <Compile Include="BinReaderTests.fs" />
     <Compile Include="DisasmBuilderTests.fs" />
+    <Compile Include="OperandExprTests.fs" />
+    <Compile Include="OperandExprAgreement.fs" />
+    <Compile Include="OperandExprAgreementTests.fs" />
     <Compile Include="ParsingUtilsTests.fs" />
     <Compile Include="OptimizerTests.fs" />
     <Compile Include="LiftingDSLTests.fs" />

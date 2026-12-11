@@ -10,6 +10,7 @@
     <Compile Include="Instruction.fs" />
     <Compile Include="RegisterFactory.fs" />
     <Compile Include="Disasm.fs" />
+    <Compile Include="OperandExprs.fs" />
     <Compile Include="Lifter.fs" />
     <Compile Include="ParsingMain.fs" />
     <Compile Include="Parser.fs" />

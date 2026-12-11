@@ -597,7 +597,7 @@ let private withFlag (ins: Instruction) opcode (name: string) =
 
 /// Spells the operand the way dis does, or None to leave the raw argument to
 /// speak for itself.
-let private buildOperand (ins: Instruction) opcode =
+let buildOperand (ins: Instruction) opcode =
   match ins.Operands with
   | NoOperand ->
     None
