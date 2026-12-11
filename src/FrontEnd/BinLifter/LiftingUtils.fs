@@ -118,6 +118,11 @@ type AssignTarget =
   /// Destination that is an instruction operand of the given size.
   | Sized of size: RegType * sizedDst: Expr
 
+  override this.ToString() =
+    match this with
+    | Direct dst -> $"Direct {dst}"
+    | Sized(size, dst) -> $"Sized ({size}, {dst})"
+
 /// Makes a target that is written exactly as given.
 let inline direct dst = AssignTarget.Direct dst
 
@@ -150,6 +155,11 @@ type Closing =
   /// The body ended the instruction itself, e.g. with an inter-jump, so an
   /// IEMark would only add a statement that never runs.
   | NoEndMark
+
+  override this.ToString() =
+    match this with
+    | EndMark -> "EndMark"
+    | NoEndMark -> "NoEndMark"
 
 /// Represents a deferred stream of statements. A block is a function of the
 /// builder, so nothing in it runs until a control-flow combinator decides to

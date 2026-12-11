@@ -33,3 +33,7 @@ type BinaryID =
   | BinaryID of Guid
 
   static member internal Create() = BinaryID(Guid.NewGuid())
+
+  override this.ToString() =
+    let (BinaryID guid) = this
+    guid.ToString()

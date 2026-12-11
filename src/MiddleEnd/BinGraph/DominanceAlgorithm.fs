@@ -34,6 +34,11 @@ type DominanceAlgorithm =
   /// a subgraph to the given static algorithm.
   | DepthBasedSearch of staticAlgo: StaticDominanceAlgorithm
 
+  override this.ToString() =
+    match this with
+    | Static algo -> $"Static {algo}"
+    | DepthBasedSearch algo -> $"DepthBasedSearch {algo}"
+
 /// Represents an algorithm that computes the dominance of a graph in one shot.
 /// Every case here names a module of the B2R2.MiddleEnd.BinGraph.Dominance
 /// namespace, whose `create` function documents what the algorithm costs and
@@ -50,6 +55,14 @@ and [<Struct>] StaticDominanceAlgorithm =
   /// Cooper et al.'s algorithm: CooperDominance.
   | Cooper
 
+  override this.ToString() =
+    match this with
+    | Iterative -> "Iterative"
+    | SimpleLengauerTarjan -> "SimpleLengauerTarjan"
+    | LengauerTarjan -> "LengauerTarjan"
+    | SemiNCA -> "SemiNCA"
+    | Cooper -> "Cooper"
+
 /// Represents an algorithm that computes the dominance frontiers of a graph.
 [<Struct>]
 type DominanceFrontierAlgorithm =
@@ -57,3 +70,8 @@ type DominanceFrontierAlgorithm =
   | CytronFrontier
   /// Cooper et al.'s algorithm: CooperDominanceFrontier.
   | CooperFrontier
+
+  override this.ToString() =
+    match this with
+    | CytronFrontier -> "CytronFrontier"
+    | CooperFrontier -> "CooperFrontier"

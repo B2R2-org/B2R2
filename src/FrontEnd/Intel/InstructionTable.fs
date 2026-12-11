@@ -158,6 +158,10 @@ type internal OprSpec =
     /// The field of the encoding a register operand is read from.
     Field: OprRegType }
 
+  override this.ToString() =
+    let sizes = $"{this.Size}, {this.MemSize}, {this.BcstSize}"
+    $"{this.Kind} ({sizes}, {this.Value}, {this.Field})"
+
 /// The parsing state the REX, mandatory-prefix and mode checks read, as one
 /// small number, so that a row can say in one bit mask which states it
 /// answers. Three REX states (none, present without W, present with W), a VEX

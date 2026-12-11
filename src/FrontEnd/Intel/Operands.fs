@@ -328,6 +328,13 @@ and [<Struct>] JumpTarget =
   | Absolute of selector: SegmentSelector * address: Addr * size: OperandSize
   | Relative of offset: Offset
 
+  override this.ToString() =
+    match this with
+    | Absolute(selector, addr, size) ->
+      $"Absolute ({selector}s, {addr}UL, {size}<rt>)"
+    | Relative offset ->
+      $"Relative {offset}L"
+
 /// Represents an offset value used for relative jump instructions.
 and Offset = int64
 

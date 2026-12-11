@@ -38,6 +38,8 @@ type VarPoint =
     /// Kind of the variable.
     VarKind: VarKind }
 
+  override this.ToString() = $"{this.VarKind} @ {this.ProgramPoint}"
+
 /// Represents the kind of a variable.
 and VarKind =
   /// Regular variable that represents a register.

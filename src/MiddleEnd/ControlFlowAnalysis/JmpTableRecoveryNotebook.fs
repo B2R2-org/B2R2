@@ -284,6 +284,27 @@ and [<Struct>] JmpTableRegistrationResult =
   /// Registration has failed because the function has given the table up.
   | GivenUp
 
+  override this.ToString() =
+    match this with
+    | RegistrationSucceeded ->
+      "RegistrationSucceeded"
+    | RegisteredOverPhantoms phantoms ->
+      let starts =
+        phantoms
+        |> List.map (fun n -> $"0x{n.StartingPoint:x}")
+        |> String.concat "; "
+      $"RegisteredOverPhantoms [{starts}]"
+    | SharedByFunctions oldFnAddr ->
+      $"SharedByFunctions 0x{oldFnAddr:x}"
+    | SharedByInstructions ->
+      "SharedByInstructions"
+    | OverlappingNote note ->
+      $"OverlappingNote 0x{note.StartingPoint:x}"
+    | PhantomStart ->
+      "PhantomStart"
+    | GivenUp ->
+      "GivenUp"
+
 /// Represents a note (or a recovery state) for jump table recovery.
 and JmpTableRecoveryNote =
   { /// Address of the host function that contains the indirect

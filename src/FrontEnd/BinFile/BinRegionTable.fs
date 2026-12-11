@@ -86,6 +86,10 @@ and [<Struct>] internal BinRegion =
     /// of it is on disk, and less where its tail is zero at run time.
     FileSize: uint64 }
 
+  override this.ToString() =
+    let mem = $"0x{this.Address:x} (0x{this.VMSize:x} bytes)"
+    $"{mem} from offset 0x{this.Offset:x} (0x{this.FileSize:x} bytes)"
+
   /// Checks whether the region maps the given address, whether or not the file
   /// keeps bytes for it.
   member this.Maps addr =

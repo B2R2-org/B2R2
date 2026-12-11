@@ -67,6 +67,9 @@ type ParsingState =
     /// zero-upper. False without an EVEX prefix.
     mutable ND: bool }
 
+  override this.ToString() =
+    $"byte {this.Pos} of the instruction at 0x{this.Addr:x}"
+
 let inline isReg (m: byte) = m &&& 0b11000000uy = 0b11000000uy
 
 let inline isMem (m: byte) = m &&& 0b11000000uy <> 0b11000000uy
