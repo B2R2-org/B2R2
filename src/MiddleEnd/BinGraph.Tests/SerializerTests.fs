@@ -216,3 +216,10 @@ type SerializerTests() =
           Serializer.FromJson(json, g, strToInt, strToInt) |> ignore)
         g
     Assert.AreEqual<int>(0, g.VertexCount)
+
+  /// Under --reflectionfree, F# builds no message from the data an exception
+  /// carries, so the message named only the type of the exception.
+  [<TestMethod>]
+  member _.``A rejected graph says what is wrong``() =
+    let e = InvalidSerializedGraphException "Vertex 1 is declared twice."
+    Assert.AreEqual<string>("Vertex 1 is declared twice.", e.Message)

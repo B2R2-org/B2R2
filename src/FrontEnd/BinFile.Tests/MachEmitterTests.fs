@@ -213,6 +213,18 @@ type MachEmitterTests() =
       edit img |> ignore)
     |> ignore
 
+  /// Under --reflectionfree, F# builds no message from the data an exception
+  /// carries, so the message of a refused edit named only the type of the
+  /// exception rather than what cannot be done.
+  [<TestMethod>]
+  member _.``[Mach] a refused edit says why test``() =
+    let img = imageFor "mach_x64"
+    let edit = Image.setSectionContent "__TEXT" "__text" [| 0uy |]
+    let e =
+      Assert.ThrowsExactly<UnsupportedEditException>(fun () ->
+        edit img |> ignore)
+    Assert.AreEqual<string>("A section cannot be given a new size.", e.Message)
+
   /// A section holding nothing but zeros keeps no bytes in the file for
   /// anything to be put in.
   [<TestMethod>]

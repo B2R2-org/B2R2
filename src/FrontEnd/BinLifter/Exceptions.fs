@@ -35,7 +35,7 @@ namespace B2R2.FrontEnd.BinLifter
 /// <summary>
 /// Raised when the IR is not implemented yet.
 /// </summary>
-exception NotImplementedIRException of string
+exception NotImplementedIRException of Message: string
 
 /// Raised when an invalid operand has been encountered during parsing/lifting.
 exception InvalidOperandException

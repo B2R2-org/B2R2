@@ -44,7 +44,7 @@ exception InvalidAssignmentException
 exception InvalidExprException
 
 /// Raised when an expression does not type-check.
-exception TypeCheckException of string
+exception TypeCheckException of Message: string
 
 /// Raised when an illegal number of bits is used to represent floats.
 exception InvalidFloatTypeException
