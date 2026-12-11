@@ -24,11 +24,35 @@
 
 namespace B2R2.RearEnd.Launcher.Tests
 
+open System
+open System.IO
+open System.IO.Compression
 open Microsoft.VisualStudio.TestTools.UnitTesting
 open B2R2.RearEnd
 
 [<TestClass>]
 type LauncherTests() =
+  /// Reads the named binary out of its zip among the ELF fixtures, which live
+  /// next to the BinFile tests and are reused here.
+  static let readELFFixture name =
+    let path =
+      AppDomain.CurrentDomain.BaseDirectory
+      + "../../../../../FrontEnd/BinFile.Tests/ELF/" + name + ".zip"
+    use archive = ZipFile.OpenRead path
+    use stream = archive.GetEntry(name).Open()
+    use ms = new MemoryStream()
+    stream.CopyTo ms
+    ms.ToArray()
+
+  /// Writes the given bytes to a file of their own, hands its path to the given
+  /// function, and removes the file afterwards.
+  static let withFile (bytes: byte[]) f =
+    let path = Path.GetTempFileName()
+    try
+      File.WriteAllBytes(path, bytes)
+      f path
+    finally
+      File.Delete path
 
   /// An app name the launcher does not know is most likely a typo, yet it used
   /// to end in NotImplementedException and a stack trace.
@@ -42,3 +66,17 @@ type LauncherTests() =
   member _.``The transformer app is reachable by name``() =
     let exitCode = Launcher.handleCommands "transformer" [| "--help" |]
     Assert.AreEqual<int>(0, exitCode)
+
+  /// Saying that a NOBITS section has no bytes used to leave the table in two
+  /// columns, so the instructions of any later section failed to print. A
+  /// .tbss sits ahead of the PLT on SPARC, PA-RISC and PowerPC; here the
+  /// .interp of elf_x64_exec, retyped as NOBITS, sits ahead of .init instead.
+  [<TestMethod>]
+  member _.``Disasm prints code after a NOBITS section``() =
+    let bytes = readELFFixture "elf_x64_exec"
+    let shoff = int (BitConverter.ToUInt64(bytes, 0x28))
+    let shentsize = int (BitConverter.ToUInt16(bytes, 0x3a))
+    let interp = shoff + shentsize (* section 1 *)
+    BitConverter.GetBytes(8u).CopyTo(bytes, interp + 4) (* SHT_NOBITS *)
+    withFile bytes (fun path ->
+      Assert.AreEqual<int>(0, Launcher.handleCommands "disasm" [| path |]))
