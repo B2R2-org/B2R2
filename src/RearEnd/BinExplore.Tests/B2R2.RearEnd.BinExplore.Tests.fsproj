@@ -13,6 +13,7 @@
     <Compile Include="UserPreferencesTests.fs" />
     <Compile Include="JsonAPITests.fs" />
     <Compile Include="SearchBoxTests.fs" />
+    <Compile Include="CLITests.fs" />
   </ItemGroup>
 
   <ItemGroup>

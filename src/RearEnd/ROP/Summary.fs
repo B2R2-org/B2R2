@@ -49,8 +49,7 @@ module Summary =
   let private regs =
     [| "EIP"; "ESP"; "EBP"; "EAX"; "EBX"; "ECX"; "EDX"; "ESI"; "EDI" |]
 
-  let private syscallOutRegs =
-    Map.ofList [ "EAX", AST.undef 32<rt> "EAX0" |> Value ]
+  let private syscallResult = AST.undef 32<rt> "EAX0" |> Value
 
   let getInput (state: State) e =
     let rec getInput e =
@@ -176,12 +175,34 @@ module Summary =
     else
       None
 
+  let private isUntouched (sum: Summary) =
+    sum.OutRegs.IsEmpty && sum.OutMems.IsEmpty && not sum.SideEff
+
+  let private getEspSlot (sum: Summary) =
+    match Map.tryFind "ESP" sum.OutRegs with
+    | Some v -> getEspOff (v.GetExpr())
+    | None -> None
+
+  let private returnsAtOnce (sum: Summary) =
+    sum.OutRegs.Count = 3
+    && getRegStackOff "EIP" sum.OutRegs = Some 0
+    && getEspSlot sum = Some 1
+
+  /// Tells whether the gadget makes a system call with the registers it is
+  /// given, which is when the call comes first. After it, the gadget either
+  /// ends or returns at once, so a chain can go on past the call.
   let isSysCall = function
     | Error _ ->
       false
     | Ok sum ->
-    sum.SideEff && sum.InRegs = Set.empty && sum.InMems = Set.empty
-                && sum.OutRegs = syscallOutRegs && sum.OutMems = Map.empty
+      match sum.SysCall with
+      | [ before ] ->
+        isUntouched before
+        && sum.OutMems.IsEmpty
+        && Map.tryFind "EAX" sum.OutRegs = Some syscallResult
+        && (sum.OutRegs.Count = 1 || returnsAtOnce sum)
+      | _ ->
+        false
 
   let isEspAdder min = function
     | Error _ ->

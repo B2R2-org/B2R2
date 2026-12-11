@@ -50,7 +50,7 @@ module ROPExpr =
   let subNum32 expr (num: uint32) =
     match expr with
     | Num n -> BitVector.Sub(n, BitVector(num, 32<rt>)) |> Num
-    | _ -> Add(expr, ofUInt32 num)
+    | _ -> Sub(expr, ofUInt32 num)
 
   let rec toString = function
     | Num vec ->

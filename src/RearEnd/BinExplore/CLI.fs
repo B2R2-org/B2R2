@@ -42,10 +42,15 @@ let spec =
     Commands.GadgetSearch()
     Commands.ROP() ]
 
+(* A command that fails says why, and the prompt then comes back for the next
+   one. *)
 let runCommandLine (cmdStore: CmdStore) arbiter (line: string) =
   match line.Split(' ') |> Array.toList with
-  | cmd :: args -> cmdStore.Handle(arbiter, cmd, args)
-  | [] -> [||]
+  | cmd :: args ->
+    try cmdStore.Handle(arbiter, cmd, args)
+    with e -> ICmd.buildErrorOutput e.Message
+  | [] ->
+    [||]
 
 let private clearCmdWindow paddingHeight =
   let rows = System.Console.WindowHeight

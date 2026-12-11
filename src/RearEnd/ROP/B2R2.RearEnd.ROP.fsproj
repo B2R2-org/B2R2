@@ -5,6 +5,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="Exceptions.fs" />
     <Compile Include="Gadget.fs" />
     <Compile Include="Simplify.fs" />
     <Compile Include="State.fs" />

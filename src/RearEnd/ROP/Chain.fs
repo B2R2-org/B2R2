@@ -63,7 +63,8 @@ module ROPHandle =
                              (fun _ -> Summary.summary rop.LiftingUnit gadget))
       |> Ok
     with
-    | B2R2.BinIR.InvalidExprException as e -> Error <| e.ToString()
+    | B2R2.BinIR.InvalidExprException
+    | UnsummarizableGadgetException as e -> Error <| e.ToString()
     | _ -> reraise ()
 
   let private getSetterMap rop =
@@ -101,10 +102,13 @@ module ROPHandle =
         []
     getSubset 1 (Set.toList set)
 
+  (* A setter is remembered with the registers set before it, which it must
+     leave alone. *)
   let private getRegsSetters setterMap regs =
-    let cache = ConcurrentDictionary<Set<string>, Option<_>>()
+    let cache = ConcurrentDictionary<Set<string> * Set<string>, Option<_>>()
     let getSetter todoSet doneSet =
-      cache.GetOrAdd(todoSet, (fun k -> findSetter setterMap todoSet doneSet))
+      let key = todoSet, doneSet
+      cache.GetOrAdd(key, (fun _ -> findSetter setterMap todoSet doneSet))
     let rec finder todoSet doneSet =
       if todoSet = Set.empty then
         Some(ROPPayload.empty, Map.empty)
@@ -207,11 +211,16 @@ module ROPHandle =
     memoryMappedRegions rop Permission.Readable
     |> Seq.tryPick chooser
 
-  let private getWritableAddr rop =
-    let vmRange =
-      memoryMappedRegions rop Permission.Writable
-      |> Array.maxBy (fun range -> range.Max - range.Min + 1UL)
-    vmRange.Min + rop.BinBase
+  (* A chain holds the addresses of the binary loaded at its base. *)
+  let private rebase rop (addr: Addr) = addr + rop.BinBase
+
+  let private tryGetWritableAddr rop =
+    match memoryMappedRegions rop Permission.Writable with
+    | [||] ->
+      None
+    | ranges ->
+      let vmRange = ranges |> Array.maxBy (fun r -> r.Max - r.Min + 1UL)
+      Some(rebase rop vmRange.Min)
 
   let private toUInt32Arr (src: byte[]) =
     let srcLen = Array.length src
@@ -220,18 +229,27 @@ module ROPHandle =
     Buffer.BlockCopy(src, 0, dst, 0, srcLen)
     dst
 
+  let private writeStr rop bytes addr =
+    toUInt32Arr bytes
+    |> Array.map ROPExpr.ofUInt32
+    |> write32s rop (ROPExpr.ofUInt32 addr)
+    |> Option.map (fun payload -> Some payload, addr)
+
+  (* A string is looked for and written with the NUL that ends it, or "sh"
+     would be found in "shift". *)
   let private getOrWriteStr rop str =
-    let bytes = String.toAsciiBytes str
+    let bytes = Array.append (String.toAsciiBytes str) [| 0uy |]
     match findBytes rop bytes with
-    | None ->
-      let addr = getWritableAddr rop
-      let payload =
-        toUInt32Arr bytes
-        |> Array.map ROPExpr.ofUInt32
-        |> write32s rop (ROPExpr.ofUInt32 addr)
-      if Option.isSome payload then Some(payload, addr) else None
-    | Some addr ->
-      Some(None, addr)
+    | None -> tryGetWritableAddr rop |> Option.bind (writeStr rop bytes)
+    | Some addr -> Some(None, rebase rop addr)
+
+  (* An import is called through its PLT entry, as its table slot holds the
+     address of the import rather than code. *)
+  let private tryFindStub rop name =
+    BinFileOps.getImports rop.LiftingUnit.File
+    |> Seq.tryPick (fun entry ->
+      if entry.Name = name then entry.TrampolineAddress else None)
+    |> Option.map (rebase rop)
 
   let private getSysCall rop =
     GadgetArr.tryFind (getSummary rop >> Summary.isSysCall) rop.Gadgets
@@ -252,8 +270,8 @@ module ROPHandle =
       None
 
   let private doSysCall rop name num args =
-    match tryFindPlt rop name with
-    | Some entry -> funCall rop (ROPExpr.ofUInt32 entry.TableAddress) args
+    match tryFindStub rop name with
+    | Some stub -> funCall rop (ROPExpr.ofUInt32 stub) args
     | None -> trySysCall rop num args
 
   let sysOpen rop fname opt = doSysCall rop "open" 0x05u [| fname; opt |]
@@ -282,10 +300,10 @@ module ROPHandle =
       None
 
   let private shellWithSystem rop =
-    match tryFindPlt rop "system", getOrWriteStr rop "sh" with
-    | Some e, Some(p1, shAddr) ->
+    match tryFindStub rop "system", getOrWriteStr rop "sh" with
+    | Some stub, Some(p1, shAddr) ->
       [| ROPExpr.ofUInt32 shAddr |]
-      |> funCall rop (ROPExpr.ofUInt32 e.TableAddress)
+      |> funCall rop (ROPExpr.ofUInt32 stub)
       |> prependStringWrite p1
     | _, _ ->
       None
@@ -321,7 +339,7 @@ module ROPHandle =
           |> ROPPayload.addGadget pivotor
           |> ROPPayload.merge setter |> Some
         | None ->
-          None
+          chain remain
       | [] ->
         None
     GadgetArr.pickAll (getSummary rop >> Summary.isStackPivotor setableRegs)
