@@ -56,3 +56,18 @@ type ChainTests() =
     let hdl = BinHandle.LoadFileBytes(readELFFixture "elf_x86", ISA "x86")
     let rop = ROPHandle.init hdl 0UL
     Assert.AreEqual<ROPValue[] option>(None, ROPHandle.execShell rop)
+
+  /// A shell chain writes "/bin/sh" when the binary lacks it, then calls
+  /// execve with it. Writing the string starts no shell, yet that much came
+  /// back as a chain when nothing could make the call. The two gadgets the
+  /// write takes are planted in the padding after frame_dummy of elf_x86, which
+  /// has neither int 0x80 nor an execve import.
+  [<TestMethod>]
+  member _.``Shell chain needs a call besides its string test``() =
+    let bytes = readELFFixture "elf_x86"
+    let plant code offset = Array.blit code 0 bytes offset (Array.length code)
+    plant [| 0x61uy; 0xfcuy; 0xc3uy |] 0x11a6 (* popad; cld; ret *)
+    (* mov [eax+4], ecx; pop ebp; mov eax, edx; ret *)
+    plant [| 0x89uy; 0x48uy; 0x04uy; 0x5duy; 0x89uy; 0xd0uy; 0xc3uy |] 0x11a9
+    let rop = ROPHandle.init (BinHandle.LoadFileBytes(bytes, ISA "x86")) 0UL
+    Assert.AreEqual<ROPValue[] option>(None, ROPHandle.execShell rop)

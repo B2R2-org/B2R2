@@ -265,11 +265,19 @@ module ROPHandle =
   let sysExecve rop fname args env =
     doSysCall rop "execve" 0x0bu [| fname; args; env |]
 
+  (* A string the binary lacks is written before the call that takes it. The
+     call is what starts the shell, so without one the write is no chain. *)
+  let private prependStringWrite strWrite call =
+    match strWrite, call with
+    | Some w, Some c -> ROPPayload.merge w c |> Some
+    | None, _ -> call
+    | Some _, None -> None
+
   let private shellWithExecve rop =
     match getOrWriteStr rop "/bin/sh" with
     | Some(p1, shAddr) ->
       sysExecve rop (ROPExpr.ofUInt32 shAddr) ROPExpr.zero32 ROPExpr.zero32
-      |> ROPPayload.mergeAny p1
+      |> prependStringWrite p1
     | None ->
       None
 
@@ -278,7 +286,7 @@ module ROPHandle =
     | Some e, Some(p1, shAddr) ->
       [| ROPExpr.ofUInt32 shAddr |]
       |> funCall rop (ROPExpr.ofUInt32 e.TableAddress)
-      |> ROPPayload.mergeAny p1
+      |> prependStringWrite p1
     | _, _ ->
       None
 
