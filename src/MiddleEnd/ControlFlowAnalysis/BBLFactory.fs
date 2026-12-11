@@ -160,7 +160,7 @@ type BBLFactory(hdl: BinHandle,
     | IEMark _ ->
       match stmts[stmts.Length - 2] with
       | Jmp _ | CJmp _ | InterJmp _ | InterCJmp _ ->
-        eprintfn $"Need to fix the terminator @ {addr:x}"
+        eprintsn $"Need to fix the terminator @ {addr:x}"
         false
       | _ ->
         true
@@ -466,11 +466,12 @@ type BBLFactory(hdl: BinHandle,
   member _.DumpBBLs() =
     bbls
     |> Seq.iter (fun kv ->
-      printfn "# %s" (kv.Key.ToString())
+      printsn $"# {kv.Key}"
       kv.Value.Internals.LiftedInstructions
       |> Array.iter (fun lifted ->
         lifted.Stmts
-        |> Array.iter (PrettyPrinter.ToString >> (printfn "  -> %s"))
+        |> Array.iter (fun stmt ->
+          printsn $"  -> {PrettyPrinter.ToString stmt}")
       )
     )
 #endif

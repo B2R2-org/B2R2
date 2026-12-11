@@ -115,5 +115,5 @@ let start arbiter ip (port: int) isVerbose =
   let host = $"http://{ip}:{port.ToString()}/"
   let reqHandler (req: HttpListenerRequest) (resp: HttpListenerResponse) =
     try handleWebRequest req resp arbiter
-    with e -> if isVerbose then eprintfn $"{e}" else ()
+    with e -> if isVerbose then eprintsn $"{e}" else ()
   listen host reqHandler

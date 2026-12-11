@@ -86,7 +86,7 @@ let rec run showTemporary state asm builder parsers uirParser =
   | StmtInput input ->
     match assemble state asm builder parsers uirParser input with
     | Error msg ->
-      printfn "%s" msg
+      printsn msg
       run showTemporary state asm builder parsers uirParser
     | Ok stmts ->
       let regdelta = state.Update stmts

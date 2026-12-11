@@ -279,7 +279,7 @@ type LLVMIRBuilder(fname: string, addr, hdl: BinHandle, ctxt: LLVMContext) =
       | Comment s ->
         sb <+ s
       | _ ->
-        printfn $"{stmt}"; Terminator.futureFeature ()
+        printsn $"{stmt}"; Terminator.futureFeature ()
     done
 
   /// Emit the LLVM IR string and destroy the builder.

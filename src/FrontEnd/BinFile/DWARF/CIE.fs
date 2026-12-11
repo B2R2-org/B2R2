@@ -334,7 +334,7 @@ module internal CIE =
       | CFAInstruction.DW_CFA_nop ->
         getUnwind acc cfa irule rst rule isa regs lr cf df rr span i loc
       | op ->
-        printfn $"{op}"; Terminator.futureFeature ()
+        printsn $"{op}"; Terminator.futureFeature ()
 
   let extractRule (unwindingInfo: UnwindingEntry list) =
     match unwindingInfo with

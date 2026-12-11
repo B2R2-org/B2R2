@@ -150,11 +150,11 @@ let getVarAccessLevel c =
 
 let makeFunParams (lst: string list) =
   if lst.IsEmpty then "()"
-  else sprintf "(%s)" (List.reduce (fun x y -> x + "," + y) lst)
+  else "(" + String.concat "," lst + ")"
 
 let makeTemplateArgs (lst: string list) =
   if lst.IsEmpty then "<>"
-  else sprintf "<%s>" (List.reduce (fun x y -> x + "," + y) lst)
+  else "<" + String.concat "," lst + ">"
 
 /// Gets the preModifierString and postModifierString.
 /// For modifiers that appear before and after the pointer symbol.

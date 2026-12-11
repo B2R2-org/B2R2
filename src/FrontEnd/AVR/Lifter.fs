@@ -215,6 +215,6 @@ let translate (core: AVRCore) pcMask (ins: Instruction) builder =
     B2R2.Terminator.impossible ()
   | o ->
   #if DEBUG
-           eprintfn $"{o}"
+           eprintsn $"{o}"
   #endif
            raise <| NotImplementedIRException(Disasm.opCodeToString o)

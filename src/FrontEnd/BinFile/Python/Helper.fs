@@ -491,7 +491,7 @@ let rec parse version
   | MarshalledType.TYPE_FALSE ->
     PyFalse, appendRefs flag refs PyFalse, offset
   | _ ->
-    printf $"{pyType} "; failwith "Invalid parse"
+    prints $"{pyType} "; failwith "Invalid parse"
 
 let private getCodeLen = function
   | PyString bytes -> Array.length bytes |> uint64

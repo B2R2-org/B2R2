@@ -24,6 +24,7 @@
 
 module B2R2.RearEnd.Transformer.Program
 
+open System
 open B2R2.RearEnd.Transformer
 
 let private usage = """Usage:
@@ -34,7 +35,7 @@ Start the interactive Transformer REPL, or evaluate a saved REPL script.
 Press Ctrl+G in the interactive REPL for the control prompt."""
 
 let private printUsage () =
-  printfn "%s" usage
+  Console.WriteLine(usage: string)
 
 let private runRepl plugin layout =
   ActionRegistry.create plugin |> TransformerRepl.runWithLayout layout
@@ -70,7 +71,7 @@ let main argv =
     | Some(plugin, layout) ->
       runRepl plugin layout
     | None ->
-      eprintfn "%s" usage
+      Console.Error.WriteLine(usage: string)
       1
   | "script" :: path :: [] ->
     runScript None path
@@ -81,5 +82,5 @@ let main argv =
     printUsage ()
     0
   | _ ->
-    eprintfn "%s" usage
+    Console.Error.WriteLine(usage: string)
     1

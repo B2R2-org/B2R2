@@ -382,6 +382,6 @@ let translate (ins: Instruction) bld =
     fcvtdotsdotlu ins bld
   | o ->
 #if DEBUG
-    eprintfn $"{o}"
+    eprintsn $"{o}"
 #endif
     raise <| NotImplementedIRException(Disasm.opCodeToString o)

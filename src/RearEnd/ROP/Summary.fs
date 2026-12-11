@@ -321,16 +321,15 @@ module Summary =
     | _ -> false
 
   let pp s =
-    printfn "-------------[InRegs]-------------"
-    Set.iter (fun v -> printfn "  %s" v) s.InRegs
-    printfn "-------------[InMems]-------------"
-    Set.iter (fun v -> v.ToString() |> printfn "  [%s]") s.InMems
-    printfn "-------------[OutRegs]-------------"
-    Map.iter (fun k v -> printfn "  %s = %s" k (v.ToString())) s.OutRegs
-    printfn "-------------[OutMems]-------------"
-    Map.iter (fun k v -> printfn "  [%s] = %s" (k.ToString()) (v.ToString()))
-             s.OutMems
-    printfn "-----------------------------------"
+    printsn "-------------[InRegs]-------------"
+    Set.iter (fun v -> printsn $"  {v}") s.InRegs
+    printsn "-------------[InMems]-------------"
+    Set.iter (fun v -> printsn $"  [{v}]") s.InMems
+    printsn "-------------[OutRegs]-------------"
+    Map.iter (fun k v -> printsn $"  {k} = {v}") s.OutRegs
+    printsn "-------------[OutMems]-------------"
+    Map.iter (fun k v -> printsn $"  [{k}] = {v}") s.OutMems
+    printsn "-----------------------------------"
 
   let summary (liftingUnit: LiftingUnit) gadget =
     gadget.Instrs

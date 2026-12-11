@@ -83,7 +83,7 @@ module internal SectionHeaders =
         let size = readUIntByWordSize span reader cls (selectByWordSize cls 4 8)
         ReadOnlySpan(toolBox.Bytes, int offset, int size)
       with _ ->
-        eprintfn $"Warning: Failed to parse section name table."
+        eprintsn "Warning: Failed to parse section name table."
         ReadOnlySpan<byte>()
 
   let private peekSecType (span: ByteSpan) (reader: IBinReader) =

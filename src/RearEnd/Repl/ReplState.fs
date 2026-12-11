@@ -38,7 +38,7 @@ type ReplState(isa: ISA, regFactory: IRegisterFactory, doFiltering) =
   let mutable parser = BinParser isa.Arch
   do
     rstate.SideEffectEventHandler <-
-      (fun e st -> printfn $"[*] Unhandled side-effect ({e}) encountered"
+      (fun e st -> printsn $"[*] Unhandled side-effect ({e}) encountered"
                    st.IsInstrTerminated <- true)
     regFactory.GetAllRegVars()
     |> Array.map (fun r ->
@@ -75,7 +75,7 @@ type ReplState(isa: ISA, regFactory: IRegisterFactory, doFiltering) =
 
   /// Update the state and return deltas.
   member this.Update stmts =
-    try this.EvaluateStmts stmts with exc -> printfn "%s" (describeFailure exc)
+    try this.EvaluateStmts stmts with exc -> printsn (describeFailure exc)
     let currReg = rstate.Registers.ToArray()
     let currTmp = rstate.Temporaries.ToArray()
     let regdelta = this.ComputeDelta(prevReg, currReg)

@@ -99,7 +99,7 @@ let rec sanitizeRestArgs args =
   match args with
   | arg :: rest ->
     if (arg: string).StartsWith('-') then
-      eprintfn "Invalid argument (%s) is used" arg
+      eprintsn $"Invalid argument ({arg}) is used"
       exit 1
     else
       sanitizeRestArgs rest
