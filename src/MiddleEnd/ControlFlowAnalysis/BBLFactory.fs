@@ -160,7 +160,7 @@ type BBLFactory(hdl: BinHandle,
     | IEMark _ ->
       match stmts[stmts.Length - 2] with
       | Jmp _ | CJmp _ | InterJmp _ | InterCJmp _ ->
-        eprintfn "Need to fix the terminator @ %x" addr
+        eprintfn $"Need to fix the terminator @ {addr:x}"
         false
       | _ ->
         true

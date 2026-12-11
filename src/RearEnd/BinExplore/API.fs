@@ -84,7 +84,7 @@ module API =
         Error $"Bad CFG type given: {cfgType}"
     with e ->
   #if DEBUG
-      eprintfn "%A" e
+      eprintfn $"{e}"
       Error e.Message
   #else
       Error e.Message
@@ -113,7 +113,7 @@ module API =
       |> Ok
     with e ->
   #if DEBUG
-      eprintfn "%A" e
+      eprintfn $"{e}"
       failwith "[FATAL]: Failed to generate CG"
   #else
       Error e.Message
@@ -187,7 +187,7 @@ module API =
       |> Ok
     with e ->
   #if DEBUG
-      eprintfn "%A" e
+      eprintfn $"{e}"
       failwith "[FATAL]: Failed to obtain dataflow info"
   #else
       Error e.Message

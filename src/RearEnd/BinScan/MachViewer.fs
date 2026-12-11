@@ -466,7 +466,8 @@ let dumpRoutinesCmd cmd size initAddr idx =
 /// major version out of the upper sixteen bits, then the minor and the patch
 /// version out of a byte each below it.
 let versionToString (v: uint32) =
-  sprintf "%d.%d.%d" (v >>> 16) ((v >>> 8) &&& 0xffu) (v &&& 0xffu)
+  let major, minor, patch = v >>> 16, (v >>> 8) &&& 0xffu, v &&& 0xffu
+  $"{major}.{minor}.{patch}"
 
 let dumpBuildVersionCmd cmd size (ver: Mach.BuildVersionCmd) idx =
   printSubsectionTitle <| "Load command " + idx.ToString()

@@ -391,7 +391,7 @@ let private translateOpcode (ins: Instruction) bld =
     B2R2.Terminator.impossible ()
   | o ->
   #if DEBUG
-            eprintfn "%A" o
+            eprintfn $"{o}"
   #endif
             raise <| NotImplementedIRException(Disasm.opCodeToString o)
 

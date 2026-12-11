@@ -63,7 +63,7 @@ module ROPHandle =
                              (fun _ -> Summary.summary rop.LiftingUnit gadget))
       |> Ok
     with
-    | B2R2.BinIR.InvalidExprException as e -> Error <| sprintf "%A" e
+    | B2R2.BinIR.InvalidExprException as e -> Error <| e.ToString()
     | _ -> reraise ()
 
   let private getSetterMap rop =

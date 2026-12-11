@@ -269,7 +269,7 @@ type JumpTableCoordinator<'FnCtx, 'GlCtx>
 
   let confirm fnAddr tblAddr idx nextJumpTarget isFPTab =
 #if CFGDEBUG
-    let next = nextJumpTarget |> Option.map (sprintf "%x")
+    let next = nextJumpTarget |> Option.map (fun addr -> $"{addr:x}")
     dbglog ManagerTid "JumpTable success"
     <| $"{tblAddr:x}[{idx}] @ {fnAddr:x} -> {next}"
 #endif

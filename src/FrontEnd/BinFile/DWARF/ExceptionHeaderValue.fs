@@ -86,4 +86,4 @@ module internal ExceptionHeaderValue =
       let cv = reader.ReadInt64(span, offset)
       struct (uint64 cv, offset + 8)
     | _ ->
-      printfn "%A" venc; Terminator.futureFeature ()
+      printfn $"{venc}"; Terminator.futureFeature ()

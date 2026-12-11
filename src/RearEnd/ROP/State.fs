@@ -95,7 +95,7 @@ module State =
   let private getTempReg state name =
     match Map.tryFind name state.TempRegs with
     | Some v -> v
-    | None -> failwithf "get T_%d fail" name
+    | None -> failwith $"get T_{name} fail"
 
   let rec evalExpr state e =
     match e with
@@ -163,7 +163,7 @@ module State =
   let private evalSideEff (state: State) = function
     | SysCall | Interrupt 0x80 ->
       let nEAX =
-        AST.undef 32<rt> (List.length state.SysCall |> sprintf "EAX%d")
+        AST.undef 32<rt> $"EAX{List.length state.SysCall}"
         |> Value
       { state with SysCall = state :: state.SysCall
                    SideEff = true
@@ -188,4 +188,4 @@ module State =
     | SideEffect(Effect = eff) ->
       evalSideEff state eff
     | e ->
-      failwithf "evalStmt fail %A" e
+      failwith $"evalStmt fail {e}"

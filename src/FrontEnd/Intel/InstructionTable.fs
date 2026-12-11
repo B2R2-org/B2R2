@@ -830,7 +830,7 @@ module internal InstructionTable =
     | ModRMType.STiModRM v when v &&& 0b111uy = 0uy ->
       struct (0b11111000uy, v, false)
     | ModRMType.STiModRM v ->
-      failwithf "An ST(i) row has to start at a multiple of 8: %02x" v
+      failwith $"An ST(i) row has to start at a multiple of 8: {v:x2}"
     | ModRMType.ModRMOp0 o | ModRMType.ModRMOp1 o | ModRMType.ModRMOp2 o
     | ModRMType.ModRMOp3 o | ModRMType.ModRMOp4 o | ModRMType.ModRMOp5 o
     | ModRMType.ModRMOp6 o | ModRMType.ModRMOp7 o ->

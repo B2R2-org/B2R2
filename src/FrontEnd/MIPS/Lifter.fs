@@ -799,7 +799,7 @@ let private translateOpcode (ins: Instruction) (bld: LowUIRBuilder) =
     sideEffects ins bld UndefinedInstruction
   | o ->
 #if DEBUG
-    eprintfn "%A" o
+    eprintfn $"{o}"
 #endif
     raise <| NotImplementedIRException(Disasm.opCodeToString o)
 

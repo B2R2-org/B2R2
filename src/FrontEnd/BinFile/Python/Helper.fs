@@ -96,13 +96,13 @@ let rec private pyObjToString = function
   | PyCode c ->
     c.Name
   | o ->
-    failwithf "Error PyObjToString (%A)" o
+    failwith $"Error PyObjToString ({o})"
 
 let private readInt (bytes: byte[]) (reader: IBinReader) offset size =
   match size with
   | 1 -> reader.ReadUInt8(bytes, offset) |> int, offset + size
   | 4 -> reader.ReadUInt32(bytes, offset) |> int, offset + size
-  | _ -> failwithf "Invalid size %d" size
+  | _ -> failwith $"Invalid size {size}"
 
 let private readFloat (bytes: byte[]) (reader: IBinReader) offset size =
   match size with
@@ -113,7 +113,7 @@ let private readFloat (bytes: byte[]) (reader: IBinReader) offset size =
     let f = bytes[offset..offset + 7] |> System.BitConverter.ToDouble
     f, offset + size
   | _ ->
-    failwithf "Invalid size %d" size
+    failwith $"Invalid size {size}"
 
 let private appendRefs flag refs obj =
   if flag <> 0 then Array.append refs [| obj |] else refs
@@ -491,7 +491,7 @@ let rec parse version
   | MarshalledType.TYPE_FALSE ->
     PyFalse, appendRefs flag refs PyFalse, offset
   | _ ->
-    printf "%A " pyType; failwith "Invalid parse"
+    printf $"{pyType} "; failwith "Invalid parse"
 
 let private getCodeLen = function
   | PyString bytes -> Array.length bytes |> uint64
@@ -617,11 +617,11 @@ let extractVarNames pyObj =
         | PyTuple t -> (addrRange, t) :: acc
         | PyREF(_, PyTuple t) -> (addrRange, t) :: acc
         | PyREF _ as ref -> (addrRange, [| ref |]) :: acc
-        | o -> failwithf "Invalid PyCodeObject(%A)" o
+        | o -> failwith $"Invalid PyCodeObject({o})"
       match code.Consts with
       | PyTuple t -> Array.fold collect acc t
       | PyREF _ as ref -> (addrRange, [| ref |]) :: acc
-      | o -> failwithf "Invalid PyCodeObject(%A)" o
+      | o -> failwith $"Invalid PyCodeObject({o})"
     | _ ->
       acc
   collect [] pyObj |> List.toArray
@@ -640,11 +640,11 @@ let extractFreeVars pyObj =
         | PyTuple t -> (addrRange, t) :: acc
         | PyREF(_, PyTuple t) -> (addrRange, t) :: acc
         | PyREF _ as ref -> (addrRange, [| ref |]) :: acc
-        | o -> failwithf "Invalid PyCodeObject(%A)" o
+        | o -> failwith $"Invalid PyCodeObject({o})"
       match code.Consts with
       | PyTuple t -> Array.fold collect acc t
       | PyREF _ as ref -> (addrRange, [| ref |]) :: acc
-      | o -> failwithf "Invalid PyCodeObject(%A)" o
+      | o -> failwith $"Invalid PyCodeObject({o})"
     | _ ->
       acc
   collect [] pyObj |> List.toArray
@@ -660,11 +660,11 @@ let extractNames pyObj =
         | PyTuple t -> (addrRange, t) :: acc
         | PyREF(_, PyTuple t) -> (addrRange, t) :: acc
         | PyREF _ as ref -> (addrRange, [| ref |]) :: acc
-        | o -> failwithf "Invalid PyCodeObject(%A)" o
+        | o -> failwith $"Invalid PyCodeObject({o})"
       match code.Consts with
       | PyTuple t -> Array.fold collect acc t
       | PyREF _ as ref -> (addrRange, [| ref |]) :: acc
-      | o -> failwithf "Invalid PyCodeObject(%A)" o
+      | o -> failwith $"Invalid PyCodeObject({o})"
     | _ ->
       acc
   collect [] pyObj |> List.toArray
@@ -688,7 +688,7 @@ let getVersionFromMagicNumber (magic: uint32) =
       | PyMagic.PyMagic313 -> PythonVersion.Python313
       | PyMagic.PyMagic314 -> PythonVersion.Python314
       | PyMagic.PyMagic315 -> PythonVersion.Python315
-      | _ -> failwithf "Unsupported magic number: 0x%X" magic
+      | _ -> failwith $"Unsupported magic number: 0x{magic:X}"
     else
-      failwithf "Unknown Python bytecode magic-number: 0x%X" magic
+      failwith $"Unknown Python bytecode magic-number: 0x{magic:X}"
 

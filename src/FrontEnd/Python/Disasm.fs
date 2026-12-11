@@ -132,9 +132,9 @@ let private isPrintable (cat: UnicodeCategory) (cp: int) =
 
 /// The escape repr picks for an unprintable code point, narrowest first.
 let private escapeCodePoint cp =
-  if cp < 0x100 then sprintf "\\x%02x" cp
-  elif cp < 0x10000 then sprintf "\\u%04x" cp
-  else sprintf "\\U%08x" cp
+  if cp < 0x100 then $"\\x{cp:x2}"
+  elif cp < 0x10000 then $"\\u{cp:x4}"
+  else $"\\U{cp:x8}"
 
 /// Escapes a string the way repr does: control characters are spelled rather
 /// than emitted, and the quote is single unless that would need escaping
@@ -195,7 +195,7 @@ let private pyBytesRepr (bs: byte[]) =
     | '\t' -> sb.Append "\\t" |> ignore
     | c when c = quote -> sb.Append('\\').Append c |> ignore
     | c when b >= 0x20uy && b < 0x7Fuy -> sb.Append c |> ignore
-    | _ -> sb.Append(sprintf "\\x%02x" (int b)) |> ignore
+    | _ -> sb.Append($"\\x{b:x2}") |> ignore
   sb.Append quote |> ignore
   sb.ToString()
 
@@ -554,7 +554,8 @@ let private operandNote minor opcode arg =
   | Opcode.CALL_FUNCTION_VAR
   | Opcode.CALL_FUNCTION_KW
   | Opcode.CALL_FUNCTION_VAR_KW when minor <= 5 ->
-    sprintf "%d positional, %d keyword pair" (arg % 256) (arg / 256)
+    let positional, keyword = arg % 256, arg / 256
+    $"{positional} positional, {keyword} keyword pair"
   | _ ->
     ""
 

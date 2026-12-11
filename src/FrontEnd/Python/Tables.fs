@@ -1991,7 +1991,7 @@ let decode version b =
   | PythonVersion.Python313 -> d313 b
   | PythonVersion.Python314 -> d314 b
   | PythonVersion.Python315 -> d315 b
-  | v -> failwithf "Unsupported Python version: %A" v
+  | v -> failwith $"Unsupported Python version: {v}"
 
 /// The byte that names the given opcode in the given version, or None when
 /// that version has no such instruction.
@@ -2561,6 +2561,6 @@ let length version b =
 let extendedArg version =
   match encode version Opcode.EXTENDED_ARG with
   | Some b -> b
-  | None -> failwithf "No EXTENDED_ARG in %A" version
+  | None -> failwith $"No EXTENDED_ARG in {version}"
 
 // vim: set tw=80 sts=2 sw=2:

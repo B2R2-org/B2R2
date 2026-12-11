@@ -376,7 +376,7 @@ let inline getCSRReg (bld: ILowUIRBuilder) csr =
     | 1971us ->
       Register.CSR1971
     | _ ->
-      eprintfn "%A" csr
+      eprintfn $"{csr}"
       raise InvalidRegisterException
   Register.toRegID csrReg |> bld.GetRegVar
 

@@ -302,7 +302,7 @@ type MIPSRoundTripTests() =
        as a single failure. Console output is not truncated. *)
     let names = String.concat " " broken
     let swept, bad = List.length probes, List.length broken
-    printfn "R6-SWEPT(%d) UNENCODABLE(%d): %s" swept bad names
+    printfn $"R6-SWEPT({swept}) UNENCODABLE({bad}): {names}"
     Assert.AreEqual<string>(
       "",
       String.concat "\n" broken,
@@ -552,8 +552,9 @@ type MIPSRoundTripTests() =
         brokenSource assemblerMicro parserMicro probe.Text)
       |> List.distinct
       |> List.sort
-    printfn "MICROMIPS-SWEPT(%d) UNENCODABLE(%d):\n%s"
-      (List.length probes) (List.length broken) (String.concat "\n" broken)
+    let swept, bad = List.length probes, List.length broken
+    let report = String.concat "\n" broken
+    printfn $"MICROMIPS-SWEPT({swept}) UNENCODABLE({bad}):\n{report}"
     Assert.AreEqual<string>(
       "",
       String.concat "\n" broken,
@@ -572,8 +573,9 @@ type MIPSRoundTripTests() =
         brokenSource assemblerMicroR6 parserMicroR6 probe.Text)
       |> List.distinct
       |> List.sort
-    printfn "MICROMIPS-R6-SWEPT(%d) UNENCODABLE(%d):\n%s"
-      (List.length probes) (List.length broken) (String.concat "\n" broken)
+    let swept, bad = List.length probes, List.length broken
+    let report = String.concat "\n" broken
+    printfn $"MICROMIPS-R6-SWEPT({swept}) UNENCODABLE({bad}):\n{report}"
     Assert.AreEqual<string>(
       "",
       String.concat "\n" broken,
@@ -660,8 +662,9 @@ type MIPSRoundTripTests() =
         brokenSource assembler16 parser16 probe.Text)
       |> List.distinct
       |> List.sort
-    printfn "MIPS16E-SWEPT(%d) UNENCODABLE(%d):\n%s"
-      (List.length probes) (List.length broken) (String.concat "\n" broken)
+    let swept, bad = List.length probes, List.length broken
+    let report = String.concat "\n" broken
+    printfn $"MIPS16E-SWEPT({swept}) UNENCODABLE({bad}):\n{report}"
     Assert.AreEqual<string>(
       "",
       String.concat "\n" broken,
@@ -681,8 +684,9 @@ type MIPSRoundTripTests() =
         brokenSource assembler1664 parser1664 probe.Text)
       |> List.distinct
       |> List.sort
-    printfn "MIPS16E-64-SWEPT(%d) UNENCODABLE(%d):\n%s"
-      (List.length probes) (List.length broken) (String.concat "\n" broken)
+    let swept, bad = List.length probes, List.length broken
+    let report = String.concat "\n" broken
+    printfn $"MIPS16E-64-SWEPT({swept}) UNENCODABLE({bad}):\n{report}"
     Assert.AreEqual<string>(
       "",
       String.concat "\n" broken,

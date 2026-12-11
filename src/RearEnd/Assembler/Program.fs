@@ -53,7 +53,7 @@ let private parserFor (parsers: Dictionary<_, _>) (isa: ISA) =
 let private printIns parsers addr (isa, bs) =
   let bCode = (BitConverter.ToString(bs: byte[])).Replace("-", "")
   let ins = (parserFor parsers isa).Parse(bs, addr)
-  printfn "%08x: %-20s     %s" addr bCode (ins.Disasm())
+  printfn $"{addr:x8}: {bCode,-20}     {ins.Disasm()}"
   addr + uint64 (Array.length bs)
 
 /// Gathers the assembled bytes so that they can be dumped into a raw binary

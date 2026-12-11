@@ -137,7 +137,7 @@ let rec interpret (sample: MSExpr) =
       (modStr.TrimStart())
   | ArrayPtr(pointers, indices, dataType) ->
     let ptrStr = List.map interpret (List.rev pointers) |> List.reduce (+)
-    let dimensionStr = List.map (sprintf "[%d]") indices |> List.reduce (+)
+    let dimensionStr = List.map (fun i -> $"[{i}]") indices |> List.reduce (+)
     sprintf "%s (%s)%s" (interpret dataType) (ptrStr.Trim()) dimensionStr
   | ArrayType(dataT, dimension) ->
     let dimensionStr = String.replicate dimension "[]"
