@@ -18,7 +18,9 @@
     <Compile Include="IDisasmBuilder.fs" />
     <Compile Include="StringDisasmBuilder.fs" />
     <Compile Include="AsmWordDisasmBuilder.fs" />
+    <Compile Include="OperandExpr.fs" />
     <Compile Include="IInstruction.fs" />
+    <Compile Include="IOperandExpressible.fs" />
     <Compile Include="IInstructionParsable.fs" />
     <Compile Include="IIRBlockOptimizable.fs" />
     <Compile Include="ParsingUtils.fs" />

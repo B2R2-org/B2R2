@@ -177,6 +177,7 @@ let semantics =
   { new IInstructionSemantics with
       member _.Lift(ins, bld) = Lifter.translate ins.BinFile ins bld
       member _.Disasm(ins, bld) = Disasm.disasm ins bld
+      member _.Express ins = OperandExprs.ofInstruction ins
       member _.IsBranch ins = Semantics.isBranch ins
       member _.IsCondBranch ins = Semantics.isCondBranch ins
       member _.IsCJmpOnTrue ins = Semantics.isCJmpOnTrue ins

@@ -310,14 +310,20 @@ let private offsetToString (builder: IDisasmBuilder) offset =
   | UCst15 i -> builder.Accumulate(AsmWordKind.Value, i.ToString())
   | OffsetR r -> builder.Accumulate(AsmWordKind.Variable, Register.toString r)
 
-let private buildMemOffset (builder: IDisasmBuilder) offset =
+/// Whether the offset of a memory operand is written, which a constant offset
+/// of zero is not.
+let isOffsetWritten offset =
   match offset with
-  | UCst5 0UL ->
-    ()
-  | offset ->
+  | UCst5 0UL -> false
+  | _ -> true
+
+let private buildMemOffset (builder: IDisasmBuilder) offset =
+  if isOffsetWritten offset then
     builder.Accumulate(AsmWordKind.String, "[")
     offsetToString builder offset
     builder.Accumulate(AsmWordKind.String, "]")
+  else
+    ()
 
 let memToString builder baseR modification offset =
   buildMemBase builder baseR modification

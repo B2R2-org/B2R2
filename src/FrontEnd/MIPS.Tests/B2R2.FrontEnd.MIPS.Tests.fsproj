@@ -13,6 +13,8 @@
     <Compile Include="IRRunner.fs" />
     <Compile Include="LifterTests.fs" />
     <Compile Include="MicroMIPSR6LifterTests.fs" />
+    <Compile Include="..\BinLifter.Tests\OperandExprAgreement.fs" Link="OperandExprAgreement.fs" />
+    <Compile Include="OperandExprTests.fs" />
   </ItemGroup>
 
   <ItemGroup>

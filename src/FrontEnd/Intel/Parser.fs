@@ -66,7 +66,8 @@ type Parser(wordSz, reader: IBinReader) =
   let lifter =
     { new ILiftable with
         member _.Lift(ins, builder) = Lifter.translate ins builder
-        member _.Disasm(ins, builder) = disasm.Invoke(builder, ins); builder }
+        member _.Disasm(ins, builder) = disasm.Invoke(builder, ins); builder
+        member _.Express ins = OperandExprs.ofInstruction ins }
 
   do ignore reader
 

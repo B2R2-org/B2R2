@@ -565,15 +565,19 @@ let oprToString ins addr operand delim builder =
     prependDelimiter delim builder
     memToString addrMode builder
 
+/// Starts the comment that repeats an immediate in decimal.
+let startComment (builder: IDisasmBuilder) =
+  builder.Accumulate(AsmWordKind.CommentDelimiter, "     ! ")
+
 let buildComment2 opr1 opr2 (builder: IDisasmBuilder) =
   match opr1, opr2 with
   | OprImm imm, _ | _, OprImm imm ->
-    builder.Accumulate(AsmWordKind.String, "     ! ")
+    startComment builder
     builder.Accumulate(AsmWordKind.Value, string imm)
   | OprMemory addrMode, _ | _, OprMemory addrMode ->
     match addrMode with
     | DispMode(reg, c) ->
-      builder.Accumulate(AsmWordKind.String, "     ! ")
+      startComment builder
       builder.Accumulate(AsmWordKind.Value, HexString.ofInt32 c)
     | _ ->
       ()
@@ -583,13 +587,13 @@ let buildComment2 opr1 opr2 (builder: IDisasmBuilder) =
 let buildComment3 opr1 opr2 opr3 (builder: IDisasmBuilder) =
   match opr1, opr2, opr3 with
   | OprImm imm, _, _ | _, OprImm imm, _ | _, _, OprImm imm ->
-    builder.Accumulate(AsmWordKind.String, "     ! ")
+    startComment builder
     builder.Accumulate(AsmWordKind.Value, string imm)
   | OprMemory addrMode, _, _ | _, OprMemory addrMode, _
   | _, _, OprMemory addrMode ->
     match addrMode with
     | DispMode(reg, c) ->
-      builder.Accumulate(AsmWordKind.String, "     ! ")
+      startComment builder
       builder.Accumulate(AsmWordKind.Value, HexString.ofInt32 c)
     | _ ->
       ()
@@ -599,13 +603,15 @@ let buildComment3 opr1 opr2 opr3 (builder: IDisasmBuilder) =
 let buildComment3Bracket opr1 opr2 opr3 (builder: IDisasmBuilder) =
   match opr1, opr2, opr3 with
   | OprImm imm, _, _ | _, OprImm imm, _ | _, _, OprImm imm ->
-    builder.Accumulate(AsmWordKind.String, "]     ! ")
+    builder.Accumulate(AsmWordKind.String, "]")
+    startComment builder
     builder.Accumulate(AsmWordKind.Value, string imm)
   | OprMemory addrMode, _, _ | _, OprMemory addrMode, _
   | _, _, OprMemory addrMode ->
     match addrMode with
     | DispMode(reg, c) ->
-      builder.Accumulate(AsmWordKind.String, "]     ! ")
+      builder.Accumulate(AsmWordKind.String, "]")
+      startComment builder
       builder.Accumulate(AsmWordKind.Value, HexString.ofInt32 c)
     | _ ->
       ()
@@ -618,7 +624,7 @@ let buildComment4 opr1 opr2 opr3 opr4 (builder: IDisasmBuilder) =
   match opr1, opr2, opr3, opr4 with
   | OprImm imm, _, _, _ | _, OprImm imm, _, _ | _, _, OprImm imm, _
   | _, _, _, OprImm imm ->
-    builder.Accumulate(AsmWordKind.String, "     ! ")
+    startComment builder
     builder.Accumulate(AsmWordKind.Value, string imm)
   | _ ->
     ()
@@ -627,239 +633,227 @@ let buildComment5 opr1 opr2 opr3 opr4 opr5 (builder: IDisasmBuilder) =
   match opr1, opr2, opr3, opr4, opr5 with
   | OprImm imm, _, _, _, _ | _, OprImm imm, _, _, _ | _, _, OprImm imm, _, _
   | _, _, _, OprImm imm, _ | _, _, _, _, OprImm imm ->
-    builder.Accumulate(AsmWordKind.String, "     ! ")
+    startComment builder
     builder.Accumulate(AsmWordKind.Value, string imm)
   | OprMemory addrMode, _, _, _, _ | _, OprMemory addrMode, _, _, _
   | _, _, OprMemory addrMode, _, _ | _, _, _, OprMemory addrMode, _
   | _, _, _, _, OprMemory addrMode ->
     match addrMode with
     | DispMode(reg, c) ->
-      builder.Accumulate(AsmWordKind.String, "     ! ")
+      startComment builder
       builder.Accumulate(AsmWordKind.Value, HexString.ofInt32 c)
     | _ ->
       ()
   | _ ->
     ()
 
+/// Tells whether the opcode is a branch on integer or floating-point
+/// condition codes, whose operands are the annul bit and the displacement.
+let isCCBranch = function
+  | Opcode.FBA | Opcode.FBN | Opcode.FBU | Opcode.FBG | Opcode.FBUG
+  | Opcode.FBL | Opcode.FBUL | Opcode.FBLG | Opcode.FBNE | Opcode.FBE
+  | Opcode.FBUE | Opcode.FBGE | Opcode.FBUGE | Opcode.FBLE | Opcode.FBULE
+  | Opcode.FBO
+  | Opcode.BA | Opcode.BN | Opcode.BNE | Opcode.BE | Opcode.BG | Opcode.BLE
+  | Opcode.BGE | Opcode.BL | Opcode.BGU | Opcode.BLEU | Opcode.BCC
+  | Opcode.BCS | Opcode.BPOS | Opcode.BNEG | Opcode.BVC | Opcode.BVS -> true
+  | _ -> false
+
+/// Tells whether the opcode is a branch with prediction, on condition codes
+/// or on the contents of a register, whose operands are the condition code or
+/// the register, the displacement, the annul bit and the prediction bit.
+let isPredictedBranch = function
+  | Opcode.BPA | Opcode.BPN | Opcode.BPNE | Opcode.BPE | Opcode.BPG
+  | Opcode.BPLE | Opcode.BPGE | Opcode.BPL | Opcode.BPGU | Opcode.BPLEU
+  | Opcode.BPCC | Opcode.BPCS | Opcode.BPPOS | Opcode.BPNEG | Opcode.BPVC
+  | Opcode.BPVS
+  | Opcode.FBPA | Opcode.FBPN | Opcode.FBPU | Opcode.FBPG | Opcode.FBPUG
+  | Opcode.FBPL | Opcode.FBPUL | Opcode.FBPLG | Opcode.FBPNE | Opcode.FBPE
+  | Opcode.FBPUE | Opcode.FBPGE | Opcode.FBPUGE | Opcode.FBPLE
+  | Opcode.FBPULE | Opcode.FBPO
+  | Opcode.BRZ | Opcode.BRLEZ | Opcode.BRLZ | Opcode.BRNZ | Opcode.BRGZ
+  | Opcode.BRGEZ -> true
+  | _ -> false
+
+/// Tells whether the opcode takes two registers and writes no comment.
+let isUncommentedPair = function
+  | Opcode.FdTOx | Opcode.FNEGs | Opcode.FNEGd | Opcode.FNEGq | Opcode.FABSs
+  | Opcode.FABSd | Opcode.FABSq | Opcode.FSQRTs | Opcode.FSQRTd
+  | Opcode.FSQRTq | Opcode.FCMPs | Opcode.FCMPd | Opcode.FCMPq
+  | Opcode.FMOVs | Opcode.FMOVd | Opcode.FMOVq -> true
+  | _ -> false
+
+/// Tells whether the opcode reads memory at its first two operands into its
+/// third.
+let isLoad = function
+  | Opcode.LDF | Opcode.LDDF | Opcode.LDQF | Opcode.LDFSR | Opcode.LDXFSR
+  | Opcode.LDSB | Opcode.LDSH | Opcode.LDSW | Opcode.LDUB | Opcode.LDUH
+  | Opcode.LDUW | Opcode.LDX | Opcode.LDD | Opcode.LDSTUB | Opcode.PREFETCH
+  | Opcode.SWAP -> true
+  | _ -> false
+
+/// Tells whether the opcode writes its first operand to memory at the other
+/// two.
+let isStore = function
+  | Opcode.STF | Opcode.STDF | Opcode.STQF | Opcode.STFSR | Opcode.STXFSR
+  | Opcode.STB | Opcode.STH | Opcode.STW | Opcode.STX | Opcode.STD -> true
+  | _ -> false
+
+/// Tells whether the opcode reads memory at its first two operands, in the
+/// address space of its third, into its fourth.
+let isAltLoad = function
+  | Opcode.LDFA | Opcode.LDDFA | Opcode.LDQFA | Opcode.LDSTUBA
+  | Opcode.LDSBA | Opcode.LDSHA | Opcode.LDSWA | Opcode.LDUBA
+  | Opcode.LDUHA | Opcode.LDUWA | Opcode.LDXA | Opcode.LDDA
+  | Opcode.SWAPA | Opcode.PREFETCHA -> true
+  | _ -> false
+
+/// Tells whether the opcode writes its first operand to memory at the next
+/// two, in the address space of its fourth.
+let isAltStore = function
+  | Opcode.STBA | Opcode.STHA | Opcode.STWA | Opcode.STXA | Opcode.STDA
+  | Opcode.STFA | Opcode.STDFA | Opcode.STQFA -> true
+  | _ -> false
+
+/// Tells whether the opcode compares and swaps memory at its first operand,
+/// in the address space of its second.
+let isCompareAndSwap = function
+  | Opcode.CASA | Opcode.CASXA -> true
+  | _ -> false
+
+let buildTarget k builder =
+  prependDelimiter (Some " 0x") builder
+  immToStringNoPrefix k builder
+
+let buildAnnulledTarget annul k builder =
+  match annul with
+  | OprImm 0b0 ->
+    buildTarget k builder
+  | OprImm 0b1 ->
+    prependDelimiter (Some ",a 0x") builder
+    immToStringNoPrefix k builder
+  | _ ->
+    Terminator.impossible ()
+
+/// The completers of a branch with prediction: ",a" when it annuls, then the
+/// prediction, as a word each.
+let buildBranchFlags annul predict builder =
+  match annul with
+  | OprImm 0b0 -> ()
+  | OprImm 0b1 -> prependDelimiter (Some ",a") builder
+  | _ -> Terminator.impossible ()
+  match predict with
+  | OprImm 0b0 -> prependDelimiter (Some ",pn ") builder
+  | OprImm 0b1 -> prependDelimiter (Some ",pt ") builder
+  | _ -> Terminator.impossible ()
+
+let buildPredictedBranch ins opr1 opr2 opr3 opr4 builder =
+  match opr1, opr2 with
+  | OprCC c, OprAddr k ->
+    buildBranchFlags opr3 opr4 builder
+    ccToString c builder
+    prependDelimiter (Some ", 0x") builder
+    immToStringNoPrefix k builder
+  | OprReg reg, OprAddr k ->
+    buildBranchFlags opr3 opr4 builder
+    buildReg ins reg builder
+    prependDelimiter (Some ", 0x") builder
+    immToStringNoPrefix k builder
+  | _ ->
+    Terminator.impossible ()
+
+let buildOne (ins: Instruction) pc opr builder =
+  match ins.Opcode, opr with
+  | Opcode.CALL, OprAddr k -> buildTarget k builder
+  | Opcode.CALL, _ -> Terminator.impossible ()
+  | _ -> oprToString ins pc opr (Some " ") builder
+
+let buildTwo (ins: Instruction) pc opr1 opr2 builder =
+  match ins.Opcode, opr1, opr2 with
+  | op, annul, OprAddr k when isCCBranch op ->
+    buildAnnulledTarget annul k builder
+  | op, _, _ when isCCBranch op ->
+    Terminator.impossible ()
+  | op, _, _ when isUncommentedPair op ->
+    oprToString ins pc opr1 (Some " ") builder
+    oprToString ins pc opr2 (Some ", ") builder
+  | Opcode.SETHI, OprImm _, _ ->
+    oprToString ins pc opr1 (Some " %hi(") builder
+    oprToString ins pc opr2 (Some "), ") builder
+    buildComment2 opr1 opr2 builder
+  | _ ->
+    oprToString ins pc opr1 (Some " ") builder
+    oprToString ins pc opr2 (Some ", ") builder
+    buildComment2 opr1 opr2 builder
+
+let buildThree (ins: Instruction) pc opr1 opr2 opr3 builder =
+  match ins.Opcode with
+  | op when isLoad op ->
+    oprToString ins pc opr1 (Some " [") builder
+    oprToString ins pc opr2 (Some " + ") builder
+    oprToString ins pc opr3 (Some "], ") builder
+    buildComment3 opr1 opr2 opr3 builder
+  | op when isStore op ->
+    oprToString ins pc opr1 (Some " ") builder
+    oprToString ins pc opr2 (Some ", [") builder
+    oprToString ins pc opr3 (Some " + ") builder
+    buildComment3Bracket opr1 opr2 opr3 builder
+  | Opcode.JMPL ->
+    oprToString ins pc opr1 (Some " ") builder
+    oprToString ins pc opr2 (Some " + ") builder
+    oprToString ins pc opr3 (Some ", ") builder
+    buildComment3 opr1 opr2 opr3 builder
+  | _ ->
+    oprToString ins pc opr1 (Some " ") builder
+    oprToString ins pc opr2 (Some ", ") builder
+    oprToString ins pc opr3 (Some ", ") builder
+    buildComment3 opr1 opr2 opr3 builder
+
+let buildAltLoad (ins: Instruction) pc opr1 opr2 opr3 opr4 builder =
+  let close = if ins.Opcode = Opcode.PREFETCHA then "], " else "] "
+  oprToString ins pc opr1 (Some " [") builder
+  oprToString ins pc opr2 (Some " + ") builder
+  oprToString ins pc opr3 (Some close) builder
+  oprToString ins pc opr4 (Some ", ") builder
+
+let buildFour (ins: Instruction) pc opr1 opr2 opr3 opr4 builder =
+  match ins.Opcode with
+  | op when isPredictedBranch op ->
+    buildPredictedBranch ins opr1 opr2 opr3 opr4 builder
+  | op when isAltLoad op ->
+    buildAltLoad ins pc opr1 opr2 opr3 opr4 builder
+    buildComment4 opr1 opr2 opr3 opr4 builder
+  | op when isAltStore op ->
+    oprToString ins pc opr1 (Some " ") builder
+    oprToString ins pc opr2 (Some ", [") builder
+    oprToString ins pc opr3 (Some " + ") builder
+    oprToString ins pc opr4 (Some "] ") builder
+    buildComment4 opr1 opr2 opr3 opr4 builder
+  | op when isCompareAndSwap op ->
+    oprToString ins pc opr1 (Some " [") builder
+    oprToString ins pc opr2 (Some "] ") builder
+    oprToString ins pc opr3 (Some ", ") builder
+    oprToString ins pc opr4 (Some ", ") builder
+    buildComment4 opr1 opr2 opr3 opr4 builder
+  | _ ->
+    oprToString ins pc opr1 (Some " ") builder
+    oprToString ins pc opr2 (Some ", ") builder
+    oprToString ins pc opr3 (Some ", ") builder
+    oprToString ins pc opr4 (Some ", ") builder
+    buildComment4 opr1 opr2 opr3 opr4 builder
+
 let buildOprs (ins: Instruction) pc builder =
-  let pcValue = int32 pc
   match ins.Operands with
   | NoOperand ->
     ()
   | OneOperand opr ->
-    match ins.Opcode with
-    | Opcode.CALL ->
-        match opr with
-        | OprAddr k ->
-         prependDelimiter (Some " 0x") builder
-         immToStringNoPrefix (k) builder
-        | _ ->
-          Terminator.impossible ()
-    | _ ->
-      oprToString ins pc opr (Some " ") builder
+    buildOne ins pc opr builder
   | TwoOperands(opr1, opr2) ->
-    match ins.Opcode with
-    | Opcode.FBA  | Opcode.FBN | Opcode.FBU
-    | Opcode.FBG | Opcode.FBUG | Opcode.FBL
-    | Opcode.FBUL | Opcode.FBLG | Opcode.FBNE
-    | Opcode.FBE | Opcode.FBUE | Opcode.FBGE | Opcode.FBUGE
-    | Opcode.FBLE | Opcode.FBULE | Opcode.FBO ->
-      match opr1, opr2 with
-      | OprImm 0b0, OprAddr k ->
-        prependDelimiter (Some " 0x") builder
-        immToStringNoPrefix (k) builder
-      | OprImm 0b1, OprAddr k ->
-        prependDelimiter (Some ",a 0x") builder
-        immToStringNoPrefix (k) builder
-      | _ ->
-        Terminator.impossible ()
-    | Opcode.BA | Opcode.BN
-    | Opcode.BNE | Opcode.BE | Opcode.BG | Opcode.BLE | Opcode.BGE
-    | Opcode.BL | Opcode.BGU | Opcode.BLEU | Opcode.BCC | Opcode.BCS
-    | Opcode.BPOS | Opcode.BNEG | Opcode.BVC | Opcode.BVS ->
-      match opr1, opr2 with
-      | OprImm 0b0, OprAddr k ->
-        prependDelimiter (Some " 0x") builder
-        immToStringNoPrefix (k) builder
-      | OprImm 0b1, OprAddr k ->
-        prependDelimiter (Some ",a 0x") builder
-        immToStringNoPrefix (k) builder
-      | _ ->
-        Terminator.impossible ()
-    | Opcode.FdTOx | Opcode.FNEGs | Opcode.FNEGd | Opcode.FNEGq | Opcode.FABSs
-    | Opcode.FABSd | Opcode.FABSq | Opcode.FSQRTs | Opcode.FSQRTd
-    | Opcode.FSQRTq | Opcode.FCMPs | Opcode.FCMPd | Opcode.FCMPq
-    | Opcode.FMOVs | Opcode.FMOVd | Opcode.FMOVq ->
-      oprToString ins pc opr1 (Some " ") builder
-      oprToString ins pc opr2 (Some ", ") builder
-    | _ ->
-      match (opr1, opr2) with
-      | (OprReg reg, OprReg reg1) ->
-        oprToString ins pc opr1 (Some " ") builder
-        oprToString ins pc opr2 (Some ", ") builder
-      | (OprReg reg, OprImm imm) ->
-        oprToString ins pc opr1 (Some " ") builder
-        oprToString ins pc opr2 (Some ", ") builder
-      | _ ->
-        match ins.Opcode with
-        | Opcode.SETHI ->
-          oprToString ins pc opr1 (Some " %hi(") builder
-          oprToString ins pc opr2 (Some "), ") builder
-        | _ ->
-          oprToString ins pc opr1 (Some " ") builder
-          oprToString ins pc opr2 (Some ", ") builder
-      buildComment2 opr1 opr2 builder
+    buildTwo ins pc opr1 opr2 builder
   | ThreeOperands(opr1, opr2, opr3) ->
-    match ins.Opcode with
-    | Opcode.LDF | Opcode.LDDF | Opcode.LDQF | Opcode.LDFSR | Opcode.LDXFSR
-    | Opcode.LDSB | Opcode.LDSH | Opcode.LDSW | Opcode.LDUB | Opcode.LDUH
-    | Opcode.LDUW | Opcode.LDX | Opcode.LDD | Opcode.LDSTUB | Opcode.PREFETCH
-    | Opcode.SWAP ->
-      oprToString ins pc opr1 (Some " [") builder
-      oprToString ins pc opr2 (Some " + ") builder
-      oprToString ins pc opr3 (Some "], ") builder
-      buildComment3 opr1 opr2 opr3 builder
-    | Opcode.STF | Opcode.STDF | Opcode.STQF | Opcode.STFSR | Opcode.STXFSR
-    | Opcode.STB | Opcode.STH | Opcode.STW | Opcode.STX | Opcode.STD ->
-      oprToString ins pc opr1 (Some " ") builder
-      oprToString ins pc opr2 (Some ", [") builder
-      oprToString ins pc opr3 (Some " + ") builder
-      buildComment3Bracket opr1 opr2 opr3 builder
-    | Opcode.JMPL ->
-      oprToString ins pc opr1 (Some " ") builder
-      oprToString ins pc opr2 (Some " + ") builder
-      oprToString ins pc opr3 (Some ", ") builder
-      buildComment3 opr1 opr2 opr3 builder
-    | _ ->
-      oprToString ins pc opr1 (Some " ") builder
-      oprToString ins pc opr2 (Some ", ") builder
-      oprToString ins pc opr3 (Some ", ") builder
-      buildComment3 opr1 opr2 opr3 builder
+    buildThree ins pc opr1 opr2 opr3 builder
   | FourOperands(opr1, opr2, opr3, opr4) ->
-    match ins.Opcode with
-    | Opcode.BPA | Opcode.BPN | Opcode.BPNE | Opcode.BPE | Opcode.BPG
-    | Opcode.BPLE | Opcode.BPGE | Opcode.BPL | Opcode.BPGU | Opcode.BPLEU
-    | Opcode.BPCC | Opcode.BPCS | Opcode.BPPOS | Opcode.BPNEG | Opcode.BPVC
-    | Opcode.BPVS ->
-      match opr1, opr2, opr3, opr4 with
-      | OprCC c, OprAddr k, OprImm 0b0, OprImm 0b0 ->
-        prependDelimiter (Some ",pn ") builder
-        ccToString c builder
-        prependDelimiter (Some ", 0x") builder
-        immToStringNoPrefix (k) builder
-      | OprCC c, OprAddr k, OprImm 0b1, OprImm 0b0 ->
-        prependDelimiter (Some ",a,pn ") builder
-        ccToString c builder
-        prependDelimiter (Some ", 0x") builder
-        immToStringNoPrefix (k) builder
-      | OprCC c, OprAddr k, OprImm 0b0, OprImm 0b1 ->
-        prependDelimiter (Some ",pt ") builder
-        ccToString c builder
-        prependDelimiter (Some ", 0x") builder
-        immToStringNoPrefix (k) builder
-      | OprCC c, OprAddr k, OprImm 0b1, OprImm 0b1 ->
-        prependDelimiter (Some ",a,pt ") builder
-        ccToString c builder
-        prependDelimiter (Some ", 0x") builder
-        immToStringNoPrefix (k) builder
-      | _ ->
-        Terminator.impossible ()
-    | Opcode.FBPA | Opcode.FBPN | Opcode.FBPU | Opcode.FBPG | Opcode.FBPUG
-    | Opcode.FBPL | Opcode.FBPUL | Opcode.FBPLG | Opcode.FBPNE | Opcode.FBPE
-    | Opcode.FBPUE | Opcode.FBPGE | Opcode.FBPUGE | Opcode.FBPLE
-    | Opcode.FBPULE | Opcode.FBPO ->
-      match opr1, opr2, opr3, opr4 with
-      | OprCC c, OprAddr k, OprImm 0b0, OprImm 0b0 ->
-        prependDelimiter (Some ",pn ") builder
-        ccToString c builder
-        prependDelimiter (Some ", 0x") builder
-        immToStringNoPrefix (k) builder
-      | OprCC c, OprAddr k, OprImm 0b1, OprImm 0b0 ->
-        prependDelimiter (Some ",a,pn ") builder
-        ccToString c builder
-        prependDelimiter (Some ", 0x") builder
-        immToStringNoPrefix (k) builder
-      | OprCC c, OprAddr k, OprImm 0b0, OprImm 0b1 ->
-        prependDelimiter (Some ",pt ") builder
-        ccToString c builder
-        prependDelimiter (Some ", 0x") builder
-        immToStringNoPrefix (k) builder
-      | OprCC c, OprAddr k, OprImm 0b1, OprImm 0b1 ->
-        prependDelimiter (Some ",a,pt ") builder
-        ccToString c builder
-        prependDelimiter (Some ", 0x") builder
-        immToStringNoPrefix (k) builder
-      | _ ->
-        Terminator.impossible ()
-    | Opcode.LDFA | Opcode.LDDFA | Opcode.LDQFA | Opcode.LDSTUBA
-    | Opcode.LDSBA | Opcode.LDSHA | Opcode.LDSWA | Opcode.LDUBA
-    | Opcode.LDUHA | Opcode.LDUWA | Opcode.LDXA | Opcode.LDDA ->
-      oprToString ins pc opr1 (Some " [") builder
-      oprToString ins pc opr2 (Some " + ") builder
-      oprToString ins pc opr3 (Some "] ") builder
-      oprToString ins pc opr4 (Some ", ") builder
-      buildComment4 opr1 opr2 opr3 opr4 builder
-    | Opcode.BRZ | Opcode.BRLEZ | Opcode.BRLZ | Opcode.BRNZ
-    | Opcode.BRGZ | Opcode.BRGEZ ->
-      match opr1, opr2, opr3, opr4 with
-      | OprReg reg, OprAddr k, OprImm 0b0, OprImm 0b0 ->
-        prependDelimiter (Some ",pn ") builder
-        buildReg ins reg builder
-        prependDelimiter (Some ", 0x") builder
-        immToStringNoPrefix (k) builder
-      | OprReg reg, OprAddr k, OprImm 0b0, OprImm 0b1 ->
-        prependDelimiter (Some ",pt ") builder
-        buildReg ins reg builder
-        prependDelimiter (Some ", 0x") builder
-        immToStringNoPrefix (k) builder
-      | OprReg reg, OprAddr k, OprImm 0b1, OprImm 0b0 ->
-        prependDelimiter (Some ",a,pn ") builder
-        buildReg ins reg builder
-        prependDelimiter (Some ", 0x") builder
-        immToStringNoPrefix (k) builder
-      | OprReg reg, OprAddr k, OprImm 0b1, OprImm 0b1 ->
-        prependDelimiter (Some ",a,pt ") builder
-        buildReg ins reg builder
-        prependDelimiter (Some ", 0x") builder
-        immToStringNoPrefix (k) builder
-      | _ ->
-        Terminator.impossible ()
-    | Opcode.PREFETCHA ->
-      oprToString ins pc opr1 (Some " [") builder
-      oprToString ins pc opr2 (Some " + ") builder
-      oprToString ins pc opr3 (Some "], ") builder
-      oprToString ins pc opr4 (Some ", ") builder
-      buildComment4 opr1 opr2 opr3 opr4 builder
-    | Opcode.STBA | Opcode.STHA | Opcode.STWA | Opcode.STXA | Opcode.STDA ->
-      oprToString ins pc opr1 (Some " ") builder
-      oprToString ins pc opr2 (Some ", [") builder
-      oprToString ins pc opr3 (Some " + ") builder
-      oprToString ins pc opr4 (Some "] ") builder
-      buildComment4 opr1 opr2 opr3 opr4 builder
-    | Opcode.STFA | Opcode.STDFA | Opcode.STQFA ->
-      oprToString ins pc opr1 (Some " ") builder
-      oprToString ins pc opr2 (Some ", [") builder
-      oprToString ins pc opr3 (Some " + ") builder
-      oprToString ins pc opr4 (Some "] ") builder
-      buildComment4 opr1 opr2 opr3 opr4 builder
-    | Opcode.SWAPA ->
-      oprToString ins pc opr1 (Some " [") builder
-      oprToString ins pc opr2 (Some " + ") builder
-      oprToString ins pc opr3 (Some "] ") builder
-      oprToString ins pc opr4 (Some ", ") builder
-      buildComment4 opr1 opr2 opr3 opr4 builder
-    | Opcode.CASA | Opcode.CASXA ->
-      oprToString ins pc opr1 (Some " [") builder
-      oprToString ins pc opr2 (Some "] ") builder
-      oprToString ins pc opr3 (Some ", ") builder
-      oprToString ins pc opr4 (Some ", ") builder
-      buildComment4 opr1 opr2 opr3 opr4 builder
-    | _ ->
-      oprToString ins pc opr1 (Some " ") builder
-      oprToString ins pc opr2 (Some ", ") builder
-      oprToString ins pc opr3 (Some ", ") builder
-      oprToString ins pc opr4 (Some ", ") builder
-      buildComment4 opr1 opr2 opr3 opr4 builder
+    buildFour ins pc opr1 opr2 opr3 opr4 builder
   | FiveOperands(opr1, opr2, opr3, opr4, opr5) ->
     oprToString ins pc opr1 (Some " ") builder
     oprToString ins pc opr2 (Some ", ") builder

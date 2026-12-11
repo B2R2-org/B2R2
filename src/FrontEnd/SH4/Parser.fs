@@ -33,7 +33,8 @@ type Parser(reader) =
   let lifter =
     { new ILiftable with
         member _.Lift(ins, builder) = Lifter.translate ins builder
-        member _.Disasm(ins, builder) = Disasm.disasm ins builder; builder }
+        member _.Disasm(ins, builder) = Disasm.disasm ins builder; builder
+        member _.Express ins = OperandExprs.ofInstruction ins }
 
   /// Gives a delayed branch the instruction in its delay slot, read from the
   /// bytes right after it. A branch whose bytes end with it, or go on with

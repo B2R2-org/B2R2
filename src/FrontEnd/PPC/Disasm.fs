@@ -2149,13 +2149,15 @@ let private isAbsolute = function
 /// outright already holds the address, and adding anything to it would name
 /// somewhere else.
 /// </summary>
+let branchTarget (ins: Instruction) offset =
+  if isAbsolute ins.Opcode then
+    uint64 offset
+  else
+    let mask = System.UInt64.MaxValue >>> (64 - int ins.OperationSize)
+    (ins.Address + uint64 offset) &&& mask
+
 let relToString (ins: Instruction) offset (builder: IDisasmBuilder) =
-  let target =
-    if isAbsolute ins.Opcode then
-      uint64 offset
-    else
-      let mask = System.UInt64.MaxValue >>> (64 - int ins.OperationSize)
-      (ins.Address + uint64 offset) &&& mask
+  let target = branchTarget ins offset
   builder.Accumulate(AsmWordKind.Value, HexString.ofUInt64 target)
 
 let inline getCond bi =
@@ -2165,10 +2167,13 @@ let inline getCond bi =
   | 0b10u -> Condition.EQ
   | _ (* 11 *) -> Condition.SO
 
+/// The field of the condition register that holds the bit BI names.
+let crFieldOf bi = Bits.extract bi 4u 2u |> getCondRegister
+
 /// A register's assembly name. A vector register is modeled as two 64-bit
 /// halves but written as one register, so an operand naming its high half
 /// prints under the whole register's name.
-let private regName (reg: Register) =
+let regName (reg: Register) =
   if reg >= Register.V0A && reg <= Register.V31B then
     "v" + string ((int reg - int Register.V0A) / 2)
   else
@@ -2198,11 +2203,10 @@ let oprToString (ins: Instruction) opr delim (builder: IDisasmBuilder) =
     builder.Accumulate(AsmWordKind.String, delim)
     relToString ins addr builder
   | OprBI imm ->
-    let cr = Bits.extract imm 4u 2u |> getCondRegister
     builder.Accumulate(AsmWordKind.String, delim)
     builder.Accumulate(AsmWordKind.Value, HexString.ofUInt32 4u)
     builder.Accumulate(AsmWordKind.String, " * ")
-    builder.Accumulate(AsmWordKind.Variable, Register.toString cr)
+    builder.Accumulate(AsmWordKind.Variable, Register.toString (crFieldOf imm))
     builder.Accumulate(AsmWordKind.String, " + ")
     builder.Accumulate(AsmWordKind.String, condToString (getCond imm))
 
@@ -2239,18 +2243,16 @@ let buildOprs (ins: Instruction) builder =
     oprToString ins opr6 ", " builder
 
 let buildSimpleMnemonic opcode bi addr ins (builder: IDisasmBuilder) =
-  let cr = Bits.extract bi 4u 2u |> getCondRegister
   builder.Accumulate(AsmWordKind.Mnemonic, opCodeToString opcode)
   builder.Accumulate(AsmWordKind.String, " ")
-  builder.Accumulate(AsmWordKind.Variable, Register.toString cr)
+  builder.Accumulate(AsmWordKind.Variable, Register.toString (crFieldOf bi))
   builder.Accumulate(AsmWordKind.String, ", ")
   relToString ins addr builder
 
 let buildCrMnemonic opcode bi (builder: IDisasmBuilder) =
-  let cr = Bits.extract bi 4u 2u |> getCondRegister
   builder.Accumulate(AsmWordKind.Mnemonic, opCodeToString opcode)
   builder.Accumulate(AsmWordKind.String, " ")
-  builder.Accumulate(AsmWordKind.Variable, Register.toString cr)
+  builder.Accumulate(AsmWordKind.Variable, Register.toString (crFieldOf bi))
 
 let buildTargetMnemonic opcode addr ins (builder: IDisasmBuilder) =
   builder.Accumulate(AsmWordKind.Mnemonic, opCodeToString opcode)
@@ -2266,284 +2268,177 @@ let buildRotateMnemonic opcode ra rs n (builder: IDisasmBuilder) =
   builder.Accumulate(AsmWordKind.String, ", ")
   builder.Accumulate(AsmWordKind.Value, HexString.ofUInt64 n)
 
-let buildBC (ins: Instruction) builder =
+/// How the disassembly writes an instruction: under its own mnemonic with
+/// every operand, or under a simplified mnemonic with the operands it keeps.
+type Form =
+  /// The instruction's own mnemonic and every operand.
+  | Full
+  /// A simplified mnemonic and no operand.
+  | Bare of Opcode
+  /// A simplified mnemonic and the CR field holding the bit BI names.
+  | CrField of Opcode * bi: uint32
+  /// A simplified mnemonic, the CR field of BI, and the branch target.
+  | CrTarget of Opcode * bi: uint32 * TargetAddr
+  /// A simplified mnemonic and the branch target.
+  | Target of Opcode * TargetAddr
+  /// A simplified mnemonic of a rotate and the one number it keeps.
+  | Rotate of Opcode * Register * Register * uint64
+
+/// The simplified mnemonics of a conditional branch on one CR bit, by the bit
+/// it tests: first the ones taken when the bit is set (BO = 12), then the ones
+/// taken when it is clear (BO = 4).
+let private bcNames =
+  [| Op.BLT; Op.BGT; Op.BEQ; Op.BSO; Op.BGE; Op.BLE; Op.BNE; Op.BNS |]
+
+let private bcaNames =
+  [| Op.BLTA; Op.BGTA; Op.BEQA; Op.BSOA; Op.BGEA; Op.BLEA; Op.BNEA; Op.BNSA |]
+
+let private bclNames =
+  [| Op.BLTL; Op.BGTL; Op.BEQL; Op.BSOL; Op.BGEL; Op.BLEL; Op.BNEL; Op.BNSL |]
+
+let private bclaNames =
+  [| Op.BLTLA
+     Op.BGTLA
+     Op.BEQLA
+     Op.BSOLA
+     Op.BGELA
+     Op.BLELA
+     Op.BNELA
+     Op.BNSLA |]
+
+let private bclrNames =
+  [| Op.BLTLR
+     Op.BGTLR
+     Op.BEQLR
+     Op.BSOLR
+     Op.BGELR
+     Op.BLELR
+     Op.BNELR
+     Op.BNSLR |]
+
+let private bclrlNames =
+  [| Op.BLTLRL
+     Op.BGTLRL
+     Op.BEQLRL
+     Op.BSOLRL
+     Op.BGELRL
+     Op.BLELRL
+     Op.BNELRL
+     Op.BNSLRL |]
+
+let private bcctrNames =
+  [| Op.BLTCTR
+     Op.BGTCTR
+     Op.BEQCTR
+     Op.BSOCTR
+     Op.BGECTR
+     Op.BLECTR
+     Op.BNECTR
+     Op.BNSCTR |]
+
+let private bcctrlNames =
+  [| Op.BLTCTRL
+     Op.BGTCTRL
+     Op.BEQCTRL
+     Op.BSOCTRL
+     Op.BGECTRL
+     Op.BLECTRL
+     Op.BNECTRL
+     Op.BNSCTRL |]
+
+/// The simplified mnemonic of a branch with the BO given, testing the bit of a
+/// CR field given, if it has one.
+let private tryCondName (names: Opcode[]) bo bit =
+  match bo with
+  | 12UL when bit < 4u -> ValueSome names[int bit]
+  | 4UL when bit < 4u -> ValueSome names[4 + int bit]
+  | _ -> ValueNone
+
+let private targetForm names (ins: Instruction) =
   match ins.Operands with
   | ThreeOperands(OprImm bo, OprBI bi, OprAddr addr) ->
-    let bibit = bi % 4u
-    match bo, bi, bibit with
-    (* bdnz reads no bit of the condition register, so it writes no field of
-       it either; every other name below tests one and says which field. *)
-    | 16UL, 0u, _ ->
-      buildTargetMnemonic Op.BDNZ addr ins builder
-    | 12UL, _, 0u ->
-      buildSimpleMnemonic Op.BLT bi addr ins builder
-    | 12UL, _, 1u ->
-      buildSimpleMnemonic Op.BGT bi addr ins builder
-    | 12UL, _, 2u ->
-      buildSimpleMnemonic Op.BEQ bi addr ins builder
-    | 12UL, _, 3u ->
-      buildSimpleMnemonic Op.BSO bi addr ins builder
-    | 4UL, _, 0u ->
-      buildSimpleMnemonic Op.BGE bi addr ins builder
-    | 4UL, _, 1u ->
-      buildSimpleMnemonic Op.BLE bi addr ins builder
-    | 4UL, _, 2u ->
-      buildSimpleMnemonic Op.BNE bi addr ins builder
-    | 4UL, _, 3u ->
-      buildSimpleMnemonic Op.BNS bi addr ins builder
-    | _ ->
-      buildOpcode ins builder
-      buildOprs ins builder
+    match tryCondName names bo (bi % 4u) with
+    | ValueSome op -> CrTarget(op, bi, addr)
+    | ValueNone -> Full
   | _ ->
     raise ParsingFailureException
 
-let buildBCA (ins: Instruction) builder =
+(* bdnz reads no bit of the condition register, so it writes no field of it
+   either; every other name tests one and says which field. *)
+let private bcForm (ins: Instruction) =
   match ins.Operands with
-  | ThreeOperands(OprImm bo, OprBI bi, OprAddr addr) ->
-    let bibit = bi % 4u
-    match bo, bibit with
-    | 12UL, 0u ->
-      buildSimpleMnemonic Op.BLTA bi addr ins builder
-    | 12UL, 1u ->
-      buildSimpleMnemonic Op.BGTA bi addr ins builder
-    | 12UL, 2u ->
-      buildSimpleMnemonic Op.BEQA bi addr ins builder
-    | 12UL, 3u ->
-      buildSimpleMnemonic Op.BSOA bi addr ins builder
-    | 4UL, 0u ->
-      buildSimpleMnemonic Op.BGEA bi addr ins builder
-    | 4UL, 1u ->
-      buildSimpleMnemonic Op.BLEA bi addr ins builder
-    | 4UL, 2u ->
-      buildSimpleMnemonic Op.BNEA bi addr ins builder
-    | 4UL, 3u ->
-      buildSimpleMnemonic Op.BNSA bi addr ins builder
-    | _ ->
-      buildOpcode ins builder
-      buildOprs ins builder
-  | _ ->
-    raise ParsingFailureException
+  | ThreeOperands(OprImm 16UL, OprBI 0u, OprAddr addr) -> Target(Op.BDNZ, addr)
+  | _ -> targetForm bcNames ins
 
-let buildBCL (ins: Instruction) builder =
-  match ins.Operands with
-  | ThreeOperands(OprImm bo, OprBI bi, OprAddr addr) ->
-    let bibit = bi % 4u
-    match bo, bibit with
-    | 12UL, 0u ->
-      buildSimpleMnemonic Op.BLTL bi addr ins builder
-    | 12UL, 1u ->
-      buildSimpleMnemonic Op.BGTL bi addr ins builder
-    | 12UL, 2u ->
-      buildSimpleMnemonic Op.BEQL bi addr ins builder
-    | 12UL, 3u ->
-      buildSimpleMnemonic Op.BSOL bi addr ins builder
-    | 4UL, 0u ->
-      buildSimpleMnemonic Op.BGEL bi addr ins builder
-    | 4UL, 1u ->
-      buildSimpleMnemonic Op.BLEL bi addr ins builder
-    | 4UL, 2u ->
-      buildSimpleMnemonic Op.BNEL bi addr ins builder
-    | 4UL, 3u ->
-      buildSimpleMnemonic Op.BNSL bi addr ins builder
-    | _ ->
-      buildOpcode ins builder
-      buildOprs ins builder
-  | _ ->
-    raise ParsingFailureException
-
-let buildBCLA (ins: Instruction) builder =
-  match ins.Operands with
-  | ThreeOperands(OprImm bo, OprBI bi, OprAddr addr) ->
-    let bibit = bi % 4u
-    match bo, bibit with
-    | 12uL, 0u ->
-      buildSimpleMnemonic Op.BLTLA bi addr ins builder
-    | 12UL, 1u ->
-      buildSimpleMnemonic Op.BGTLA bi addr ins builder
-    | 12UL, 2u ->
-      buildSimpleMnemonic Op.BEQLA bi addr ins builder
-    | 12UL, 3u ->
-      buildSimpleMnemonic Op.BSOLA bi addr ins builder
-    | 4UL, 0u ->
-      buildSimpleMnemonic Op.BGELA bi addr ins builder
-    | 4UL, 1u ->
-      buildSimpleMnemonic Op.BLELA bi addr ins builder
-    | 4UL, 2u ->
-      buildSimpleMnemonic Op.BNELA bi addr ins builder
-    | 4UL, 3u ->
-      buildSimpleMnemonic Op.BNSLA bi addr ins builder
-    | _ ->
-      buildOpcode ins builder
-      buildOprs ins builder
-  | _ ->
-    raise ParsingFailureException
-
-let buildBCLR (ins: Instruction) (builder: IDisasmBuilder) =
+/// The form of a branch to a register, which is bare when it always goes
+/// (BO = 20) and the name of such a branch is given.
+let private crForm names always (ins: Instruction) =
   match ins.Operands with
   | TwoOperands(OprImm bo, OprBI bi) ->
-    let bibit = bi % 4u
-    match bo, bibit with
-    | 20uL, 0u ->
-      builder.Accumulate(AsmWordKind.Mnemonic, opCodeToString Op.BLR)
-    | 12UL, 0u ->
-      buildCrMnemonic Op.BLTLR bi builder
-    | 12UL, 1u ->
-      buildCrMnemonic Op.BGTLR bi builder
-    | 12UL, 2u ->
-      buildCrMnemonic Op.BEQLR bi builder
-    | 12UL, 3u ->
-      buildCrMnemonic Op.BSOLR bi builder
-    | 4UL, 0u ->
-      buildCrMnemonic Op.BGELR bi builder
-    | 4UL, 1u ->
-      buildCrMnemonic Op.BLELR bi builder
-    | 4UL, 2u ->
-      buildCrMnemonic Op.BNELR bi builder
-    | 4UL, 3u ->
-      buildCrMnemonic Op.BNSLR bi builder
-    | _ ->
-      buildOpcode ins builder
-      buildOprs ins builder
+    match tryCondName names bo (bi % 4u), always with
+    | ValueSome op, _ -> CrField(op, bi)
+    | ValueNone, ValueSome op when bo = 20UL && bi % 4u = 0u -> Bare op
+    | _ -> Full
   | _ ->
     raise ParsingFailureException
 
-let buildBCLRL (ins: Instruction) (builder: IDisasmBuilder) =
+(* bclrl reads BI whole where the other branches read only its bit. *)
+let private bclrlForm (ins: Instruction) =
   match ins.Operands with
   | TwoOperands(OprImm bo, OprBI bi) ->
-    match bo, bi with
-    | 12UL, 0u ->
-      buildCrMnemonic Op.BLTLRL bi builder
-    | 12UL, 1u ->
-      buildCrMnemonic Op.BGTLRL bi builder
-    | 12UL, 2u ->
-      buildCrMnemonic Op.BEQLRL bi builder
-    | 12UL, 3u ->
-      buildCrMnemonic Op.BSOLRL bi builder
-    | 4UL, 0u ->
-      buildCrMnemonic Op.BGELRL bi builder
-    | 4UL, 1u ->
-      buildCrMnemonic Op.BLELRL bi builder
-    | 4UL, 2u ->
-      buildCrMnemonic Op.BNELRL bi builder
-    | 4UL, 3u ->
-      buildCrMnemonic Op.BNSLRL bi builder
-    | 20UL, 0u ->
-      builder.Accumulate(AsmWordKind.Mnemonic, opCodeToString Op.BLRL)
-    | 16UL, 0u ->
-      builder.Accumulate(AsmWordKind.Mnemonic, opCodeToString Op.BDNZLRL)
-    | 18UL, 0u ->
-      builder.Accumulate(AsmWordKind.Mnemonic, opCodeToString Op.BDZLRL)
-    | 8UL, _ ->
-      buildCrMnemonic Op.BDNZTLRL bi builder
-    | 0UL, _ ->
-      buildCrMnemonic Op.BDNZFLRL bi builder
-    | 10UL, _ ->
-      buildCrMnemonic Op.BDZTLRL bi builder
-    | 2UL, _ ->
-      buildCrMnemonic Op.BDZFLRL bi builder
-    | _ ->
-      buildOpcode ins builder
-      buildOprs ins builder
+    match tryCondName bclrlNames bo bi, bo, bi with
+    | ValueSome op, _, _ -> CrField(op, bi)
+    | _, 20UL, 0u -> Bare Op.BLRL
+    | _, 16UL, 0u -> Bare Op.BDNZLRL
+    | _, 18UL, 0u -> Bare Op.BDZLRL
+    | _, 8UL, _ -> CrField(Op.BDNZTLRL, bi)
+    | _, 0UL, _ -> CrField(Op.BDNZFLRL, bi)
+    | _, 10UL, _ -> CrField(Op.BDZTLRL, bi)
+    | _, 2UL, _ -> CrField(Op.BDZFLRL, bi)
+    | _ -> Full
   | _ ->
     raise ParsingFailureException
 
-let buildBCCTR (ins: Instruction) builder =
-  match ins.Operands with
-  | TwoOperands(OprImm bo, OprBI bi) ->
-    let bibit = bi % 4u
-    match bo, bibit with
-    | 12UL, 0u ->
-      buildCrMnemonic Op.BLTCTR bi builder
-    | 12UL, 1u ->
-      buildCrMnemonic Op.BGTCTR bi builder
-    | 12UL, 2u ->
-      buildCrMnemonic Op.BEQCTR bi builder
-    | 12UL, 3u ->
-      buildCrMnemonic Op.BSOCTR bi builder
-    | 4UL, 0u ->
-      buildCrMnemonic Op.BGECTR bi builder
-    | 4UL, 1u ->
-      buildCrMnemonic Op.BLECTR bi builder
-    | 4UL, 2u ->
-      buildCrMnemonic Op.BNECTR bi builder
-    | 4UL, 3u ->
-      buildCrMnemonic Op.BNSCTR bi builder
-    | _ ->
-      buildOpcode ins builder
-      buildOprs ins builder
-  | _ ->
-    raise ParsingFailureException
-
-let buildBCCTRL (ins: Instruction) builder =
-  match ins.Operands with
-  | TwoOperands(OprImm bo, OprBI bi) ->
-    let bibit = bi % 4u
-    match bo, bibit with
-    | 12UL, 0u ->
-      buildCrMnemonic Op.BLTCTRL bi builder
-    | 12UL, 1u ->
-      buildCrMnemonic Op.BGTCTRL bi builder
-    | 12UL, 2u ->
-      buildCrMnemonic Op.BEQCTRL bi builder
-    | 12UL, 3u ->
-      buildCrMnemonic Op.BSOCTRL bi builder
-    | 4UL, 0u ->
-      buildCrMnemonic Op.BGECTRL bi builder
-    | 4UL, 1u ->
-      buildCrMnemonic Op.BLECTRL bi builder
-    | 4UL, 2u ->
-      buildCrMnemonic Op.BNECTRL bi builder
-    | 4UL, 3u ->
-      buildCrMnemonic Op.BNSCTRL bi builder
-    | 20UL, 0u ->
-      builder.Accumulate(AsmWordKind.Mnemonic, opCodeToString Op.BCTRL)
-    | _ ->
-      buildOpcode ins builder
-      buildOprs ins builder
-  | _ ->
-    raise ParsingFailureException
-
-let buildRLWINM (ins: Instruction) builder =
+let private rlwinmForm (ins: Instruction) =
   match ins.Operands with
   | FiveOperands(OprReg ra, OprReg rs, OprImm sh, OprImm mb, OprImm me) ->
     match sh, mb, me with
-    | _, 0UL, 31UL ->
-      buildRotateMnemonic Op.ROTLWI ra rs sh builder
-    | n1, 0UL, n2 when n2 = (31UL - n1) ->
-      buildRotateMnemonic Op.SLWI ra rs sh builder
-    | n1, n2, 31UL when n1 = (32UL - n2) ->
-      buildRotateMnemonic Op.SRWI ra rs mb builder
-    | 0UL, _, 31UL ->
-      buildRotateMnemonic Op.CLRLWI ra rs mb builder
-    | 0UL, 0UL, n ->
-      buildRotateMnemonic Op.CLRRWI ra rs (31UL - me) builder
-    | _ ->
-      buildOpcode ins builder
-      buildOprs ins builder
+    | _, 0UL, 31UL -> Rotate(Op.ROTLWI, ra, rs, sh)
+    | n1, 0UL, n2 when n2 = (31UL - n1) -> Rotate(Op.SLWI, ra, rs, sh)
+    | n1, n2, 31UL when n1 = (32UL - n2) -> Rotate(Op.SRWI, ra, rs, mb)
+    | 0UL, _, 31UL -> Rotate(Op.CLRLWI, ra, rs, mb)
+    | 0UL, 0UL, _ -> Rotate(Op.CLRRWI, ra, rs, 31UL - me)
+    | _ -> Full
   | _ ->
     raise ParsingFailureException
 
+/// How the disassembly writes the instruction.
+let form (ins: Instruction) =
+  match ins.Opcode with
+  | Op.BC -> bcForm ins
+  | Op.BCA -> targetForm bcaNames ins
+  | Op.BCL -> targetForm bclNames ins
+  | Op.BCLA -> targetForm bclaNames ins
+  | Op.BCLR -> crForm bclrNames (ValueSome Op.BLR) ins
+  | Op.BCLRL -> bclrlForm ins
+  | Op.BCCTR -> crForm bcctrNames ValueNone ins
+  | Op.BCCTRL -> crForm bcctrlNames (ValueSome Op.BCTRL) ins
+  | Op.RLWINM -> rlwinmForm ins
+  | _ -> Full
+
 let disasm (ins: Instruction) (builder: IDisasmBuilder) =
   builder.AccumulateAddrMarker ins.Address
-  match ins.Opcode with
-  | Op.BC ->
-    buildBC ins builder
-  | Op.BCA ->
-    buildBCA ins builder
-  | Op.BCL ->
-    buildBCL ins builder
-  | Op.BCLA ->
-    buildBCLA ins builder
-  | Op.BCLR ->
-    buildBCLR ins builder
-  | Op.BCLRL ->
-    buildBCLRL ins builder
-  | Op.BCCTR ->
-    buildBCCTR ins builder
-  | Op.BCCTRL ->
-    buildBCCTRL ins builder
-  | Op.RLWINM ->
-    buildRLWINM ins builder
-  | _ ->
+  match form ins with
+  | Full ->
     buildOpcode ins builder
     buildOprs ins builder
+  | Bare op ->
+    builder.Accumulate(AsmWordKind.Mnemonic, opCodeToString op)
+  | CrField(op, bi) ->
+    buildCrMnemonic op bi builder
+  | CrTarget(op, bi, addr) ->
+    buildSimpleMnemonic op bi addr ins builder
+  | Target(op, addr) ->
+    buildTargetMnemonic op addr ins builder
+  | Rotate(op, ra, rs, n) ->
+    buildRotateMnemonic op ra rs n builder
