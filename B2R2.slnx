@@ -102,6 +102,7 @@
   <Project Path="src/RearEnd/Launcher.Tests/B2R2.RearEnd.Launcher.Tests.fsproj" />
   <Project Path="src/RearEnd/Launcher/B2R2.RearEnd.Launcher.fsproj" />
   <Project Path="src/RearEnd/Repl/B2R2.RearEnd.Repl.fsproj" />
+  <Project Path="src/RearEnd/ROP.Tests/B2R2.RearEnd.ROP.Tests.fsproj" />
   <Project Path="src/RearEnd/ROP/B2R2.RearEnd.ROP.fsproj" />
   <Project Path="src/RearEnd/Transformer.Tests/B2R2.RearEnd.Transformer.Tests.fsproj" />
   <Project Path="src/RearEnd/Transformer/B2R2.RearEnd.Transformer.fsproj" />

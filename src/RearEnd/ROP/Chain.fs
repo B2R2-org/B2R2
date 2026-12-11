@@ -194,12 +194,16 @@ module ROPHandle =
   let private memoryMappedRegions rop perm =
     BinFileOps.getMemoryMappedRegionsByPermission (getFileInfo rop) perm
 
+  (* Only the bytes the file holds are read: a segment can run past them, as
+     into .bss, whose bytes are all zero before the program starts. *)
   let private findBytes rop bytes =
     let chooser (vmRange: AddrRange) =
-      let min = vmRange.Min
-      let size = vmRange.Max - vmRange.Min + 1UL
-      rop.BinHdl.ReadBytes(min, int size)
-      |> ByteArray.tryFindIdx min bytes
+      let ptr = rop.BinHdl.File.GetBoundedPointer vmRange.Min
+      if ptr.CanReadFileBytes then
+        rop.BinHdl.ReadBytes(ptr, ptr.ReadableAmount)
+        |> ByteArray.tryFindIdx vmRange.Min bytes
+      else
+        None
     memoryMappedRegions rop Permission.Readable
     |> Seq.tryPick chooser
 
