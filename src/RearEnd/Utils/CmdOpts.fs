@@ -43,42 +43,44 @@ let makeIntroString () =
 /// Writes introduction message to console.
 let writeIntro () = iprintcn <| makeIntroString ()
 
-let private createUsage tool usageTail =
+let private createUsageForm tool usageTail =
   let tail = if String.IsNullOrEmpty usageTail then "" else " " + usageTail
   String.Format("b2r2 {0} %o{1}", tool, tail)
 
-let private createUsageFormatter tool usageTail =
-  { new IUsageFormatter with
-      member _.UsageForm with get() = createUsage tool usageTail
-      member _.UsagePreCallback() =
-        ColoredString()
-          .Append(NoColor, "[")
-          .Append(DarkCyan, "Usage")
-          .Append(NoColor, "]")
-        |> printcn
-        printsn "" }
+let private printUsageHeader () =
+  ColoredString()
+    .Append(NoColor, "[")
+    .Append(DarkCyan, "Usage")
+    .Append(NoColor, "]")
+  |> printcn
+  printsn ""
 
-/// Prints out the usage message for the given tool.
-let printUsage tool usageTail spec =
+let private showUsage tool usageTail spec =
   let prog = Environment.GetCommandLineArgs()[0]
-  let usageFormatter = createUsageFormatter tool usageTail
-  OptParse.PrintUsage(spec, prog, usageFormatter)
+  printUsageHeader ()
+  OptParse.PrintUsage(spec, prog, createUsageForm tool usageTail)
+
+/// Prints out the usage message for the given tool, and exits the program.
+let printUsage tool usageTail spec =
+  showUsage tool usageTail spec
+  exit 1
 
 let private parseCmdOpts spec defaultOpts argv tool usageTail =
-  let prog = Environment.GetCommandLineArgs()[0]
-  let usageFormatter = createUsageFormatter tool usageTail
   try
-    OptParse.Parse(spec, usageFormatter, prog, argv, defaultOpts)
+    OptParse.Parse(spec, argv, defaultOpts)
   with
+  | HelpRequested ->
+    showUsage tool usageTail spec
+    exit 0
   | SpecError msg ->
     eprintsn $"Invalid spec: {msg}"
     exit 1
   | RuntimeError msg ->
     eprintsn $"Invalid command line args given: {msg}"
-    OptParse.PrintUsage(spec, prog, usageFormatter)
+    printUsage tool usageTail spec
   | e ->
     eprintsn $"Fatal error: {e.Message}"
-    OptParse.PrintUsage(spec, prog, usageFormatter)
+    printUsage tool usageTail spec
 
 /// Parses command line arguments and runs the mainFn
 let parseAndRun mainFn tool usageTail spec (opts: #IVerboseOption) args =

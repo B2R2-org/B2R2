@@ -295,7 +295,6 @@ let private dumpHexString (opts: BinDisasmOpts) =
   printsn ""
 
 let private disasm files (opts: BinDisasmOpts) =
-  CmdOpts.sanitizeRestArgs files
 #if DEBUG
   let sw = Diagnostics.Stopwatch.StartNew()
 #endif

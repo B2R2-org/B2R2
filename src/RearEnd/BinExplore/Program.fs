@@ -115,7 +115,6 @@ let private runWithBrewLoader files (opts: BinExploreOpts) =
     |> startServerAndUI files opts
 
 let private explore files opts =
-  CmdOpts.sanitizeRestArgs files
   runWithBrewLoader files opts
 
 [<EntryPoint; System.STAThread>]
