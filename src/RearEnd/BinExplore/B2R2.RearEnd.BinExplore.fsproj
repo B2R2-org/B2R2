@@ -9,6 +9,7 @@
     <Compile Include="CancellableStrategy.fs" />
     <Compile Include="BinaryID.fs" />
     <Compile Include="BinaryTarget.fs" />
+    <Compile Include="JsonText.fs" />
     <Compile Include="RecentBinary.fs" />
     <Compile Include="BinaryInfo.fs" />
     <Compile Include="SessionSnapshot.fs" />
@@ -79,7 +80,7 @@
     <Compile Include="GUI\Update.fs" />
     <Compile Include="GUI\MainWindow.fs" />
     <Compile Include="GUI\App.fs" />
-    <Compile Include="GUI.fs" />
+    <Compile Include="GUI\Launcher.fs" />
     <Compile Include="HTTPServer.fs" />
     <Compile Include="BinExploreOpts.fs" />
     <Compile Include="Program.fs" />

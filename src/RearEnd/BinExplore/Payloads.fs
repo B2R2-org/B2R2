@@ -24,44 +24,30 @@
 
 namespace B2R2.RearEnd.BinExplore
 
-open System.Text.Json.Serialization
 open B2R2
 
-[<CLIMutable>]
+/// Represents a function as JsonAPI answers it, by "id" and "name".
 type FuncInfo =
-  { [<JsonPropertyName("id")>]
-    FuncID: string
-    [<JsonPropertyName("name")>]
+  { FuncID: string
     FuncName: string }
 
-[<CLIMutable>]
+/// Represents a section as JsonAPI answers it, by "addr" and "name".
 type SectionInfo =
-  { [<JsonPropertyName("addr")>]
-    SectionAddr: Addr
-    [<JsonPropertyName("name")>]
+  { SectionAddr: Addr
     SectionName: string }
 
-[<CLIMutable>]
 type DataColoredHexAscii =
-  { [<JsonPropertyName("color")>]
-    Color: string
-    [<JsonPropertyName("hex")>]
+  { Color: string
     Hex: string
-    [<JsonPropertyName("ascii")>]
     Ascii: string }
 
-[<CLIMutable>]
 type SegInfo =
-  { [<JsonPropertyName("addr")>]
-    SegAddr: Addr
-    [<JsonPropertyName("bytes")>]
+  { SegAddr: Addr
     SegBytes: byte[]
-    [<JsonPropertyName("coloredHexAscii")>]
     SegColoredHexAscii: DataColoredHexAscii[] }
 
-[<CLIMutable>]
+/// Represents a variable that a data-flow chain reaches, as JsonAPI answers
+/// it: the address it is at by "addr", and the names it goes by as "name".
 type VarPoint =
-  { [<JsonPropertyName("addr")>]
-    VarAddr: Addr
-    [<JsonPropertyName("name")>]
+  { VarAddr: Addr
     VarNames: string[] }

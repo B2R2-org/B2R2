@@ -26,6 +26,7 @@ namespace B2R2.MiddleEnd.BinGraph.Tests
 
 open Microsoft.VisualStudio.TestTools.UnitTesting
 open System
+open System.Text.Json
 open B2R2.MiddleEnd.BinGraph
 open B2R2.MiddleEnd.BinGraph.Tests.Examples
 
@@ -88,6 +89,22 @@ type SerializerTests() =
     Assert.AreEqual<int>(1, g'.EdgeCount)
     let data = g'.Vertices |> Array.map (fun v -> v.VData) |> Array.sort
     CollectionAssert.AreEqual([| -1; 1 |], data)
+
+  (* The export used to go through the reflection-based serializer, which
+     Native AOT cannot run. What it wrote is what the export still writes,
+     escapes and field order alike. *)
+  [<TestMethod>]
+  member _.``Export writes what the reflection-based serializer wrote``() =
+    let g = MutableDiGraph<string, string>() :> IMutableDiGraph<_, _>
+    let v1 = g.AddVertex "a\"b"
+    let v2 = g.AddVertex "<c>"
+    g.AddEdge(v1, v2, "d&e")
+    g.SetRoots [ v1 ]
+    let json = Serializer.ToJson g
+    let roundTrip =
+      JsonSerializer.Deserialize<SerializableGraph> json
+      |> JsonSerializer.Serialize
+    Assert.AreEqual<string>(roundTrip, json)
 
   [<TestMethod>]
   [<DynamicData(nameof SerializerTests.GraphTypes)>]
@@ -156,6 +173,18 @@ type SerializerTests() =
   member _.``Reject a JSON string that is not a graph``(t) =
     assertInvalidGraph (fun () -> importGraph t "{" |> ignore)
     assertInvalidGraph (fun () -> importGraph t "null" |> ignore)
+
+  [<TestMethod>]
+  [<DynamicData(nameof SerializerTests.GraphTypes)>]
+  member _.``Reject a field of the wrong kind``(t) =
+    [ """[]"""
+      """{ "roots": {} }"""
+      """{ "roots": [ "1" ] }"""
+      """{ "roots": [ 1 ], "vertices": [ null ] }"""
+      """{ "roots": [ 1 ], "vertices": [ { "id": 1, "label": 1 } ] }"""
+      """{ "roots": [ 4294967296 ] }""" ]
+    |> List.iter (fun json ->
+      assertInvalidGraph (fun () -> importGraph t json |> ignore))
 
   [<TestMethod>]
   [<DynamicData(nameof SerializerTests.GraphTypes)>]

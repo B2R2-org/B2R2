@@ -50,6 +50,22 @@ type JSONExportTests() =
     let vGraph = VisGraph.ofCFG (g :> IDiGraph<_, _>) charWidth charHeight
     CollectionAssert.AreEqual([| 0x2000UL |], rootsOf (JSONExport.toStr vGraph))
 
+  (* The rendering used to go through the reflection-based serializer, which
+     Native AOT cannot run. What it wrote is what the rendering still writes,
+     escapes, numbers and field order alike. *)
+  [<TestMethod>]
+  member _.``toStr writes what the reflection-based serializer wrote``() =
+    let g = MutableDiGraph<PlainBlock, CFGEdgeKind>() :> IMutableDiGraph<_, _>
+    let src = g.AddVertex(PlainBlock 0x1000UL)
+    let dst = g.AddVertex(PlainBlock 0xFFFFFFFFFFFFFFF0UL)
+    g.AddEdge(src, dst, CFGEdgeKind.InterJmpEdge)
+    g.AddEdge(dst, src, CFGEdgeKind.FallThroughEdge)
+    g.SetRoots [ src ]
+    let json = Visualizer.toJSON (g :> IDiGraph<_, _>) charWidth charHeight
+    let roundTrip =
+      JsonSerializer.Deserialize<JSONGraph> json |> JsonSerializer.Serialize
+    Assert.AreEqual<string>(roundTrip, json)
+
   [<TestMethod>]
   member _.``toJSON answers the whole shape for an empty graph``() =
     let g = MutableDiGraph<PlainBlock, CFGEdgeKind>() :> IDiGraph<_, _>

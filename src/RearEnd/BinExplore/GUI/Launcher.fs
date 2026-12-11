@@ -22,8 +22,7 @@
   SOFTWARE.
 *)
 
-[<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]
-module B2R2.RearEnd.BinExplore.GUI
+module B2R2.RearEnd.BinExplore.GUI.Launcher
 
 open System
 open Avalonia
@@ -34,8 +33,7 @@ open Avalonia
 let start arbiter useDarkTheme pending =
   let builder =
     AppBuilder
-      .Configure<GUI.App<_, _>>(fun () ->
-        GUI.App(arbiter, useDarkTheme, pending))
+      .Configure<App<_, _>>(fun () -> App(arbiter, useDarkTheme, pending))
       .UsePlatformDetect()
       .UseSkia()
   let builder =

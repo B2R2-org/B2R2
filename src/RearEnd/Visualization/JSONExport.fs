@@ -24,6 +24,7 @@
 
 namespace B2R2.RearEnd.Visualization
 
+open System.Buffers
 open System.IO
 open System.Text
 open System.Text.Json
@@ -119,12 +120,68 @@ module JSONExport =
       |> List.toArray
     { Roots = roots; Nodes = nodes; Edges = edges }
 
+  let private writeTerms (writer: Utf8JsonWriter) (terms: string[][][]) =
+    writer.WriteStartArray()
+    for line in terms do
+      writer.WriteStartArray()
+      for word in line do
+        writer.WriteStartArray()
+        for s in word do writer.WriteStringValue(s: string)
+        writer.WriteEndArray()
+      writer.WriteEndArray()
+    writer.WriteEndArray()
+
+  let private writeCoordinate (writer: Utf8JsonWriter) (c: JSONCoordinate) =
+    writer.WriteStartObject()
+    writer.WriteNumber("x", c.X)
+    writer.WriteNumber("y", c.Y)
+    writer.WriteEndObject()
+
+  let private writeNode (writer: Utf8JsonWriter) (node: JSONNode) =
+    writer.WriteStartObject()
+    writer.WriteNumber("pPoint", node.PPoint)
+    writer.WritePropertyName "terms"
+    writeTerms writer node.Terms
+    writer.WriteNumber("width", node.Width)
+    writer.WriteNumber("height", node.Height)
+    writer.WritePropertyName "coordinate"
+    writeCoordinate writer node.Coordinate
+    writer.WriteEndObject()
+
+  let private writeEdge (writer: Utf8JsonWriter) (edge: JSONEdge) =
+    writer.WriteStartObject()
+    writer.WriteString("type", edge.Type)
+    writer.WriteStartArray "points"
+    for p in edge.Points do writeCoordinate writer p
+    writer.WriteEndArray()
+    writer.WriteBoolean("isBackEdge", edge.IsBackEdge)
+    writer.WriteEndObject()
+
+  /// Writes the given graph field by field, in the names and the order that
+  /// the types above declare, as the reflection that would find them is not
+  /// there under Native AOT.
+  let private writeGraph (writer: Utf8JsonWriter) (g: JSONGraph) =
+    writer.WriteStartObject()
+    writer.WriteStartArray "roots"
+    for root in g.Roots do writer.WriteNumberValue(root: Addr)
+    writer.WriteEndArray()
+    writer.WriteStartArray "nodes"
+    for node in g.Nodes do writeNode writer node
+    writer.WriteEndArray()
+    writer.WriteStartArray "edges"
+    for edge in g.Edges do writeEdge writer edge
+    writer.WriteEndArray()
+    writer.WriteEndObject()
+
   /// Renders the given laid-out graph as the JSON a viewer reads. What the
   /// graph is rooted at rides along in it, so there is nothing to say about
   /// the roots that the graph does not already answer.
   let toStr g =
-    ofVisGraph g
-    |> JsonSerializer.Serialize
+    let buffer = ArrayBufferWriter<byte>()
+    use writer = new Utf8JsonWriter(buffer)
+    ofVisGraph g |> writeGraph writer
+    writer.Flush()
+    Encoding.UTF8.GetString buffer.WrittenSpan
 
   /// Writes the JSON of the given laid-out graph to the given path. Nothing in
   /// the repository calls this; it is here for dumping a graph by hand when a

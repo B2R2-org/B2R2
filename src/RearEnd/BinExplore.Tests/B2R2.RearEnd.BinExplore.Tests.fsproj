@@ -8,6 +8,8 @@
     <Compile Include="FatImage.fs" />
     <Compile Include="BinaryTargetTests.fs" />
     <Compile Include="RecentBinaryTests.fs" />
+    <Compile Include="UserPreferencesTests.fs" />
+    <Compile Include="JsonAPITests.fs" />
   </ItemGroup>
 
   <ItemGroup>

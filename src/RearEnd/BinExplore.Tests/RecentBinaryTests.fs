@@ -35,13 +35,18 @@ type RecentBinaryTests() =
 
   static let slice = { FilePath = "/bin/ls"; SliceName = Some "arm64e" }
 
-  static let read (json: string) = JsonSerializer.Deserialize<RecentBinary> json
+  static let write recent =
+    JsonText.ofWriter (fun writer -> RecentBinary.write writer recent)
+
+  static let read (json: string) =
+    use doc = JsonDocument.Parse json
+    RecentBinary.read doc.RootElement
 
   (* A file opened whole is written as its path alone, which is all an older
      BinExplore wrote of any file, and so all it can read back. *)
   [<TestMethod>]
   member _.``A file opened whole is remembered by its path``() =
-    Assert.AreEqual<string>("\"/bin/ls\"", JsonSerializer.Serialize whole)
+    Assert.AreEqual<string>("\"/bin/ls\"", write whole)
 
   [<TestMethod>]
   member _.``A path written by an older version is a file opened whole``() =
@@ -49,7 +54,7 @@ type RecentBinaryTests() =
 
   [<TestMethod>]
   member _.``A slice is remembered by the name of its architecture``() =
-    Assert.AreEqual(slice, read (JsonSerializer.Serialize slice))
+    Assert.AreEqual(slice, read (write slice))
 
   [<TestMethod>]
   member _.``A slice remembered without its name is unreadable``() =

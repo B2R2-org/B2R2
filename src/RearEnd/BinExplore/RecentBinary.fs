@@ -26,58 +26,16 @@
 namespace B2R2.RearEnd.BinExplore
 
 open System.Text.Json
-open System.Text.Json.Serialization
 
 /// Represents a binary opened lately as it is remembered across sessions: a
 /// file, and the slice of it by the name of its architecture when the file is
 /// a universal binary. A name rather than an index is kept, since a name still
 /// finds the slice once the file has been built again.
-[<JsonConverter(typeof<RecentBinaryConverter>)>]
 type RecentBinary =
   { /// The full path of the file.
     FilePath: string
     /// The architecture name of the slice, or None for a file opened whole.
     SliceName: string option }
-
-/// Converts a recent binary to JSON and back. A file opened whole is written
-/// as its path alone, which is all an older BinExplore wrote of any file, and
-/// a slice as an object of its path and its name.
-and RecentBinaryConverter() =
-  inherit JsonConverter<RecentBinary>()
-
-  static member private TryGetString(element: JsonElement, name: string) =
-    match element.TryGetProperty name with
-    | true, value when value.ValueKind = JsonValueKind.String ->
-      Some(value.GetString())
-    | _ ->
-      None
-
-  static member private OfSlice(element: JsonElement) =
-    let get name = RecentBinaryConverter.TryGetString(element, name)
-    match get "path", get "slice" with
-    | Some path, Some slice ->
-      { FilePath = path; SliceName = Some slice }
-    | _ ->
-      raise (JsonException "A slice is remembered by its path and its name.")
-
-  override _.Read(reader, _, _) =
-    match reader.TokenType with
-    | JsonTokenType.String ->
-      { FilePath = reader.GetString(); SliceName = None }
-    | JsonTokenType.StartObject ->
-      JsonElement.ParseValue(&reader) |> RecentBinaryConverter.OfSlice
-    | _ ->
-      raise (JsonException "A recent binary is a path or a slice of one.")
-
-  override _.Write(writer, recent, _) =
-    match recent.SliceName with
-    | None ->
-      writer.WriteStringValue recent.FilePath
-    | Some slice ->
-      writer.WriteStartObject()
-      writer.WriteString("path", recent.FilePath)
-      writer.WriteString("slice", slice)
-      writer.WriteEndObject()
 
 /// Provides functions to remember binaries.
 [<RequireQualifiedAccess>]
@@ -93,3 +51,41 @@ module RecentBinary =
     match recent.SliceName with
     | Some slice -> $"{recent.FilePath} [{slice}]"
     | None -> recent.FilePath
+
+  /// Writes the given binary as it is remembered. A file opened whole is
+  /// written as its path alone, which is all an older BinExplore wrote of any
+  /// file, and a slice as an object of its path and its name.
+  let write (writer: Utf8JsonWriter) recent =
+    match recent.SliceName with
+    | None ->
+      writer.WriteStringValue(recent.FilePath: string)
+    | Some slice ->
+      writer.WriteStartObject()
+      writer.WriteString("path", recent.FilePath)
+      writer.WriteString("slice", slice)
+      writer.WriteEndObject()
+
+  let private tryGetString (element: JsonElement) (name: string) =
+    match element.TryGetProperty name with
+    | true, value when value.ValueKind = JsonValueKind.String ->
+      Some(value.GetString())
+    | _ ->
+      None
+
+  let private ofSlice element =
+    match tryGetString element "path", tryGetString element "slice" with
+    | Some path, Some slice ->
+      { FilePath = path; SliceName = Some slice }
+    | _ ->
+      raise (JsonException "A slice is remembered by its path and its name.")
+
+  /// Reads a binary as write writes it, and raises JsonException on anything
+  /// else.
+  let read (element: JsonElement) =
+    match element.ValueKind with
+    | JsonValueKind.String ->
+      { FilePath = element.GetString(); SliceName = None }
+    | JsonValueKind.Object ->
+      ofSlice element
+    | _ ->
+      raise (JsonException "A recent binary is a path or a slice of one.")
