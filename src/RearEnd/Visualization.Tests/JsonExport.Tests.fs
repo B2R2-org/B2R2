@@ -31,7 +31,7 @@ open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.RearEnd.Visualization
 
 [<TestClass>]
-type JSONExportTests() =
+type JsonExportTests() =
   let charWidth, charHeight = 7.5, 14.0
 
   let rootsOf (json: string) =
@@ -48,7 +48,7 @@ type JSONExportTests() =
     g.AddEdge(src, dst, CFGEdgeKind.FallThroughEdge)
     g.SetRoots [ dst ]
     let vGraph = VisGraph.ofCFG (g :> IDiGraph<_, _>) charWidth charHeight
-    CollectionAssert.AreEqual([| 0x2000UL |], rootsOf (JSONExport.toStr vGraph))
+    CollectionAssert.AreEqual([| 0x2000UL |], rootsOf (JsonExport.toStr vGraph))
 
   (* The rendering used to go through the reflection-based serializer, which
      Native AOT cannot run. What it wrote is what the rendering still writes,
@@ -61,15 +61,15 @@ type JSONExportTests() =
     g.AddEdge(src, dst, CFGEdgeKind.InterJmpEdge)
     g.AddEdge(dst, src, CFGEdgeKind.FallThroughEdge)
     g.SetRoots [ src ]
-    let json = Visualizer.toJSON (g :> IDiGraph<_, _>) charWidth charHeight
+    let json = Visualizer.toJson (g :> IDiGraph<_, _>) charWidth charHeight
     let roundTrip =
-      JsonSerializer.Deserialize<JSONGraph> json |> JsonSerializer.Serialize
+      JsonSerializer.Deserialize<JsonGraph> json |> JsonSerializer.Serialize
     Assert.AreEqual<string>(roundTrip, json)
 
   [<TestMethod>]
-  member _.``toJSON answers the whole shape for an empty graph``() =
+  member _.``toJson answers the whole shape for an empty graph``() =
     let g = MutableDiGraph<PlainBlock, CFGEdgeKind>() :> IDiGraph<_, _>
-    let doc = JsonDocument.Parse(Visualizer.toJSON g charWidth charHeight)
+    let doc = JsonDocument.Parse(Visualizer.toJson g charWidth charHeight)
     for name in [ "roots"; "nodes"; "edges" ] do
       match doc.RootElement.TryGetProperty name with
       | true, e -> Assert.AreEqual<int>(0, e.GetArrayLength())

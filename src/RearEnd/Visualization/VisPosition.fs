@@ -38,7 +38,7 @@ do ()
 ///   crossing, coordinates are assigned by the method of Brandes et al., and
 ///   the edges are last routed around what has been placed. What comes out is
 ///   a VisGraph, whose vertices and edges carry the geometry a drawing needs.
-///   Visualizer is the way in, and JSONExport renders a laid-out graph for a
+///   Visualizer is the way in, and JsonExport renders a laid-out graph for a
 ///   viewer to read.
 ///   </summary>
 /// </namespacedoc>

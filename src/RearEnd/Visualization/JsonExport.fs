@@ -36,7 +36,7 @@ open B2R2.MiddleEnd.ControlFlowGraph
 
 /// Represents an x-y coordinate as the JSON output carries it.
 [<CLIMutable>]
-type JSONCoordinate =
+type JsonCoordinate =
   { /// The x position, growing to the right.
     [<JsonPropertyName("x")>]
     X: float
@@ -46,7 +46,7 @@ type JSONCoordinate =
 
 /// Represents a node of the graph as the JSON output carries it.
 [<CLIMutable>]
-type JSONNode =
+type JsonNode =
   { /// The address of the basic block that this node stands for.
     [<JsonPropertyName("pPoint")>]
     PPoint: Addr
@@ -62,18 +62,18 @@ type JSONNode =
     Height: float
     /// The top-left corner of the node.
     [<JsonPropertyName("coordinate")>]
-    Coordinate: JSONCoordinate }
+    Coordinate: JsonCoordinate }
 
 /// Represents an edge of the graph as the JSON output carries it.
 [<CLIMutable>]
-type JSONEdge =
+type JsonEdge =
   { /// The name of the kind of control flow that this edge stands for.
     [<JsonPropertyName("type")>]
     Type: string
     /// The points of the polyline that the edge is drawn as, from its source
     /// port to its destination port.
     [<JsonPropertyName("points")>]
-    Points: JSONCoordinate[]
+    Points: JsonCoordinate[]
     /// Whether the edge runs against the layering.
     [<JsonPropertyName("isBackEdge")>]
     IsBackEdge: bool }
@@ -81,20 +81,20 @@ type JSONEdge =
 /// Represents a whole laid-out graph as the JSON output carries it. This is
 /// what the visualization finally answers.
 [<CLIMutable>]
-type JSONGraph =
+type JsonGraph =
   { /// The addresses of the blocks that the graph is rooted at.
     [<JsonPropertyName("roots")>]
     Roots: Addr[]
     /// The nodes of the graph, in no particular order.
     [<JsonPropertyName("nodes")>]
-    Nodes: JSONNode[]
+    Nodes: JsonNode[]
     /// The edges of the graph, in no particular order.
     [<JsonPropertyName("edges")>]
-    Edges: JSONEdge[] }
+    Edges: JsonEdge[] }
 
 /// Provides the JSON rendering of a laid-out graph.
-module JSONExport =
-  let private getJSONTerms (visualizableAsm: AsmWord[][]) =
+module JsonExport =
+  let private getJsonTerms (visualizableAsm: AsmWord[][]) =
     visualizableAsm
     |> Array.map (Array.map AsmWord.ToStringArray)
 
@@ -105,7 +105,7 @@ module JSONExport =
       g |> DiGraph.foldVertex (fun acc v ->
         let vData = v.VData :> IVisualizable
         { PPoint = vData.BlockAddress
-          Terms = vData.Visualize() |> getJSONTerms
+          Terms = vData.Visualize() |> getJsonTerms
           Width = v.VData.Width
           Height = v.VData.Height
           Coordinate = { X = v.VData.Coordinate.X
@@ -131,13 +131,13 @@ module JSONExport =
       writer.WriteEndArray()
     writer.WriteEndArray()
 
-  let private writeCoordinate (writer: Utf8JsonWriter) (c: JSONCoordinate) =
+  let private writeCoordinate (writer: Utf8JsonWriter) (c: JsonCoordinate) =
     writer.WriteStartObject()
     writer.WriteNumber("x", c.X)
     writer.WriteNumber("y", c.Y)
     writer.WriteEndObject()
 
-  let private writeNode (writer: Utf8JsonWriter) (node: JSONNode) =
+  let private writeNode (writer: Utf8JsonWriter) (node: JsonNode) =
     writer.WriteStartObject()
     writer.WriteNumber("pPoint", node.PPoint)
     writer.WritePropertyName "terms"
@@ -148,7 +148,7 @@ module JSONExport =
     writeCoordinate writer node.Coordinate
     writer.WriteEndObject()
 
-  let private writeEdge (writer: Utf8JsonWriter) (edge: JSONEdge) =
+  let private writeEdge (writer: Utf8JsonWriter) (edge: JsonEdge) =
     writer.WriteStartObject()
     writer.WriteString("type", edge.Type)
     writer.WriteStartArray "points"
@@ -160,7 +160,7 @@ module JSONExport =
   /// Writes the given graph field by field, in the names and the order that
   /// the types above declare, as the reflection that would find them is not
   /// there under Native AOT.
-  let private writeGraph (writer: Utf8JsonWriter) (g: JSONGraph) =
+  let private writeGraph (writer: Utf8JsonWriter) (g: JsonGraph) =
     writer.WriteStartObject()
     writer.WriteStartArray "roots"
     for root in g.Roots do writer.WriteNumberValue(root: Addr)

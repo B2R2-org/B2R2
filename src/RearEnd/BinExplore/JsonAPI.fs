@@ -71,7 +71,7 @@ let inline private toDouble (s: string) defaultValue =
 /// Writes a laid-out graph as the object it is rather than as a string of its
 /// JSON, which a client would have to parse a second time.
 let private writeGraph (writer: Utf8JsonWriter) g =
-  writer.WriteRawValue(JSONExport.toStr g)
+  writer.WriteRawValue(JsonExport.toStr g)
 
 let getDisasmCFG arbiter (functionString: string) cwString chString =
   let fnAddr = try Convert.ToUInt64(functionString, 16) with _ -> 0UL
