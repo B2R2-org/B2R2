@@ -1648,6 +1648,15 @@ let updateFunctionFilter model text =
     Model.mapSelectedBinary (fun b -> { b with FunctionFilter = text }) model
   model, Cmd.none
 
+let toggleSection model address =
+  let toggle expanded =
+    if Set.contains address expanded then Set.remove address expanded
+    else Set.add address expanded
+  let model =
+    Model.mapSelectedBinary
+      (fun b -> { b with ExpandedSections = toggle b.ExpandedSections }) model
+  model, Cmd.none
+
 let selectWorkspacePanel model panel =
   let model =
     Model.mapSelectedBinary (fun b -> { b with WorkspacePanel = panel }) model

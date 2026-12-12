@@ -24,6 +24,7 @@
 
 namespace B2R2.RearEnd.BinExplore.GUI
 
+open B2R2
 open B2R2.RearEnd.BinExplore
 
 /// Holds the analysis data and navigation state of one opened binary.
@@ -32,6 +33,7 @@ type BinaryModel =
     Functions: FunctionItem list
     FunctionFilter: string
     Sections: SectionItem list
+    ExpandedSections: Set<Addr>
     WorkspacePanel: WorkspacePanel
     LinearDocument: LinearDocument option
     LinearViewState: LinearViewState option
@@ -50,6 +52,7 @@ module BinaryModel =
       Functions = []
       FunctionFilter = ""
       Sections = []
+      ExpandedSections = Set.empty
       WorkspacePanel = FunctionPanel
       LinearDocument = None
       LinearViewState = None

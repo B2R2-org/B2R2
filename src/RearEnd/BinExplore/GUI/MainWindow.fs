@@ -123,6 +123,8 @@ type MainWindow<'FnCtx, 'GlCtx>
       Update.updateFunctionFilter model text
     | SelectWorkspacePanel panel ->
       Update.selectWorkspacePanel model panel
+    | ToggleSection address ->
+      Update.toggleSection model address
     | SetSyncEnabled enabled ->
       Update.setSyncEnabled arbiter model enabled
     | UpdateStatusMsg msg ->

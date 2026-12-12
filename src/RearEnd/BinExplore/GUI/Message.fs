@@ -116,6 +116,8 @@ type Message =
   | UpdateFunctionFilter of string
   /// Message to switch the visible workspace panel.
   | SelectWorkspacePanel of WorkspacePanel
+  /// Message to show or hide the details of the section at the address.
+  | ToggleSection of Addr
   /// Message to enable or disable CFG-to-views synchronization.
   | SetSyncEnabled of bool
   /// Message to update the status message in the status bar.

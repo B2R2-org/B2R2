@@ -268,6 +268,9 @@ type Model with
   member this.Sections =
     Model.getSelectedValue [] (fun binary -> binary.Sections) this
 
+  member this.ExpandedSections =
+    Model.getSelectedValue Set.empty (fun b -> b.ExpandedSections) this
+
   member this.WorkspacePanel =
     Model.getSelectedValue FunctionPanel (fun b -> b.WorkspacePanel) this
 
