@@ -105,7 +105,7 @@ let getAssemblyPrinter (opts: AssemblerOpts) dumper =
       |> printResult dumper (fun stmts ->
         stmts |> Array.iter (PrettyPrinter.ToString >> printsn))
 
-let rec private asmFromStdin (console: FsReadLine.Console) printer str =
+let rec private asmFromStdin (console: FsReadLine.LineReader) printer str =
   match console.ReadLine() with
   | "" ->
     asmFromStdin console printer str
@@ -115,11 +115,11 @@ let rec private asmFromStdin (console: FsReadLine.Console) printer str =
     let input = input.Trim()
     let str =
       if input.EndsWith(";;") then
-        console.UpdatePrompt NormalPrompt
+        console.Prompt <- NormalPrompt
         printer <| str + input.TrimEnd(';')
         ""
       else
-        console.UpdatePrompt " "
+        console.Prompt <- " "
         str + input + Environment.NewLine
     asmFromStdin console printer str
 
@@ -154,7 +154,7 @@ let asmMain files opts =
   let dumper = BinDumper(outFileOf opts)
   let printer = getAssemblyPrinter opts dumper
   if List.isEmpty files then
-    let console = FsReadLine.Console(NormalPrompt, [ "quit" ])
+    let console = FsReadLine.LineReader(NormalPrompt, [ "quit" ])
     showBasicInfo opts
     asmFromStdin console printer ""
   else

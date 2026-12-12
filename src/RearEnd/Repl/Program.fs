@@ -34,7 +34,7 @@ open B2R2.RearEnd.Utils
 
 let cmds = [ "show"; "switch-parser"; "exit" ]
 
-let console = FsReadLine.Console("B2R2> ", cmds)
+let console = FsReadLine.LineReader("B2R2> ", cmds)
 
 /// The parser of the given ISA, made once and kept, since a single source may
 /// need more than one: an ARM32 source that switches instruction sets needs
@@ -78,7 +78,7 @@ let rec run showTemporary state asm builder parsers uirParser =
     run showTemporary state asm builder parsers uirParser
   | SwitchParser ->
     (state: ReplState).SwitchParser()
-    state.ConsolePrompt |> console.UpdatePrompt
+    console.Prompt <- state.ConsolePrompt
     run showTemporary state asm builder parsers uirParser
   | Show ->
     Display.printRegisters showTemporary state []
@@ -102,7 +102,7 @@ let runRepl _args (opts: ReplOpts) =
   let regFactory = hdl.RegisterFactory
   let uirParser = LowUIR.Parser(opts.ISA, regFactory, regFactory)
   Display.printBlue "Welcome to B2R2 REPL\n"
-  state.ConsolePrompt |> console.UpdatePrompt
+  console.Prompt <- state.ConsolePrompt
   run opts.ShowTemp state asm builder parsers uirParser
 
 [<EntryPoint>]

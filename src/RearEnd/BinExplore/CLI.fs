@@ -105,11 +105,11 @@ let private cliPrinter (arbiter: Arbiter<_, _>) (output: OutString) =
   printon output
   output.ToString() |> arbiter.LogString
 
-let rec private cliLoop cmdStore arbiter (console: FsReadLine.Console) =
+let rec private cliLoop cmdStore arbiter (console: FsReadLine.LineReader) =
   match console.ReadLine() with
   | "" ->
     cliLoop cmdStore arbiter console
-  | "quit" | "q" | "exit" ->
+  | null | "quit" | "q" | "exit" ->
     (arbiter: Arbiter<_, _>).Terminate()
   | line ->
     runCommandLine cmdStore arbiter line |> Array.iter (cliPrinter arbiter)
@@ -119,7 +119,8 @@ let rec private cliLoop cmdStore arbiter (console: FsReadLine.Console) =
 let private getDivider () = String.replicate System.Console.WindowWidth "━"
 
 let start arbiter (cmdStore: CmdStore) =
-  let console = FsReadLine.Console(DefaultPrompt, cmdStore.Commands, callback)
+  let console =
+    FsReadLine.LineReader(DefaultPrompt, cmdStore.Commands, callback)
   let div = getDivider ()
-  console.UpdatePrompt $"{div}{System.Environment.NewLine}{DefaultPrompt}"
+  console.Prompt <- $"{div}{System.Environment.NewLine}{DefaultPrompt}"
   cliLoop cmdStore arbiter console
