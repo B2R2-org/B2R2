@@ -36,6 +36,11 @@
     <Compile Include="CLI.fs" />
     <Compile Include="GUI\MVU\Cmd.fs" />
     <Compile Include="GUI\MVU\Program.fs" />
+    <Compile Include="GUI\MVU\IAttr.fs" />
+    <Compile Include="GUI\MVU\IView.fs" />
+    <Compile Include="GUI\MVU\VirtualDom.fs" />
+    <Compile Include="GUI\MVU\View.fs" />
+    <Compile Include="GUI\MVU\AttrBuilder.fs" />
     <Compile Include="GUI\ThemeMode.fs" />
     <Compile Include="GUI\Theme.fs" />
     <Compile Include="GUI\FunctionItem.fs" />
