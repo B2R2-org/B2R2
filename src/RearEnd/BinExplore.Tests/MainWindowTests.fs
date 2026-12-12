@@ -41,11 +41,13 @@ type MainWindowTests() =
         member _.Resolve path = Resolved { Path = path; Slice = None }
         member _.LoadBrew(_, _) = failwith "Nothing is loaded." }
 
-  /// Returns the texts that the given window shows.
+  /// Returns the texts that the given window shows, including the headers of
+  /// its menu items.
   static let texts (window: Window) =
     window.GetLogicalDescendants()
     |> Seq.choose (function
       | :? TextBlock as block -> Some block.Text
+      | :? MenuItem as item -> Some(string item.Header)
       | _ -> None)
     |> Array.ofSeq
 
@@ -62,3 +64,8 @@ type MainWindowTests() =
   member _.``The main window greets with the welcome view``() =
     let shown = Headless.Run showEmptyWindow
     CollectionAssert.Contains(shown, "Open a binary file to start exploring")
+
+  [<TestMethod>]
+  member _.``The main window has the File and View menus``() =
+    let shown = Headless.Run showEmptyWindow
+    CollectionAssert.IsSubsetOf([| "File"; "View" |], shown)

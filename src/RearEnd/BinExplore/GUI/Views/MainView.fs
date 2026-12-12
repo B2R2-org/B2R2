@@ -258,9 +258,11 @@ let private workspaceView tokenContextProvider model dispatch =
 
 let private mainArea tokenContextProvider (model: Model) dispatch =
   if model.Binaries.IsEmpty && model.BinaryLoads.IsEmpty then
-    Welcome.view model dispatch
+    MVUBridge.create [
+      MVUBridge.view (Welcome.view model dispatch)
+    ] :> IView
   else
-    workspaceView tokenContextProvider model dispatch
+    workspaceView tokenContextProvider model dispatch :> IView
 
 let private onMainViewKeyDown (e: KeyEventArgs) =
   if e.Key = Key.F && e.KeyModifiers.HasFlag KeyModifiers.Control then
@@ -273,8 +275,14 @@ let view tokenContextProvider (model: Model) (dispatch: Message -> unit) =
   DockPanel.create [
     Tunnel.OnKeyDown onMainViewKeyDown
     DockPanel.children [
-      MenuBar.view model dispatch
-      StatusBar.view model
+      MVUBridge.create [
+        DockPanel.dock Dock.Top
+        MVUBridge.view (MenuBar.view model dispatch)
+      ]
+      MVUBridge.create [
+        DockPanel.dock Dock.Bottom
+        MVUBridge.view (StatusBar.view model)
+      ]
       mainArea tokenContextProvider model dispatch
     ]
   ]

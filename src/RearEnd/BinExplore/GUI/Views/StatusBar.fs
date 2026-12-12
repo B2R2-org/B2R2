@@ -24,11 +24,11 @@
 
 module B2R2.RearEnd.BinExplore.GUI.StatusBar
 
-open Avalonia.FuncUI.DSL
-open Avalonia.FuncUI.Types
 open Avalonia.Controls
 open Avalonia.Layout
 open Avalonia.Media
+open B2R2.RearEnd.BinExplore.GUI.MVU
+open B2R2.RearEnd.BinExplore.GUI.MVU.DSL
 
 let private messageView model msg =
   TextBlock.create [

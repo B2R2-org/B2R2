@@ -25,12 +25,12 @@
 module B2R2.RearEnd.BinExplore.GUI.Welcome
 
 open System
-open Avalonia.FuncUI.DSL
 open Avalonia.Controls
 open Avalonia.Layout
 open Avalonia.Media
 open Avalonia.Media.Imaging
 open Avalonia.Platform
+open B2R2.RearEnd.BinExplore.GUI.MVU.DSL
 
 let private imageView imageUri =
   Image.create [
