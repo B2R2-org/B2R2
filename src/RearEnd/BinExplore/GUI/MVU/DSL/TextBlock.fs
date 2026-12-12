@@ -73,3 +73,20 @@ module TextBlock =
 
   /// Docks the text block in its dock panel.
   let dock value = DockPanel.dock value
+
+  /// Sets the background, given as a brush or as a color.
+  let inline background value =
+    Attr.property TextBlock.BackgroundProperty (Conversion.brush value)
+
+  /// Sets the padding, given as one, two or four widths, or as a thickness.
+  let inline padding value =
+    Attr.property TextBlock.PaddingProperty (Conversion.thickness value)
+
+  /// Sets the font style.
+  let fontStyle value = Attr.property TextBlock.FontStyleProperty value
+
+  /// Sets how the text is trimmed when it does not fit.
+  let textTrimming value = Attr.property TextBlock.TextTrimmingProperty value
+
+  /// Sets the largest width.
+  let maxWidth value = Layoutable.maxWidth value

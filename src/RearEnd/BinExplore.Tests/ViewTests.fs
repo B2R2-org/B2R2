@@ -1,0 +1,71 @@
+(*
+  B2R2 - the Next-Generation Reversing Platform
+
+  Copyright (c) SoftSec Lab. @ KAIST, since 2016
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+*)
+
+namespace B2R2.RearEnd.BinExplore.Tests
+
+open Avalonia.Controls
+open Avalonia.LogicalTree
+open Avalonia.Threading
+open Microsoft.VisualStudio.TestTools.UnitTesting
+open B2R2.RearEnd.BinExplore
+open B2R2.RearEnd.BinExplore.GUI
+open B2R2.RearEnd.BinExplore.GUI.MVU
+
+/// Renders the views of the GUI, each on its own, from models made up here.
+[<TestClass>]
+type ViewTests() =
+  /// Shows the view in a window, and returns the texts that it shows.
+  static let render (view: IView) =
+    let host = HostControl()
+    host.Update(Some view)
+    let window = Window(Content = host)
+    window.Show()
+    Dispatcher.UIThread.RunJobs()
+    let texts =
+      host.GetLogicalDescendants()
+      |> Seq.choose (function
+        | :? TextBlock as block -> Some block.Text
+        | _ -> None)
+      |> Array.ofSeq
+    window.Close()
+    texts
+
+  /// Returns a model whose one pane has the given tabs open, the first of them
+  /// active, along with the ID of the pane.
+  static let withTabs tabs =
+    let model = Model.create Dark []
+    let paneID = model.RootPane.ID
+    let openTabs pane =
+      { pane with OpenTabs = tabs; ActiveTab = List.tryHead tabs }
+    Model.mapPaneByID paneID openTabs model, paneID
+
+  [<TestMethod>]
+  member _.``The tab strip shows the title of each open tab``() =
+    let shown =
+      Headless.Run(fun () ->
+        let binaryID = BinaryID.Create()
+        let tabs = [ Tab.ofLinearView binaryID; Tab.ofHexdump binaryID ]
+        let model, paneID = withTabs tabs
+        render (WorkspaceTabs.view paneID model ignore))
+    CollectionAssert.IsSubsetOf([| "Linear View"; "Hexdump" |], shown)

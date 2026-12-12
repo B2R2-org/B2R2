@@ -41,26 +41,7 @@ type MainWindow<'FnCtx, 'GlCtx>
   inherit HostWindow()
 
   let init () =
-    let themeMode = Builtin theme
-    let customThemes = Map.empty
-    let rootPane = Pane.createLeaf ()
-    { Binaries = Map.empty
-      BinaryOrder = []
-      BinaryListExpanded = true
-      BinaryListHeight = None
-      SelectedBinaryID = None
-      BinaryLoads = []
-      RecentBinaries = recent
-      RootPane = rootPane
-      FocusedPaneID = Some rootPane.ID
-      DraggingTab = None
-      CustomThemes = customThemes
-      ThemeMode = themeMode
-      Theme = Theme.resolve themeMode customThemes
-      CFGIsPanning = false
-      CFGPressedPointer = None
-      CFGPanPointer = None
-      StatusMessage = None }
+    Model.create theme recent
     |> Update.initializeSession arbiter
     |> Update.openOnStart pending
 

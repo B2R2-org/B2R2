@@ -53,3 +53,6 @@ module StackPanel =
 
   /// Docks the stack panel in its dock panel.
   let dock value = DockPanel.dock value
+
+  /// Sets the background.
+  let inline background value = Panel.background value

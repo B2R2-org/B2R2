@@ -71,6 +71,30 @@ and TabDragState =
     Tab: Tab }
 
 module Model =
+  /// Creates the model of a session that has nothing open yet, in the given
+  /// built-in theme, along with the binaries opened recently.
+  let create theme recent =
+    let themeMode = Builtin theme
+    let customThemes = Map.empty
+    let rootPane = Pane.createLeaf ()
+    { Binaries = Map.empty
+      BinaryOrder = []
+      BinaryListExpanded = true
+      BinaryListHeight = None
+      SelectedBinaryID = None
+      BinaryLoads = []
+      RecentBinaries = recent
+      RootPane = rootPane
+      FocusedPaneID = Some rootPane.ID
+      DraggingTab = None
+      CustomThemes = customThemes
+      ThemeMode = themeMode
+      Theme = Theme.resolve themeMode customThemes
+      CFGIsPanning = false
+      CFGPressedPointer = None
+      CFGPanPointer = None
+      StatusMessage = None }
+
   /// Returns the name of the given slice of a universal binary in brackets,
   /// set apart by a space, or nothing when there is no slice.
   let getSliceTag (slice: FatSlice option) =

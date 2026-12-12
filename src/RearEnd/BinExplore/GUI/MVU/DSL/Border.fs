@@ -51,3 +51,15 @@ module Border =
 
   /// Docks the border in its dock panel.
   let dock value = DockPanel.dock value
+
+  /// Sets the border thickness, given as one, two or four widths, or as a
+  /// thickness.
+  let inline borderThickness value =
+    Attr.property Border.BorderThicknessProperty (Conversion.thickness value)
+
+  /// Sets the border brush, given as a brush or as a color.
+  let inline borderBrush value =
+    Attr.property Border.BorderBrushProperty (Conversion.brush value)
+
+  /// Sets the largest width.
+  let maxWidth value = Layoutable.maxWidth value

@@ -49,11 +49,13 @@
     <Compile Include="GUI\MVU\DSL\InputElement.fs" />
     <Compile Include="GUI\MVU\DSL\Control.fs" />
     <Compile Include="GUI\MVU\DSL\TemplatedControl.fs" />
+    <Compile Include="GUI\MVU\DSL\ContentControl.fs" />
     <Compile Include="GUI\MVU\DSL\Panel.fs" />
     <Compile Include="GUI\MVU\DSL\DockPanel.fs" />
     <Compile Include="GUI\MVU\DSL\Decorator.fs" />
     <Compile Include="GUI\MVU\DSL\ItemsControl.fs" />
     <Compile Include="GUI\MVU\DSL\ToolTip.fs" />
+    <Compile Include="GUI\MVU\DSL\Tunnel.fs" />
     <Compile Include="GUI\MVU\DSL\Border.fs" />
     <Compile Include="GUI\MVU\DSL\TextBlock.fs" />
     <Compile Include="GUI\MVU\DSL\SelectableTextBlock.fs" />
@@ -62,6 +64,10 @@
     <Compile Include="GUI\MVU\DSL\Image.fs" />
     <Compile Include="GUI\MVU\DSL\Menu.fs" />
     <Compile Include="GUI\MVU\DSL\MenuItem.fs" />
+    <Compile Include="GUI\MVU\DSL\Button.fs" />
+    <Compile Include="GUI\MVU\DSL\ScrollViewer.fs" />
+    <Compile Include="GUI\MVU\DSL\ContextMenu.fs" />
+    <Compile Include="GUI\MVU\DSL\Separator.fs" />
     <Compile Include="GUI\ThemeMode.fs" />
     <Compile Include="GUI\Theme.fs" />
     <Compile Include="GUI\FunctionItem.fs" />

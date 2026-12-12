@@ -49,3 +49,7 @@ module Layoutable =
   /// Sets the vertical alignment.
   let verticalAlignment value: IAttr<#Layoutable> =
     Attr.property Layoutable.VerticalAlignmentProperty value
+
+  /// Sets the largest width.
+  let maxWidth (value: float): IAttr<#Layoutable> =
+    Attr.property Layoutable.MaxWidthProperty value

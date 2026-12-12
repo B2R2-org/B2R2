@@ -174,7 +174,10 @@ let rec private paneView tokenContextProvider pane model dispatch =
       Border.child (
         DockPanel.create [
           DockPanel.children [
-            WorkspaceTabs.view paneID model dispatch
+            MVUBridge.create [
+              DockPanel.dock Dock.Top
+              MVUBridge.view (WorkspaceTabs.view paneID model dispatch)
+            ]
             Border.create [
               Border.padding 0.0
               Border.margin 0.0

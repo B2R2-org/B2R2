@@ -41,3 +41,10 @@ module Control =
 
   /// Calls the function as data is dropped on the control.
   let onDrop func: IAttr<#Control> = Attr.routedEvent DragDrop.DropEvent func
+
+  /// Sets the context menu to the object of the view.
+  let contextMenu view: IAttr<#Control> =
+    Attr.child Control.ContextMenuProperty view
+
+  /// Sets whether the control can take the focus.
+  let focusable value: IAttr<#Control> = InputElement.focusable value

@@ -33,3 +33,7 @@ module InputElement =
   /// Sets whether the element is enabled.
   let isEnabled (value: bool): IAttr<#InputElement> =
     Attr.property InputElement.IsEnabledProperty value
+
+  /// Sets whether the element can take the focus.
+  let focusable (value: bool): IAttr<#InputElement> =
+    Attr.property InputElement.FocusableProperty value

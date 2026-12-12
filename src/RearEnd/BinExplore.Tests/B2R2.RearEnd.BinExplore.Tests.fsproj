@@ -17,6 +17,7 @@
     <Compile Include="VirtualDomTests.fs" />
     <Compile Include="HostControlTests.fs" />
     <Compile Include="DSLTests.fs" />
+    <Compile Include="ViewTests.fs" />
     <Compile Include="SearchBoxTests.fs" />
     <Compile Include="CLITests.fs" />
   </ItemGroup>

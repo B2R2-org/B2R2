@@ -37,3 +37,17 @@ module TemplatedControl =
   /// Sets the foreground, given as a brush or as a color.
   let inline foreground value: IAttr<#TemplatedControl> =
     Attr.property TemplatedControl.ForegroundProperty (Conversion.brush value)
+
+  /// Sets the border thickness, given as one, two or four widths, or as a
+  /// thickness.
+  let inline borderThickness value: IAttr<#TemplatedControl> =
+    Attr.property TemplatedControl.BorderThicknessProperty
+      (Conversion.thickness value)
+
+  /// Sets the padding, given as one, two or four widths, or as a thickness.
+  let inline padding value: IAttr<#TemplatedControl> =
+    Attr.property TemplatedControl.PaddingProperty (Conversion.thickness value)
+
+  /// Sets the font size.
+  let fontSize (value: float): IAttr<#TemplatedControl> =
+    Attr.property TemplatedControl.FontSizeProperty value
