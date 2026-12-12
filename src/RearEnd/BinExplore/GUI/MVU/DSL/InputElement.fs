@@ -37,3 +37,7 @@ module InputElement =
   /// Sets whether the element can take the focus.
   let focusable (value: bool): IAttr<#InputElement> =
     Attr.property InputElement.FocusableProperty value
+
+  /// Sets whether the element takes part in hit testing.
+  let isHitTestVisible (value: bool): IAttr<#InputElement> =
+    Attr.property InputElement.IsHitTestVisibleProperty value

@@ -48,3 +48,15 @@ module Control =
 
   /// Sets whether the control can take the focus.
   let focusable value: IAttr<#Control> = InputElement.focusable value
+
+  /// Sets whether the control takes part in hit testing.
+  let isHitTestVisible value: IAttr<#Control> =
+    InputElement.isHitTestVisible value
+
+  /// Sets the horizontal alignment.
+  let horizontalAlignment value: IAttr<#Control> =
+    Layoutable.horizontalAlignment value
+
+  /// Sets the vertical alignment.
+  let verticalAlignment value: IAttr<#Control> =
+    Layoutable.verticalAlignment value

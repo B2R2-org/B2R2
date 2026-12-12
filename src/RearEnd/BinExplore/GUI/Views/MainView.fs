@@ -105,7 +105,9 @@ let private sideMenuView model dispatch =
               sideMenuSeparatorView model
             ]
           ]
-          HexOverview.view model dispatch
+          MVUBridge.create [
+            MVUBridge.view (HexOverview.view model dispatch)
+          ]
         ]
       ]
     )

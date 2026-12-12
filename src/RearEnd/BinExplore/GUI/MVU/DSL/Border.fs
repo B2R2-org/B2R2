@@ -63,3 +63,9 @@ module Border =
 
   /// Sets the largest width.
   let maxWidth value = Layoutable.maxWidth value
+
+  /// Sets the horizontal alignment.
+  let horizontalAlignment value = Layoutable.horizontalAlignment value
+
+  /// Sets the vertical alignment.
+  let verticalAlignment value = Layoutable.verticalAlignment value

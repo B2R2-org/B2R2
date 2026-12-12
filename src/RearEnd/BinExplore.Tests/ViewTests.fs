@@ -26,6 +26,7 @@ namespace B2R2.RearEnd.BinExplore.Tests
 
 open Avalonia.Controls
 open Avalonia.LogicalTree
+open Avalonia.Media
 open Avalonia.Threading
 open Microsoft.VisualStudio.TestTools.UnitTesting
 open B2R2.RearEnd.BinExplore
@@ -35,21 +36,30 @@ open B2R2.RearEnd.BinExplore.GUI.MVU
 /// Renders the views of the GUI, each on its own, from models made up here.
 [<TestClass>]
 type ViewTests() =
-  /// Shows the view in a window, and returns the texts that it shows.
-  static let render (view: IView) =
+  /// Shows the view in a window, and returns what the given function finds in
+  /// the host of the view.
+  static let inspect (view: IView) (find: HostControl -> 'T) =
     let host = HostControl()
     host.Update(Some view)
     let window = Window(Content = host)
     window.Show()
     Dispatcher.UIThread.RunJobs()
-    let texts =
-      host.GetLogicalDescendants()
-      |> Seq.choose (function
-        | :? TextBlock as block -> Some block.Text
-        | _ -> None)
-      |> Array.ofSeq
+    let found = find host
     window.Close()
-    texts
+    found
+
+  /// Returns the texts that the host shows.
+  static let texts (host: HostControl) =
+    host.GetLogicalDescendants()
+    |> Seq.choose (function
+      | :? TextBlock as block -> Some block.Text
+      | _ -> None)
+    |> Array.ofSeq
+
+  /// Tells whether the host shows a control of the given type name.
+  static let showsControl typeName (host: HostControl) =
+    host.GetLogicalDescendants()
+    |> Seq.exists (fun control -> control.GetType().Name = typeName)
 
   /// Returns a model whose one pane has the given tabs open, the first of them
   /// active, along with the ID of the pane.
@@ -67,5 +77,17 @@ type ViewTests() =
         let binaryID = BinaryID.Create()
         let tabs = [ Tab.ofLinearView binaryID; Tab.ofHexdump binaryID ]
         let model, paneID = withTabs tabs
-        render (WorkspaceTabs.view paneID model ignore))
+        inspect (WorkspaceTabs.view paneID model ignore) texts)
     CollectionAssert.IsSubsetOf([| "Linear View"; "Hexdump" |], shown)
+
+  [<TestMethod>]
+  member _.``The hex overview draws its bar in the panel colors``() =
+    let model = Model.create Dark []
+    let background, hasLayer =
+      Headless.Run(fun () ->
+        inspect (HexOverview.view model ignore) (fun host ->
+          let border = host.Content :?> Border
+          let color = (border.Background :?> ISolidColorBrush).Color
+          color, showsControl "HexOverviewLayer" host))
+    Assert.AreEqual(Color.Parse model.Theme.Panel.Background, background)
+    Assert.AreEqual(true, hasLayer)
