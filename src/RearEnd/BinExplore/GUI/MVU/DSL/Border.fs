@@ -76,3 +76,12 @@ module Border =
 
   /// Sets the smallest height.
   let minHeight value = Layoutable.minHeight value
+
+  /// Sets the height.
+  let height value = Layoutable.height value
+
+  /// Sets whether the border clips its child to its bounds.
+  let clipToBounds value = Visual.clipToBounds value
+
+  /// Sets the cursor shown over the border.
+  let cursor value = InputElement.cursor value

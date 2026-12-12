@@ -60,3 +60,16 @@ module Control =
   /// Sets the vertical alignment.
   let verticalAlignment value: IAttr<#Control> =
     Layoutable.verticalAlignment value
+
+  /// Sets the width.
+  let width value: IAttr<#Control> = Layoutable.width value
+
+  /// Sets the height.
+  let height value: IAttr<#Control> = Layoutable.height value
+
+  /// Calls the function when the control is tapped.
+  let onTapped func: IAttr<#Control> = InputElement.onTapped func
+
+  /// Calls the function whenever the size of the control changes.
+  let onSizeChanged func: IAttr<#Control> =
+    Attr.routedEvent Control.SizeChangedEvent func

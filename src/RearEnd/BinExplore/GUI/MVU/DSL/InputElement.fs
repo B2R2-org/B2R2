@@ -45,3 +45,11 @@ module InputElement =
   /// Calls the function when the element is tapped twice.
   let onDoubleTapped func: IAttr<#InputElement> =
     Attr.routedEvent InputElement.DoubleTappedEvent func
+
+  /// Calls the function when the element is tapped.
+  let onTapped func: IAttr<#InputElement> =
+    Attr.routedEvent InputElement.TappedEvent func
+
+  /// Sets the cursor shown over the element.
+  let cursor (value: Cursor): IAttr<#InputElement> =
+    Attr.property InputElement.CursorProperty value

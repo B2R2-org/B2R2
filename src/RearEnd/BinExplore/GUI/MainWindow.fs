@@ -25,8 +25,6 @@
 namespace B2R2.RearEnd.BinExplore.GUI
 
 open System
-open Avalonia.FuncUI
-open Avalonia.FuncUI.Hosts
 open Avalonia.Controls
 open Avalonia.Platform
 open B2R2
@@ -38,7 +36,9 @@ open B2R2.RearEnd.BinExplore.GUI.MVU
 
 type MainWindow<'FnCtx, 'GlCtx>
   public(arbiter: Arbiter<'FnCtx, 'GlCtx>, theme, recent, pending) as this =
-  inherit HostWindow()
+  inherit Window()
+
+  let host = HostControl()
 
   let init () =
     Model.create theme recent
@@ -211,6 +211,7 @@ type MainWindow<'FnCtx, 'GlCtx>
       base.WindowStartupLocation <- WindowStartupLocation.CenterScreen
     else
       ()
+    base.Content <- host
     Program.mkProgram init update (MainView.view tokenContextProvider)
-    |> Program.withHost this
+    |> Program.withHost host
     |> Program.run

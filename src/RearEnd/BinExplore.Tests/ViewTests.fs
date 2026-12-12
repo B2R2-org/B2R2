@@ -24,6 +24,7 @@
 
 namespace B2R2.RearEnd.BinExplore.Tests
 
+open System
 open Avalonia
 open Avalonia.Controls
 open Avalonia.LogicalTree
@@ -144,3 +145,30 @@ type ViewTests() =
         | SetSearchText(_, "push") -> true
         | _ -> false)
     Assert.AreEqual(true, typed)
+
+  [<TestMethod>]
+  member _.``A hexdump tab draws its bytes through its own layers``() =
+    let bytes = ReadOnlyMemory(Array.init 64 byte)
+    let hexdump = HexdumpState.ofBytes 0UL bytes 8 12.0
+    let withHexdump binary = { binary with Hexdump = Some hexdump }
+    let model = GUIModels.withBinary withHexdump
+    let pane = GUIModels.paneWith (Tab.ofHexdump model.SelectedBinaryID.Value)
+    let layers =
+      Headless.Run(fun () ->
+        inspect (HexContent.view pane model ignore) (fun host ->
+          [ showsControl "HexdumpRenderLayer" host
+            showsControl "HexdumpInteractionCanvas" host ]))
+    Assert.AreEqual<bool list>([ true; true ], layers)
+
+  (* The token context provider serves a loaded CFG only. *)
+  [<TestMethod>]
+  member _.``A CFG tab says so while its function is not loaded``() =
+    let model = GUIModels.withBinary id
+    let fnItem = GUIModels.functionItems () |> List.head
+    let tab = Tab.ofFunctionItem model.SelectedBinaryID.Value fnItem
+    let pane = GUIModels.paneWith tab
+    let provider = Unchecked.defaultof<ITokenContextProvider>
+    let shown =
+      Headless.Run(fun () ->
+        inspect (CFGContent.view provider pane model ignore) texts)
+    CollectionAssert.Contains(shown, "CFG is not loaded.")

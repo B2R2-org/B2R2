@@ -31,8 +31,8 @@ open Avalonia.Controls.Templates
 /// Represents a data template that shows each item of type 'Data with the view
 /// that the function builds for it. Each item gets a host control, which shows
 /// the view of whatever item it holds as its data context. Two templates are
-/// equal if their functions are of the same type, as FuncUI had it, so that a
-/// view rebuilt with a new closure keeps the template that its items use.
+/// equal if their functions are of the same type, so that a view rebuilt with
+/// a new closure keeps the template that its items use.
 type DataTemplateView<'Data>(viewOf: 'Data -> IView) =
   member _.ViewOf = viewOf
 

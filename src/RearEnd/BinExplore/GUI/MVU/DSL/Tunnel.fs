@@ -43,9 +43,9 @@ module private TunnelSubscription =
 
 /// Subscribes to routed events that both tunnel and bubble, in the tunnel
 /// phase only. A routed event attribute subscribes its handler to every route
-/// its event takes, as FuncUI did, so such a handler would run twice for each
-/// event: once on the way down, and again on the way back up unless the first
-/// run had handled the event. The views rely on the first run, which reaches
+/// its event takes, so such a handler would run twice for each event: once on
+/// the way down, and again on the way back up unless the first run had handled
+/// the event. The views rely on the first run, which reaches
 /// an element before its descendants do: a pane takes the focus before the
 /// hexdump inside it handles the press, say. That is the run kept here; the
 /// second one only repeated the first.

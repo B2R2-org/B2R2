@@ -29,9 +29,8 @@ open System
 open System.Collections.Generic
 open Avalonia
 open Avalonia.Controls
-open Avalonia.FuncUI.Builder
-open Avalonia.FuncUI.DSL
-open Avalonia.FuncUI.Types
+open B2R2.RearEnd.BinExplore.GUI.MVU
+open B2R2.RearEnd.BinExplore.GUI.MVU.DSL
 open Avalonia.Input
 open Avalonia.Layout
 open Avalonia.Media
@@ -409,7 +408,7 @@ type private HexdumpInteractionCanvas() as this =
 [<RequireQualifiedAccess>]
 module private HexdumpInteractionCanvas =
   let create (attrs: IAttr<HexdumpInteractionCanvas> list) =
-    View.createGeneric<HexdumpInteractionCanvas> attrs
+    View.createGeneric HexdumpInteractionCanvas attrs
 
 let private onScrollChanged dispatch (args: ScrollChangedEventArgs) =
   let deltaY = args.OffsetDelta.Y
@@ -861,7 +860,7 @@ type private HexdumpRenderLayer() =
 [<RequireQualifiedAccess>]
 module private HexdumpRenderLayer =
   let create (attrs: IAttr<HexdumpRenderLayer> list) =
-    View.createGeneric<HexdumpRenderLayer> attrs
+    View.createGeneric HexdumpRenderLayer attrs
 
 let private bodyView model dispatch state =
   let viewState, doc = state.View, state.Document

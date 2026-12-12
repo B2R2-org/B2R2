@@ -309,8 +309,7 @@ Below are the external libraries the project uses, grouped by what uses them.
     such as LowUIR and assembly code. It is our fork of
     [FParsec](https://github.com/stephan-tolksdorf/fparsec) for Native AOT.
 - Tools
-  - [Avalonia](https://www.nuget.org/packages/Avalonia),
-    [Avalonia.FuncUI](https://www.nuget.org/packages/Avalonia.FuncUI), and
+  - [Avalonia](https://www.nuget.org/packages/Avalonia) and
     [Svg.Controls.Skia.Avalonia](https://www.nuget.org/packages/Svg.Controls.Skia.Avalonia):
     the BinExplore GUI.
   - [System.IO.Hashing](https://www.nuget.org/packages/System.IO.Hashing):

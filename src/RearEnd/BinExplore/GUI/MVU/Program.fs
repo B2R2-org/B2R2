@@ -26,8 +26,6 @@ namespace B2R2.RearEnd.BinExplore.GUI.MVU
 
 open System
 open System.Collections.Generic
-open Avalonia.FuncUI.Hosts
-open Avalonia.FuncUI.Types
 
 /// Handles the messages of a program one at a time. A message dispatched while
 /// another is being handled, by a command of its update, say, waits in a queue
@@ -108,7 +106,7 @@ module Program =
     { program with Program.OnError = onError }
 
   /// Shows each model in the given host, by building its view.
-  let withHost (host: IViewHost) (program: Program<_, _, #IView>) =
+  let withHost (host: HostControl) (program: Program<_, _, #IView>) =
     let setState model dispatch =
       host.Update(Some(program.View model dispatch :> IView))
     withSetState setState program

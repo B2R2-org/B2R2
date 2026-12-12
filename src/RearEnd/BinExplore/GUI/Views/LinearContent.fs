@@ -30,9 +30,8 @@ open System.Globalization
 open Avalonia
 open Avalonia.Controls
 open Avalonia.Controls.Primitives
-open Avalonia.FuncUI.Builder
-open Avalonia.FuncUI.DSL
-open Avalonia.FuncUI.Types
+open B2R2.RearEnd.BinExplore.GUI.MVU
+open B2R2.RearEnd.BinExplore.GUI.MVU.DSL
 open Avalonia.Input
 open Avalonia.Media
 open B2R2.FrontEnd
@@ -610,7 +609,7 @@ type private LinearRenderLayer() =
 [<RequireQualifiedAccess>]
 module private LinearRenderLayer =
   let create (attrs: IAttr<LinearRenderLayer> list) =
-    View.createGeneric<LinearRenderLayer> attrs
+    View.createGeneric LinearRenderLayer attrs
 
 let private visibleItemsView model dispatch doc (state: LinearViewState) =
   let common = computeCommonLayout doc state
@@ -633,10 +632,7 @@ let private visibleItemsView model dispatch doc (state: LinearViewState) =
     Canvas.background model.Theme.Linear.Background
     Control.focusable true
     Tunnel.OnPointerPressed focusPointerSource
-    Tunnel.OnKeyDown(
-      onNavigationKeyDown dispatch state,
-      OnChangeOf state
-    )
+    Tunnel.OnKeyDown(onNavigationKeyDown dispatch state)
     Canvas.children [
       LinearRenderLayer.create [
         Canvas.left 0.0
@@ -656,10 +652,7 @@ let private visibleItemsView model dispatch doc (state: LinearViewState) =
 let private bodyView model dispatch doc (state: LinearViewState) =
   ScrollViewer.create [
     Control.focusable true
-    Tunnel.OnKeyDown(
-      onNavigationKeyDown dispatch state,
-      OnChangeOf state
-    )
+    Tunnel.OnKeyDown(onNavigationKeyDown dispatch state)
     Tunnel.OnPointerWheelChanged(onPointerWheelChanged dispatch)
     ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Auto
     ScrollViewer.onScrollChanged (onScrollChanged dispatch)

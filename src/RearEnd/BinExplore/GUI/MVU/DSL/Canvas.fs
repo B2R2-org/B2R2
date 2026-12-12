@@ -22,23 +22,41 @@
   SOFTWARE.
 *)
 
-/// Shows the views of the MVU runtime inside the FuncUI views, while the views
-/// move from FuncUI to the runtime one at a time. A host takes the place of
-/// the view in its FuncUI parent, so the attached properties that the view
-/// sets on its object, such as its dock, have to be set on the host too.
-module B2R2.RearEnd.BinExplore.GUI.MVUBridge
+namespace B2R2.RearEnd.BinExplore.GUI.MVU.DSL
 
-open Avalonia.FuncUI.Builder
-open Avalonia.FuncUI.DSL
-open Avalonia.FuncUI.Types
+open Avalonia.Controls
+open B2R2.RearEnd.BinExplore.GUI.MVU
 
-/// Makes a FuncUI view of a host of an MVU view.
-let create (attrs: IAttr<MVU.HostControl> list) =
-  ViewBuilder.Create<MVU.HostControl> attrs
+/// Provides the views of canvases and their attributes.
+[<RequireQualifiedAccess>]
+module Canvas =
+  /// Makes a view of a canvas.
+  let create attrs = View.createGeneric Canvas attrs
 
-/// Shows the given MVU view in the host, patching its object on every update.
-let view (view: MVU.IView) =
-  let update (host: MVU.HostControl, view) = host.Update(Some view)
-  AttrBuilder<MVU.HostControl>.CreateProperty<MVU.IView>(
-    "MVUView", view, ValueNone, ValueSome update, ValueSome(fun _ -> false)
-  )
+  /// Sets the children.
+  let children views = Panel.children views
+
+  /// Sets the background.
+  let inline background value = Panel.background value
+
+  /// Places a control, a child of a canvas, at the given distance from its
+  /// left edge.
+  let left (value: float): IAttr<#Control> =
+    Attr.property Canvas.LeftProperty value
+
+  /// Places a control, a child of a canvas, at the given distance from its
+  /// top edge.
+  let top (value: float): IAttr<#Control> =
+    Attr.property Canvas.TopProperty value
+
+  /// Sets the width.
+  let width value = Layoutable.width value
+
+  /// Sets the height.
+  let height value = Layoutable.height value
+
+  /// Sets the opacity.
+  let opacity value = Visual.opacity value
+
+  /// Sets whether the canvas clips its children to its bounds.
+  let clipToBounds value = Visual.clipToBounds value

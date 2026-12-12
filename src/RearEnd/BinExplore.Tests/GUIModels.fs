@@ -43,6 +43,14 @@ module GUIModels =
       { pane with OpenTabs = tabs; ActiveTab = List.tryHead tabs }
     Model.mapPaneByID paneID openTabs model, paneID
 
+  /// Returns the state of a pane that shows the given tab.
+  let paneWith tab =
+    match Pane.createLeaf () with
+    | Pane.Leaf(_, state) ->
+      { state with ActiveTab = Some tab; OpenTabs = [ tab ] }
+    | Pane.Split _ ->
+      failwith "A new pane is a leaf."
+
   /// Returns a model that has one binary open and selected, which the given
   /// function sets up.
   let withBinary setup =

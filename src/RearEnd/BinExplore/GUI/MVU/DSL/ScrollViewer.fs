@@ -24,6 +24,7 @@
 
 namespace B2R2.RearEnd.BinExplore.GUI.MVU.DSL
 
+open Avalonia
 open Avalonia.Controls
 open Avalonia.Controls.Primitives
 open B2R2.RearEnd.BinExplore.GUI.MVU
@@ -47,3 +48,10 @@ module ScrollViewer =
 
   /// Sets the largest height.
   let maxHeight value = Layoutable.maxHeight value
+
+  /// Scrolls to the given offset.
+  let offset (value: Vector) = Attr.property ScrollViewer.OffsetProperty value
+
+  /// Calls the function whenever the viewer scrolls.
+  let onScrollChanged func =
+    Attr.routedEvent ScrollViewer.ScrollChangedEvent func

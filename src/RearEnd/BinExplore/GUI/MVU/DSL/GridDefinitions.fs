@@ -29,8 +29,8 @@ open B2R2.RearEnd.BinExplore.GUI.MVU
 
 /// Provides the attributes that give a grid its columns and rows. They are
 /// instance properties, which the attributes set again only if the next
-/// definitions differ in size from the last ones, as FuncUI had it, so that
-/// the size that a splitter gave a row lives through updates.
+/// definitions differ in size from the last ones, so that the size that a
+/// splitter gave a row lives through updates.
 [<RequireQualifiedAccess>]
 module GridDefinitions =
   /// Tells whether the two column definitions have the same sizes.

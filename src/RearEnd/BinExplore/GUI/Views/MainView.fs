@@ -27,10 +27,9 @@ module B2R2.RearEnd.BinExplore.GUI.MainView
 open Avalonia.Controls
 open Avalonia.Input
 open Avalonia.Layout
-open Avalonia.FuncUI
-open Avalonia.FuncUI.DSL
-open Avalonia.FuncUI.Types
 open Avalonia.Media
+open B2R2.RearEnd.BinExplore.GUI.MVU
+open B2R2.RearEnd.BinExplore.GUI.MVU.DSL
 
 let private navButton model isSelected (icon: IView) (tooltip: string) onClick =
   let model: Model = model
@@ -105,9 +104,7 @@ let private sideMenuView model dispatch =
               sideMenuSeparatorView model
             ]
           ]
-          MVUBridge.create [
-            MVUBridge.view (HexOverview.view model dispatch)
-          ]
+          HexOverview.view model dispatch
         ]
       ]
     )
@@ -161,7 +158,6 @@ let private tabContentView createProvider pane model dispatch =
 let rec private paneView tokenContextProvider pane model dispatch =
   match pane with
   | Leaf(paneID, paneState) ->
-    let patch = OnChangeOf paneID
     let contentModel = Model.forPane paneID model
     let contentKey =
       paneState.ActiveTab |> Option.map (fun tab -> tab.ID)
@@ -172,22 +168,16 @@ let rec private paneView tokenContextProvider pane model dispatch =
         if isFocusedPane model paneID then model.Theme.Panel.Border
         else model.Theme.Common.Transparent
       )
-      Tunnel.OnPointerPressed(onPanePressed paneID dispatch, patch)
+      Tunnel.OnPointerPressed(onPanePressed paneID dispatch)
       Border.child (
         DockPanel.create [
           DockPanel.children [
-            MVUBridge.create [
-              DockPanel.dock Dock.Top
-              MVUBridge.view (WorkspaceTabs.view paneID model dispatch)
-            ]
+            WorkspaceTabs.view paneID model dispatch
             Border.create [
               Border.padding 0.0
               Border.margin 0.0
               Border.borderThickness 0.0
-              Control.onSizeChanged (
-                onContentSizeChanged paneID dispatch,
-                patch
-              )
+              Control.onSizeChanged (onContentSizeChanged paneID dispatch)
               Border.child (
                 tabContentView
                   tokenContextProvider paneState contentModel dispatch
@@ -243,9 +233,7 @@ let private workspaceView tokenContextProvider model dispatch =
       Grid.create [
         Grid.column 1
         Grid.children [
-          MVUBridge.create [
-            MVUBridge.view (NavigationPanel.view model dispatch)
-          ]
+          NavigationPanel.view model dispatch
         ]
       ]
       GridSplitter.create [
@@ -256,10 +244,7 @@ let private workspaceView tokenContextProvider model dispatch =
       DockPanel.create [
         Grid.column 3
         DockPanel.children [
-          MVUBridge.create [
-            DockPanel.dock Dock.Top
-            MVUBridge.view (Toolbar.view model dispatch)
-          ]
+          Toolbar.view model dispatch
           paneView tokenContextProvider model.RootPane model dispatch
         ]
       ]
@@ -268,11 +253,9 @@ let private workspaceView tokenContextProvider model dispatch =
 
 let private mainArea tokenContextProvider (model: Model) dispatch =
   if model.Binaries.IsEmpty && model.BinaryLoads.IsEmpty then
-    MVUBridge.create [
-      MVUBridge.view (Welcome.view model dispatch)
-    ] :> IView
+    Welcome.view model dispatch
   else
-    workspaceView tokenContextProvider model dispatch :> IView
+    workspaceView tokenContextProvider model dispatch
 
 let private onMainViewKeyDown (e: KeyEventArgs) =
   if e.Key = Key.F && e.KeyModifiers.HasFlag KeyModifiers.Control then
@@ -285,14 +268,8 @@ let view tokenContextProvider (model: Model) (dispatch: Message -> unit) =
   DockPanel.create [
     Tunnel.OnKeyDown onMainViewKeyDown
     DockPanel.children [
-      MVUBridge.create [
-        DockPanel.dock Dock.Top
-        MVUBridge.view (MenuBar.view model dispatch)
-      ]
-      MVUBridge.create [
-        DockPanel.dock Dock.Bottom
-        MVUBridge.view (StatusBar.view model)
-      ]
+      MenuBar.view model dispatch
+      StatusBar.view model
       mainArea tokenContextProvider model dispatch
     ]
   ]
