@@ -25,7 +25,6 @@
 namespace B2R2.RearEnd.Transformer
 
 open System.Threading
-open FSharp.Reflection
 open B2R2
 
 /// The `print` action.
@@ -39,8 +38,7 @@ type PrintAction() =
       printClusterResult ct o
     elif typ.IsArray then
       printArray ct o
-    elif FSharpType.IsUnion typ
-      && typ.BaseType = typeof<OutString> then
+    elif typ.BaseType = typeof<OutString> then
       printOutString o
     else
       printsn (o.ToString())

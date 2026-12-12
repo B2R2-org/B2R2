@@ -37,9 +37,26 @@ Press Ctrl+G in the interactive REPL for the control prompt."""
 let private printUsage () =
   Console.WriteLine(usage: string)
 
+let private tryCreateRegistry plugin =
+  try
+    Ok(ActionRegistry.create (BuiltinActions.all ()) plugin)
+  with :? InvalidOperationException as e ->
+    Error e.Message
+
+(* A plugin that fails to load, or a build that loads none, is told to the
+   user, rather than thrown, as there is nothing else to run without it. *)
+let private withRegistry plugin run =
+  match tryCreateRegistry plugin with
+  | Ok registry ->
+    run registry
+  | Error message ->
+    Console.Error.WriteLine(message: string)
+    1
+
 let private runRepl plugin layout =
-  ActionRegistry.create plugin |> TransformerRepl.runWithLayout layout
-  0
+  withRegistry plugin (fun registry ->
+    TransformerRepl.runWithLayout layout registry
+    0)
 
 let private parseReplOptions args =
   let rec loop (plugin: string option) layout = function
@@ -58,8 +75,7 @@ let private parseReplOptions args =
   loop None TuiLayout.Console args
 
 let private runScript plugin path =
-  ActionRegistry.create plugin
-  |> fun registry -> TransformerRepl.runScript registry path
+  withRegistry plugin (fun registry -> TransformerRepl.runScript registry path)
 
 [<EntryPoint>]
 let main argv =
