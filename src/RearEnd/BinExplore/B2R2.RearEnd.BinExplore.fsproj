@@ -153,4 +153,47 @@
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.6" />
     <PackageReference Include="Svg.Controls.Skia.Avalonia" Version="12.0.0.17" />
   </ItemGroup>
+  <!-- A publish ships the license of B2R2 and the notices of the third-party
+       components that BinExplore incorporates, whose list a test keeps in
+       step with the packages. -->
+  <ItemGroup>
+    <None Include="..\..\..\LICENSE.md" Link="LICENSE.md"
+          CopyToPublishDirectory="PreserveNewest" />
+    <None Include="Packaging\THIRD-PARTY-NOTICES.txt"
+          Link="THIRD-PARTY-NOTICES.txt"
+          CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <!-- Copies, as they are, the license files and notices that come with the
+       packages whose files a publish ships, mostly native libraries, and with
+       the .NET runtime when the publish ships it too, as a self-contained or
+       Native AOT one does. Each package gets a directory of its own under
+       third-party-notices. -->
+  <Target Name="PublishPackageNotices" AfterTargets="Publish">
+    <ItemGroup>
+      <_NoticePackage
+        Include="%(ResolvedFileToPublish.NuGetPackageId)"
+        Version="%(ResolvedFileToPublish.NuGetPackageVersion)"
+        Condition="'%(ResolvedFileToPublish.NuGetPackageId)' != ''" />
+      <_NoticePackage
+        Folder="$([System.String]::Copy('%(Identity)').ToLowerInvariant())" />
+      <_NoticePackage PackageRoot="$(NuGetPackageRoot)%(Folder)/%(Version)" />
+    </ItemGroup>
+    <ItemGroup Condition="'$(SelfContained)' == 'true'">
+      <_NoticeRuntimePack
+        Include="@(ResolvedRuntimePack)"
+        Condition="'%(FrameworkName)' == 'Microsoft.NETCore.App'" />
+      <_NoticePackage
+        Include="@(_NoticeRuntimePack->'%(FrameworkName)')"
+        PackageRoot="%(_NoticeRuntimePack.PackageDirectory)" />
+    </ItemGroup>
+    <ItemGroup>
+      <_NoticeFile
+        Include="%(_NoticePackage.PackageRoot)/LICENSE*;
+                 %(_NoticePackage.PackageRoot)/THIRD-PARTY-NOTICES*"
+        Package="%(_NoticePackage.Identity)" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_NoticeFile)"
+          DestinationFolder="$(PublishDir)third-party-notices/%(Package)"
+          SkipUnchangedFiles="true" />
+  </Target>
 </Project>
