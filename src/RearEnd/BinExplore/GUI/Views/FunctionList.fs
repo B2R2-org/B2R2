@@ -31,9 +31,8 @@ open Avalonia.Controls.Presenters
 open Avalonia.Layout
 open Avalonia.Media
 open Avalonia.Input
-open Avalonia.FuncUI
-open Avalonia.FuncUI.DSL
-open Avalonia.FuncUI.Types
+open B2R2.RearEnd.BinExplore.GUI.MVU
+open B2R2.RearEnd.BinExplore.GUI.MVU.DSL
 
 let private userInputView model dispatch =
   Border.create [
@@ -124,7 +123,7 @@ let private functionLabelWithHighlight (model: Model) func =
   build 0 parts []
 
 let private listItemTemplate model dispatch =
-  DataTemplateView<FunctionItem>.create (fun fn ->
+  DataTemplateView.create (fun (fn: FunctionItem) ->
     Border.create [
       Border.background Brushes.Transparent
       Control.contextMenu (functionContextMenu model dispatch fn)

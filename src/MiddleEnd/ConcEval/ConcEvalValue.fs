@@ -38,6 +38,11 @@ type ConcEvalValue =
   /// Concrete value.
   | Def of BitVector
 
+  override this.ToString() =
+    match this with
+    | Undef -> "Undef"
+    | Def bv -> $"Def {bv}"
+
   /// Returns the value of the given variable, or `Undef` when the variable is
   /// not defined.
   static member TryGetOrUndef(vars: Variables<'K, BitVector>, k) =

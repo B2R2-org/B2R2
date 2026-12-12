@@ -69,7 +69,7 @@ done:
   [<TestMethod>]
   member _.``A source that fails to parse leaves nothing behind``() =
     let hex (bytes: byte[]) =
-      bytes |> Array.map (sprintf "%02x") |> String.concat ""
+      bytes |> Array.map (fun b -> $"{b:x2}") |> String.concat ""
     for bad in [ "jmp fword ptr [ecx"; "mov eax, dword ptr [gs:"; "lock " ] do
       (try asm.Lower bad |> ignore with _ -> ())
       match (try asm.Lower "jmp dword ptr [ecx]" with _ -> Error "raised") with

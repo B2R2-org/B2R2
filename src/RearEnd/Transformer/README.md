@@ -30,6 +30,10 @@ dotnet run -c Release --project src/RearEnd/Transformer -- script analysis.repl
 There is no separate action CLI. Both interactive input and scripts use the
 same REPL language.
 
+Actions can also come from a plugin, an assembly given with `-d <plugin>` or
+loaded with `plugin load`. A Native AOT build of Transformer cannot load
+plugins, so run Transformer on the .NET runtime, as above, to use them.
+
 ## Interact
 
 `Enter` inserts a new line. Type `;;` and press `Enter` to execute the input.

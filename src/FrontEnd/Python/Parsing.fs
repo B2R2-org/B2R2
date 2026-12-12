@@ -118,8 +118,8 @@ let private resolveOperand minor opcode (entries: PyObject[]) idx =
      a table or encoding mismatch diagnosable from the message. *)
   let get i =
     if i < 0 || i >= entries.Length then
-      failwithf "%A: oparg %d resolves to table index %d, but the table \
-                 holds %d entries" opcode idx i entries.Length
+      failwith $"{opcode}: oparg {idx} resolves to table index {i}, but the \
+                 table holds {entries.Length} entries"
     else
       entries[i]
   if isPairedLocal opcode then

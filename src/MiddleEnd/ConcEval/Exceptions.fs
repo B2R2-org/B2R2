@@ -39,4 +39,5 @@ exception UndefinedExprException
 
 /// Raised when the evaluator loads from an address that no memory backs. It
 /// carries the address that failed.
-exception InvalidMemoryReadException of Addr
+exception InvalidMemoryReadException of Address: Addr
+  with override this.Message = $"Invalid memory read at {this.Address:x}."

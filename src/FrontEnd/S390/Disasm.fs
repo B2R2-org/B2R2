@@ -1344,7 +1344,7 @@ let oprToString (ins: Instruction) opr delim (builder: IDisasmBuilder) =
         builder.Accumulate(AsmWordKind.Value, HexString.ofInt64 offset)
       buildComment (branchTarget builder ins.Address offset) builder
     | _ ->
-      printfn "%A" immTyp; failwith "Invalid immType"
+      printsn $"{immTyp}"; failwith "Invalid immType"
   | OpMask mask ->
     builder.Accumulate(AsmWordKind.String, delim)
     builder.Accumulate(AsmWordKind.Value, binaryMaskString mask)

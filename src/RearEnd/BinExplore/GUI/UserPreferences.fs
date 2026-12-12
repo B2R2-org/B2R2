@@ -25,11 +25,8 @@
 module B2R2.RearEnd.BinExplore.GUI.UserPreferences
 
 open System
-open System.Collections.Generic
 open System.IO
 open System.Text.Json
-open System.Text.Json.Nodes
-open System.Text.Json.Serialization
 open System.Threading
 open B2R2.RearEnd.BinExplore
 
@@ -37,42 +34,63 @@ let [<Literal>] private RecentBinariesKey = "recentBinaries"
 
 let [<Literal>] private ThemeKey = "theme"
 
-[<CLIMutable>]
+/// Represents what the preferences file holds.
 type Preferences =
-  { [<JsonPropertyName(RecentBinariesKey)>]
-    RecentBinaries: RecentBinary array
-    [<JsonPropertyName(ThemeKey)>]
-    [<JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)>]
+  { RecentBinaries: RecentBinary array
     Theme: BuiltinTheme option
-    [<JsonExtensionData>]
-    Extra: Dictionary<string, JsonElement> }
+    /// The entries of the file that this version does not read, kept as they
+    /// are so that a write leaves what another version wrote in place.
+    Others: (string * JsonElement) array }
 
 let [<Literal>] private MaxRecentBinaries = 10
 
 let private empty =
-  { RecentBinaries = [||]; Theme = None; Extra = null }
+  { RecentBinaries = [||]; Theme = None; Others = [||] }
 
-let private jsonOptions =
-  JsonSerializerOptions(PropertyNamingPolicy = JsonNamingPolicy.CamelCase)
+/// Reads the remembered binaries. One that cannot be read spoils the list,
+/// which is then forgotten as a whole, while a null in it is skipped.
+let private readRecent (element: JsonElement) =
+  if element.ValueKind <> JsonValueKind.Array then
+    [||]
+  else
+    try
+      element.EnumerateArray()
+      |> Seq.filter (fun e -> e.ValueKind <> JsonValueKind.Null)
+      |> Seq.map RecentBinary.read
+      |> Seq.toArray
+    with :? JsonException ->
+      [||]
 
-let private discardInvalid<'T> (preferences: JsonObject) (key: string) =
-  try
-    preferences[key].Deserialize<'T>(jsonOptions) |> ignore
-  with :? JsonException ->
-    preferences.Remove key |> ignore
+let private readTheme (element: JsonElement) =
+  if element.ValueKind <> JsonValueKind.String then None
+  elif element.ValueEquals "dark" then Some Dark
+  elif element.ValueEquals "light" then Some Light
+  else None
+
+let private isRead (property: JsonProperty) =
+  property.Name = RecentBinariesKey || property.Name = ThemeKey
+
+/// Reads the entries of the given object, of which the last one counts where
+/// a name repeats.
+let private ofObject (root: JsonElement) =
+  let properties = root.EnumerateObject() |> Seq.toArray
+  let tryFind name = properties |> Array.tryFindBack (fun p -> p.Name = name)
+  { RecentBinaries =
+      tryFind RecentBinariesKey
+      |> Option.map (fun p -> readRecent p.Value)
+      |> Option.defaultValue [||]
+    Theme = tryFind ThemeKey |> Option.bind (fun p -> readTheme p.Value)
+    Others =
+      properties
+      |> Array.filter (isRead >> not)
+      |> Array.map (fun p -> p.Name, p.Value.Clone()) }
 
 let private deserialize (json: string) =
-  try
-    let preferences = JsonSerializer.Deserialize<Preferences>(json, jsonOptions)
-    if isNull (box preferences) then empty else preferences
-  with :? JsonException ->
-    match JsonNode.Parse json with
-    | :? JsonObject as preferences ->
-      discardInvalid<RecentBinary array> preferences RecentBinariesKey
-      discardInvalid<BuiltinTheme option> preferences ThemeKey
-      preferences.Deserialize<Preferences>(jsonOptions)
-    | _ ->
-      empty
+  use doc = JsonDocument.Parse json
+  if doc.RootElement.ValueKind = JsonValueKind.Object then
+    ofObject doc.RootElement
+  else
+    empty
 
 let private readFile path =
   try
@@ -92,17 +110,13 @@ let private addRecent opened recent =
   |> List.truncate MaxRecentBinaries
 
 let private isRemembered (recent: RecentBinary) =
-  not (isNull (box recent))
-  && not (String.IsNullOrWhiteSpace recent.FilePath)
+  not (String.IsNullOrWhiteSpace recent.FilePath)
   && Path.IsPathFullyQualified recent.FilePath
 
 let internal recentBinaries preferences =
-  match preferences.RecentBinaries with
-  | null ->
-    []
-  | recent ->
-    let remembered = recent |> Array.toList |> List.filter isRemembered
-    List.foldBack addRecent remembered []
+  let remembered =
+    preferences.RecentBinaries |> Array.toList |> List.filter isRemembered
+  List.foldBack addRecent remembered []
 
 let internal load path =
   try
@@ -111,11 +125,31 @@ let internal load path =
   | :? IOException
   | :? UnauthorizedAccessException -> empty
 
+let private themeName theme =
+  match theme with
+  | Dark -> "dark"
+  | Light -> "light"
+
+/// Writes the entries this version reads first, and then the others as they
+/// were read.
+let private writePreferences (writer: Utf8JsonWriter) preferences =
+  writer.WriteStartObject()
+  writer.WriteStartArray RecentBinariesKey
+  for recent in preferences.RecentBinaries do RecentBinary.write writer recent
+  writer.WriteEndArray()
+  match preferences.Theme with
+  | Some theme -> writer.WriteString(ThemeKey, themeName theme)
+  | None -> ()
+  for name, value in preferences.Others do
+    writer.WritePropertyName(name: string)
+    value.WriteTo writer
+  writer.WriteEndObject()
+
 let private writeFile (path: string) (preferences: Preferences) =
   let tempPath = $"{path}.{Guid.NewGuid():N}.tmp"
   Directory.CreateDirectory(Path.GetDirectoryName path) |> ignore
   try
-    let json = JsonSerializer.Serialize(preferences, jsonOptions)
+    let json = JsonText.ofWriter (fun w -> writePreferences w preferences)
     File.WriteAllText(tempPath, json)
     File.Move(tempPath, path, true)
   finally

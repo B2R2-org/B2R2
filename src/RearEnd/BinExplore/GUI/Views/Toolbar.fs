@@ -30,17 +30,15 @@ open Avalonia.Controls
 open Avalonia.Controls.Documents
 open Avalonia.Controls.Primitives
 open Avalonia.Controls.Primitives.PopupPositioning
-open Avalonia.Data
 open Avalonia.Input
 open Avalonia.Layout
 open Avalonia.Media
-open Avalonia.FuncUI
-open Avalonia.FuncUI.Builder
-open Avalonia.FuncUI.DSL
-open Avalonia.FuncUI.Types
+open Avalonia.VisualTree
 open B2R2.FrontEnd.BinLifter
 open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.RearEnd.BinExplore
+open B2R2.RearEnd.BinExplore.GUI.MVU
+open B2R2.RearEnd.BinExplore.GUI.MVU.DSL
 open B2R2.RearEnd.Visualization
 
 let [<Literal>] private ToolbarHeight = 32.0
@@ -64,6 +62,8 @@ module internal SearchBox = begin
 
   let mutable private searchInput: TextBox option = None
 
+  let mutable private resultList: ScrollViewer option = None
+
   let focus () =
     match searchInput with
     | Some tb ->
@@ -79,12 +79,6 @@ module internal SearchBox = begin
   type SearchResult =
     { Label: string
       Target: SearchTarget }
-
-  type SearchLocalState =
-    { SearchText: IWritable<string>
-      IsOpen: IWritable<bool>
-      SelectedIdx: IWritable<int>
-      ScrollViewer: IWritable<ScrollViewer option> }
 
   let inline asmLineToString (asmLine: AsmWord[]) =
     asmLine
@@ -305,9 +299,8 @@ module internal SearchBox = begin
       | _ ->
         [||]
 
-  let scrollToItem localState idx =
-    let svRef = localState.ScrollViewer
-    match svRef.Current with
+  let scrollToItem idx =
+    match resultList with
     | Some sv when sv.Viewport.Height > 0.0 ->
       let itemTop = float idx * SearchItemHeight
       let itemBottom = itemTop + SearchItemHeight
@@ -322,24 +315,19 @@ module internal SearchBox = begin
     | _ ->
       ()
 
-  let onSearchItemSelect dispatch localState target _evt =
+  let onSearchItemSelect dispatch target _evt =
     match target with
     | CFGPoint(cx, cy) ->
       dispatch (CFGPaneMsg(JumpPan(cx, cy)))
     | FileRange(byteIndex, length) ->
       dispatch (HexdumpPaneMsg(JumpToRange(byteIndex, length)))
-    localState.IsOpen.Set false
-    localState.SelectedIdx.Set -1
+    dispatch CloseSearch
 
-  let onSearchTextChanged localState (txt: string) =
-    localState.SearchText.Set txt
-    localState.SelectedIdx.Set -1
-    localState.IsOpen.Set(not (String.IsNullOrWhiteSpace txt))
+  let onSearchTextChanged context dispatch (txt: string) =
+    dispatch (SetSearchText(context, txt))
 
-  let clearSearch model dispatch localState =
-    localState.SearchText.Set ""
-    localState.IsOpen.Set false
-    localState.SelectedIdx.Set -1
+  let clearSearch model dispatch =
+    dispatch ClearSearch
     match Model.tryGetFocusedActiveTab model with
     | Some { Content = HexContent } ->
       dispatch (HexdumpPaneMsg(SetHighlightSpans []))
@@ -347,34 +335,34 @@ module internal SearchBox = begin
     | _ ->
       ()
 
-  let onSearchKeyDown model dispatch localState (results: _[]) e =
+  let onSearchKeyDown model dispatch search (results: _[]) e =
     let count = Array.length results
     match (e: KeyEventArgs).Key with
     | Key.Escape ->
-      clearSearch model dispatch localState
+      clearSearch model dispatch
     | Key.Down when count > 0 ->
-      let newIdx = min (localState.SelectedIdx.Current + 1) (count - 1)
-      localState.SelectedIdx.Set newIdx
-      scrollToItem localState newIdx
+      let newIdx = min (search.SelectedIndex + 1) (count - 1)
+      dispatch (SelectSearchResult newIdx)
+      scrollToItem newIdx
       e.Handled <- true
     | Key.Up when count > 0 ->
-      let newIdx = max (localState.SelectedIdx.Current - 1) -1
-      localState.SelectedIdx.Set newIdx
-      if newIdx >= 0 then scrollToItem localState newIdx else ()
+      let newIdx = max (search.SelectedIndex - 1) -1
+      dispatch (SelectSearchResult newIdx)
+      if newIdx >= 0 then scrollToItem newIdx else ()
       e.Handled <- true
-    | Key.Enter when localState.SelectedIdx.Current >= 0 ->
-      let result = results[localState.SelectedIdx.Current]
-      onSearchItemSelect dispatch localState result.Target null
+    | Key.Enter when search.SelectedIndex >= 0 ->
+      let result = results[search.SelectedIndex]
+      onSearchItemSelect dispatch result.Target null
       e.Handled <- true
     | _ ->
       ()
 
-  let searchInputView model dispatch localState (results: _[]) =
-    let hasSearchText = not (String.IsNullOrEmpty localState.SearchText.Current)
+  let searchInputView model dispatch context search (results: _[]) =
+    let hasSearchText = not (String.IsNullOrEmpty search.Query)
     TextBox.create [
       TextBox.width SearchWidth
       TextBox.height ToolbarHeight
-      TextBox.text localState.SearchText.Current
+      TextBox.text search.Query
       TextBox.fontSize model.Theme.Font.Scale.Small
       TextBox.placeHolderText "Search..."
       TextBox.verticalContentAlignment VerticalAlignment.Center
@@ -387,15 +375,13 @@ module internal SearchBox = begin
         if hasSearchText then Thickness(6.0, 0.0, 54.0, 0.0)
         else Thickness(6.0, 0.0, 28.0, 0.0)
       )
-      TextBox.onTextChanged (onSearchTextChanged localState)
-      Tunnel.OnKeyDown(
-        onSearchKeyDown model dispatch localState results, OnChangeOf results
-      )
+      TextBox.onTextChanged (onSearchTextChanged context dispatch)
+      Tunnel.OnKeyDown(onSearchKeyDown model dispatch search results)
     ]
     |> View.withOutlet (fun tb -> searchInput <- Some tb)
     :> IView
 
-  let searchClearView model dispatch localState =
+  let searchClearView model dispatch =
     Button.create [
       Button.width 26.0
       Button.height (ToolbarHeight - 4.0)
@@ -405,7 +391,7 @@ module internal SearchBox = begin
       Button.borderThickness 0.0
       Button.padding 0.0
       Tunnel.OnPointerPressed(fun args ->
-        clearSearch model dispatch localState
+        clearSearch model dispatch
         args.Handled <- true)
       Button.content (
         TextBlock.create [
@@ -417,7 +403,7 @@ module internal SearchBox = begin
           TextBlock.horizontalAlignment HorizontalAlignment.Center
         ]
       )
-      Button.onClick (fun _ -> clearSearch model dispatch localState)
+      Button.onClick (fun _ -> clearSearch model dispatch)
     ]
 
   let searchIconView model =
@@ -435,13 +421,13 @@ module internal SearchBox = begin
       Button.content (mkIcon (IconAssets.searchIcon model) 14.0)
     ]
 
-  let searchAdornmentView model dispatch localState =
-    let hasSearchText = not (String.IsNullOrEmpty localState.SearchText.Current)
+  let searchAdornmentView model dispatch search =
+    let hasSearchText = not (String.IsNullOrEmpty search.Query)
     StackPanel.create [
       StackPanel.orientation Orientation.Horizontal
       StackPanel.horizontalAlignment HorizontalAlignment.Right
       StackPanel.children [
-        if hasSearchText then yield searchClearView model dispatch localState
+        if hasSearchText then yield searchClearView model dispatch
         else ()
         yield searchIconView model
       ]
@@ -476,13 +462,23 @@ module internal SearchBox = begin
       else TextBlock.textTrimming TextTrimming.CharacterEllipsis
     ]
 
+  /// Opens the popup while the pointer is over the row it sits in, the nearest
+  /// Grid above it. The row is found once the popup is in the visual tree, as
+  /// a binding that named it by type would need reflection.
   let bindSearchResultHover (popup: Popup) =
-    let source = RelativeSource(AncestorType = typeof<Grid>)
-    let binding = ReflectionBinding("IsPointerOver", RelativeSource = source)
+    let hover = ref (null: IDisposable)
     popup.PlacementAnchor <- PopupAnchor.TopLeft
     popup.PlacementGravity <- PopupGravity.BottomRight
     popup.TakesFocusFromNativeControl <- false
-    popup.Bind(Popup.IsOpenProperty, binding) |> ignore
+    popup.AttachedToVisualTree.Add(fun _ ->
+      match popup.FindAncestorOfType<Grid>() with
+      | null ->
+        ()
+      | row ->
+        let isOver = row.GetObservable InputElement.IsPointerOverProperty
+        hover.Value <- popup.Bind(Popup.IsOpenProperty, isOver))
+    popup.DetachedFromVisualTree.Add(fun _ ->
+      if isNull hover.Value then () else hover.Value.Dispose())
 
   let searchResultPreview model query result (background: string) =
     Popup.create [
@@ -505,13 +501,12 @@ module internal SearchBox = begin
     if i = selectedIdx then model.Theme.Search.SelectedBackground
     else model.Theme.Search.Background
 
-  let searchResultRows model dispatch localState results =
-    let selectedIdx = localState.SelectedIdx.Current
-    let query = localState.SearchText.Current
+  let searchResultRows model dispatch search results =
+    let selectedIdx = search.SelectedIndex
+    let query = search.Query
     results
     |> Array.toList
     |> List.mapi (fun i result ->
-      let patch = OnChangeOf result.Target
       let background = searchResultBgColor model i selectedIdx
       let content = searchResultItemView model query result.Label false
       Grid.create [
@@ -525,15 +520,13 @@ module internal SearchBox = begin
             Button.borderThickness 0.0
             Button.horizontalAlignment HorizontalAlignment.Stretch
             Button.content content
-            Button.onClick (
-              onSearchItemSelect dispatch localState result.Target, patch
-            )
+            Button.onClick (onSearchItemSelect dispatch result.Target)
           ]
           searchResultPreview model query result.Label background
         ]
       ] :> IView)
 
-  let searchResultListView model dispatch localState results =
+  let searchResultListView model dispatch search results =
     ScrollViewer.create [
       ScrollViewer.maxHeight 300.0
       ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Disabled
@@ -541,21 +534,21 @@ module internal SearchBox = begin
         StackPanel.create [
           StackPanel.background model.Theme.Search.Background
           StackPanel.children (
-            searchResultRows model dispatch localState results
+            searchResultRows model dispatch search results
           )
         ]
       )
-    ] |> View.withOutlet (fun sv -> localState.ScrollViewer.Set(Some sv))
+    ] |> View.withOutlet (fun sv -> resultList <- Some sv)
 
-  let searchResultView model dispatch localState (results: _[]) =
+  let searchResultView model dispatch search (results: _[]) =
     Popup.create [
-      Popup.isOpen (localState.IsOpen.Current && results.Length > 0)
+      Popup.isOpen (search.IsOpen && results.Length > 0)
       Popup.placement PlacementMode.Bottom
       Popup.verticalOffset 4.0
       Popup.width SearchWidth
       Popup.isLightDismissEnabled false
-      Popup.onClosed (fun _ -> localState.IsOpen.Set false)
-      Popup.child (searchResultListView model dispatch localState results)
+      Popup.onClosed (fun _ -> dispatch CloseSearch)
+      Popup.child (searchResultListView model dispatch search results)
     ]
 
   let getTabID model =
@@ -586,26 +579,27 @@ module internal SearchBox = begin
     | None ->
       "none"
 
-  let view model dispatch =
+  (* The search starts over whenever the tab, the theme or the data in view
+     changes, as the text typed no longer searches what is shown. *)
+  let view (model: Model) dispatch =
     let tabID = getTabID model
     let themeKey = getThemeKey model
     let sourceKey = getSearchSourceKey model
-    Component.create ($"search-view-{tabID}-{themeKey}-{sourceKey}", fun ctx ->
-      let localState =
-        { SearchText = ctx.useState ""
-          IsOpen = ctx.useState false
-          SelectedIdx = ctx.useState -1
-          ScrollViewer = ctx.useState None }
-      let results = search model localState.SearchText.Current
-      Grid.create [
-        Grid.width SearchWidth
-        Grid.height ToolbarHeight
-        Grid.children [
-          searchInputView model dispatch localState results
-          searchAdornmentView model dispatch localState
-          searchResultView model dispatch localState results
-        ]
-      ])
+    let context = $"{tabID}-{themeKey}-{sourceKey}"
+    let state =
+      if model.SearchBox.Context = context then model.SearchBox
+      else SearchState.empty
+    let results = search model state.Query
+    Grid.create [
+      Grid.width SearchWidth
+      Grid.height ToolbarHeight
+      Grid.children [
+        searchInputView model dispatch context state results
+        searchAdornmentView model dispatch state
+        searchResultView model dispatch state results
+      ]
+    ]
+    |> View.withKey $"search-view-{context}"
 
 end
 
@@ -657,7 +651,7 @@ module private CFGKindSelect = begin
     | _ -> ()
 
   let itemTemplate model =
-    DataTemplateView<string>.create (fun txt ->
+    DataTemplateView.create (fun (txt: string) ->
       TextBlock.create [
         TextBlock.text txt
         TextBlock.foreground model.Theme.Toolbar.ControlForeground
@@ -720,10 +714,7 @@ module private MinimapToggle = begin
         ToggleButton.borderBrush model.Theme.Toolbar.ControlBorder
         ToggleButton.borderThickness 1.0
         ToggleButton.cornerRadius 4.0
-        ToggleButton.onIsCheckedChanged (
-          onToggled dispatch tabKey,
-          OnChangeOf tabKey
-        )
+        ToggleButton.onIsCheckedChanged (onToggled dispatch tabKey)
         ToggleButton.content (mkIcon (IconAssets.mapIcon model) 20.0) ]
 
 end

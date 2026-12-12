@@ -35,6 +35,12 @@ type DbscanStatus =
   | Visited
   | Noise
 
+  override this.ToString() =
+    match this with
+    | Unvisited -> "Unvisited"
+    | Visited -> "Visited"
+    | Noise -> "Noise"
+
 /// DBSCAN element.
 type DbscanElement =
   { mutable Status: DbscanStatus

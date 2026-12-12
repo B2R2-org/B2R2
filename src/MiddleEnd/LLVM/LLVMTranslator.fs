@@ -58,7 +58,7 @@ let rec private translateExpr (builder: LLVMIRBuilder) tempMap expr =
     let e = translateExpr builder tempMap e
     builder.EmitExtract(e, etyp, len, pos)
   | e ->
-    printfn "%A" e; Terminator.futureFeature ()
+    printsn $"{e}"; Terminator.futureFeature ()
 
 and private translateUnOp builder tempMap op exp =
   match op with
@@ -233,7 +233,7 @@ let private translateStmts (builder: LLVMIRBuilder) addr succs (stmts: Stmt[]) =
       let f = translateExpr builder tempMap f
       builder.EmitInterCJmp(typ, c, t, f, succs)
     | s ->
-      printfn "%A" s; Terminator.futureFeature ()
+      printsn $"{s}"; Terminator.futureFeature ()
   if builder.Address = addr then () else builder.EmitLabel addr
   for stmt in stmts do
     translateStmt stmt

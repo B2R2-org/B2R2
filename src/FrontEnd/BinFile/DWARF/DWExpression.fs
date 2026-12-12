@@ -455,4 +455,4 @@ let rec parse isa regs exprs (span: ByteSpan) i maxIdx =
     | DWOperation.DW_OP_reg31 ->
       parse isa regs (pushRegExpr isa regs exprs 31uy) span (i + 1) maxIdx
     | op ->
-      printfn "TODO: %A" op; Terminator.futureFeature ()
+      printsn $"TODO: {op}"; Terminator.futureFeature ()

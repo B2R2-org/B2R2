@@ -91,7 +91,10 @@ let rec buildBackward (liftingUnit: LiftingUnit) minAddr curAddr lastAddr map =
       else
         match updateGadgets curAddr nextAddr ins map with
         | Some map ->
-          let minAddr' = curAddr - instrMaxLen liftingUnit
+          (* An instruction that ends here starts at most its maximum length
+             before, and not below address 0. *)
+          let maxLen = instrMaxLen liftingUnit
+          let minAddr' = if curAddr > maxLen then curAddr - maxLen else 0UL
           buildBackward liftingUnit minAddr' (curAddr - 1UL) curAddr map
         | None ->
           buildBackward liftingUnit minAddr (curAddr - 1UL) lastAddr map
@@ -108,6 +111,8 @@ let parseTail (liftingUnit: LiftingUnit) addr bytes =
       List.rev acc
   parseLoop [] addr
 
+(* Only the bytes the file holds are read: a readable segment, which holds
+   gadgets when NX is off, can run past them into .bss. *)
 let private buildGadgetMap hdl (liftingUnit: LiftingUnit) tail map vmRange =
   let minAddr = (vmRange: AddrRange).Min
   let build map idx =
@@ -117,9 +122,13 @@ let private buildGadgetMap hdl (liftingUnit: LiftingUnit) tail map vmRange =
                      (min 0UL (minAddr - instrMaxLen liftingUnit))
                      (idx - 1UL)
                      idx
-  (hdl: BinHandle).ReadBytes(minAddr, int (vmRange.Max - vmRange.Min + 1UL))
-  |> ByteArray.findIdxs minAddr tail.Pattern
-  |> List.fold build map
+  let ptr = (hdl: BinHandle).File.GetBoundedPointer minAddr
+  if ptr.CanReadFileBytes then
+    hdl.ReadBytes(ptr, ptr.ReadableAmount)
+    |> ByteArray.findIdxs minAddr tail.Pattern
+    |> List.fold build map
+  else
+    map
 
 let findGadgets (hdl: BinHandle) =
   let liftingUnit = hdl.NewLiftingUnit()

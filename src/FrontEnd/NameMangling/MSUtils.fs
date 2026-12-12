@@ -60,7 +60,7 @@ let getSpecialName n =
   | 'X' -> "operator*="
   | 'Y' -> "operator+="
   | 'Z' -> "operator -="
-  | _ -> sprintf "not a valid special name %c" n
+  | _ -> $"not a valid special name {n}"
 
 let getUnderscoredSpecialName n =
   match n with
@@ -97,7 +97,7 @@ let getUnderscoredSpecialName n =
   | 'X' -> "`placement delete closure'"
   | 'Y' -> "`placement delete[] closure'"
   | 'Z' -> ""
-  | _ -> sprintf "not a valid special name _%c" n
+  | _ -> $"not a valid special name _{n}"
 
 let getdUnderscoredSpecialName n =
   match n with
@@ -112,7 +112,7 @@ let getdUnderscoredSpecialName n =
   | 'I' -> "`managed vector copy constructor iterator'"
   | 'J' -> "`local static thread guard'"
   | 'K' -> "operator \"\""
-  | _ -> sprintf "not a valid special name _%c" n
+  | _ -> $"not a valid special name _{n}"
 
 let getHexChar c =
   match c with
@@ -139,7 +139,7 @@ let getRTTI c =
   | '2' -> "'RTTI Base Class Array'"
   | '3' -> "'RTTI Class Hierarchy Descriptor'"
   | '4' -> "'RTTI Complete Object Locator'"
-  | _ -> sprintf "not valid RTTI descriptor %c" c
+  | _ -> $"not valid RTTI descriptor {c}"
 
 let getVarAccessLevel c =
   match c with
@@ -150,11 +150,11 @@ let getVarAccessLevel c =
 
 let makeFunParams (lst: string list) =
   if lst.IsEmpty then "()"
-  else sprintf "(%s)" (List.reduce (fun x y -> x + "," + y) lst)
+  else "(" + String.concat "," lst + ")"
 
 let makeTemplateArgs (lst: string list) =
   if lst.IsEmpty then "<>"
-  else sprintf "<%s>" (List.reduce (fun x y -> x + "," + y) lst)
+  else "<" + String.concat "," lst + ">"
 
 /// Gets the preModifierString and postModifierString.
 /// For modifiers that appear before and after the pointer symbol.

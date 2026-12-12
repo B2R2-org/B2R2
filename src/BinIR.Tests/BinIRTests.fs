@@ -203,3 +203,11 @@ type BinIRTests() =
       UndefinedInstruction
       UnsupportedInstruction ]
     |> List.iter (check true)
+
+  /// The message F# builds for an exception that carries data needs the
+  /// reflection that --reflectionfree takes away, so it fell back to the
+  /// generic one and left out what went wrong.
+  [<TestMethod>]
+  member _.``TypeCheckException Message Test``() =
+    let e = TypeCheckException "Operands differ in type."
+    Assert.AreEqual<string>("Operands differ in type.", e.Message)

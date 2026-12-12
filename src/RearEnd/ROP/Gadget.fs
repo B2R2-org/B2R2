@@ -52,7 +52,7 @@ module Gadget =
 
   let toString (liftingUnit: LiftingUnit) (gadget: Gadget) =
     let sb = Text.StringBuilder()
-    let sb = sb.Append(sprintf "[*] Offset = %x\n" gadget.Offset)
+    let sb = sb.Append($"[*] Offset = {gadget.Offset:x}\n")
     gadget.Instrs
     |> List.fold (fun (sb: Text.StringBuilder) i ->
       let disasm = liftingUnit.DisasmInstruction i

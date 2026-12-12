@@ -1004,7 +1004,7 @@ let private liftBody (ins: Instruction) bld =
     Terminator.impossible ()
   | o ->
 #if DEBUG
-         eprintfn "%A" o
+         eprintsn $"{o}"
 #endif
          raise <| NotImplementedIRException(Disasm.opCodeToString o)
 

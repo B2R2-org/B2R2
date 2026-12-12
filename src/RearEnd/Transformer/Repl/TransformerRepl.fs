@@ -56,7 +56,8 @@ type private SuggestionCache =
 
 module TransformerRepl =
   let private printOutput output =
-    (output: ReplOutput).FullLines.Value |> List.iter (printfn "%s")
+    (output: ReplOutput).FullLines.Value
+    |> List.iter (fun (line: string) -> Console.WriteLine line)
 
   let private readRedirectedLines () =
     let rec loop lines =
@@ -87,7 +88,7 @@ module TransformerRepl =
   let private runCombinedLineMode registry state lines =
     match InputAnalysis.combineCommandLines lines with
     | Error message ->
-      printfn "Error: %s" message
+      Console.WriteLine $"Error: {message}"
     | Ok commands ->
       let rec loop registry state = function
         | [] ->
@@ -133,7 +134,7 @@ module TransformerRepl =
   let runScript registry path =
     match scriptLines path with
     | Error message ->
-      eprintfn "%s" message
+      Console.Error.WriteLine(message: string)
       1
     | Ok lines ->
       let rec loop registry state = function

@@ -26,6 +26,7 @@
          would otherwise reject only when a release tag builds the docs. -->
     <WarnOn>$(WarnOn);3389;3390</WarnOn>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <OtherFlags>--reflectionfree $(OtherFlags)</OtherFlags>
 
     <CustomPropTarget>$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))</CustomPropTarget>
   </PropertyGroup>

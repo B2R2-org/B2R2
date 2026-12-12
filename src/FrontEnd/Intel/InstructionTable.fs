@@ -158,6 +158,10 @@ type internal OprSpec =
     /// The field of the encoding a register operand is read from.
     Field: OprRegType }
 
+  override this.ToString() =
+    let sizes = $"{this.Size}, {this.MemSize}, {this.BcstSize}"
+    $"{this.Kind} ({sizes}, {this.Value}, {this.Field})"
+
 /// The parsing state the REX, mandatory-prefix and mode checks read, as one
 /// small number, so that a row can say in one bit mask which states it
 /// answers. Three REX states (none, present without W, present with W), a VEX
@@ -830,7 +834,7 @@ module internal InstructionTable =
     | ModRMType.STiModRM v when v &&& 0b111uy = 0uy ->
       struct (0b11111000uy, v, false)
     | ModRMType.STiModRM v ->
-      failwithf "An ST(i) row has to start at a multiple of 8: %02x" v
+      failwith $"An ST(i) row has to start at a multiple of 8: {v:x2}"
     | ModRMType.ModRMOp0 o | ModRMType.ModRMOp1 o | ModRMType.ModRMOp2 o
     | ModRMType.ModRMOp3 o | ModRMType.ModRMOp4 o | ModRMType.ModRMOp5 o
     | ModRMType.ModRMOp6 o | ModRMType.ModRMOp7 o ->

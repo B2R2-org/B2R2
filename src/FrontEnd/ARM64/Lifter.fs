@@ -1214,7 +1214,7 @@ let translate (ins: Instruction) bld =
     zip ins bld false
   | o ->
 #if DEBUG
-         eprintfn "%A" o
+         eprintsn $"{o}"
 #endif
          raise <| NotImplementedIRException(Disasm.opCodeToString o)
 

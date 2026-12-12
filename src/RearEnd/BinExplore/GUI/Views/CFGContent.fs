@@ -32,16 +32,14 @@ open Avalonia
 open Avalonia.Controls
 open Avalonia.Controls.Shapes
 open Avalonia.Controls.Primitives
-open Avalonia.FuncUI.Builder
 open Avalonia.Layout
 open Avalonia.Media
 open Avalonia.Input
-open Avalonia.FuncUI.DSL
-open Avalonia.FuncUI.Types
-open Avalonia.FuncUI.VirtualDom
 open B2R2.FrontEnd.BinLifter
 open B2R2.MiddleEnd.BinGraph
 open B2R2.MiddleEnd.ControlFlowGraph
+open B2R2.RearEnd.BinExplore.GUI.MVU
+open B2R2.RearEnd.BinExplore.GUI.MVU.DSL
 open B2R2.RearEnd.Visualization
 
 type private GraphCanvas() =
@@ -50,7 +48,7 @@ type private GraphCanvas() =
 [<RequireQualifiedAccess>]
 module private GraphCanvas =
   let create (attrs: IAttr<GraphCanvas> list) =
-    View.createGeneric<GraphCanvas> attrs
+    View.createGeneric GraphCanvas attrs
 
 let private unloadedView model text =
   Border.create [
@@ -138,7 +136,7 @@ type private MinimapStaticLayer() =
 [<RequireQualifiedAccess>]
 module private MinimapStaticLayer =
   let create (attrs: IAttr<MinimapStaticLayer> list) =
-    View.createGeneric<MinimapStaticLayer> attrs
+    View.createGeneric MinimapStaticLayer attrs
 
 let private getEdgeColor (theme: Theme) = function
   | InterJmpEdge -> theme.Graph.InterJmpEdge
@@ -838,7 +836,7 @@ type private CFGEdgeLayer() =
 [<RequireQualifiedAccess>]
 module private CFGEdgeLayer =
   let create (attrs: IAttr<CFGEdgeLayer> list) =
-    View.createGeneric<CFGEdgeLayer> attrs
+    View.createGeneric CFGEdgeLayer attrs
 
 /// Holds the nodes of a CFG. It pans and zooms by transforming itself rather
 /// than by moving the nodes, so that a pan redraws nothing that is already on
@@ -948,7 +946,7 @@ type private CFGNodeLayer() =
 [<RequireQualifiedAccess>]
 module private CFGNodeLayer =
   let create (attrs: IAttr<CFGNodeLayer> list) =
-    View.createGeneric<CFGNodeLayer> attrs
+    View.createGeneric CFGNodeLayer attrs
 
 let private onNodeTapped dispatch (e: TappedEventArgs) =
   match e.Source with
@@ -996,8 +994,7 @@ let private nodeLayerView provider model dispatch state =
     CFGNodeLayer.State state
     Control.onTapped (onNodeTapped dispatch)
     Tunnel.OnContextRequested(
-      onNodeContextRequested provider model dispatch loaded,
-      SubPatchOptions.Always
+      onNodeContextRequested provider model dispatch loaded
     )
   ] :> IView
 
@@ -1015,11 +1012,8 @@ let private graphCanvasView provider model vpSize dispatch loaded =
     Tunnel.OnPointerWheelChanged(onWheel dispatch)
     Tunnel.OnPointerPressed(onPressed dispatch)
     Control.onTapped (onTapped dispatch)
-    Tunnel.OnPointerMoved(onMoved pan dispatch, OnChangeOf pan)
-    Tunnel.OnPointerReleased(
-      onReleased model.CFGIsPanning dispatch,
-      OnChangeOf model.CFGIsPanning
-    )
+    Tunnel.OnPointerMoved(onMoved pan dispatch)
+    Tunnel.OnPointerReleased(onReleased model.CFGIsPanning dispatch)
     Canvas.children [
       CFGEdgeLayer.create [ CFGEdgeLayer.State state ]
       nodeLayerView provider model dispatch state
@@ -1054,8 +1048,6 @@ let private onRectReleased dispatch (e: PointerReleasedEventArgs) =
   e.Handled <- true
 
 let private minimapView model dispatch (minimap: MinimapStaticCache) viewState =
-  let origin = viewState.GraphMinX, viewState.GraphMinY
-  let clickScope = minimap.Scale, minimap.OffsetX, minimap.OffsetY, origin
   Border.create [
     Border.width minimap.Width
     Border.height minimap.Height
@@ -1070,14 +1062,8 @@ let private minimapView model dispatch (minimap: MinimapStaticCache) viewState =
         Canvas.height minimap.Height
         Canvas.background model.Theme.Panel.AltBackground
         Canvas.opacity 0.9
-        Tunnel.OnPointerPressed(
-          onMinimapClick dispatch minimap viewState,
-          OnChangeOf clickScope
-        )
-        Tunnel.OnPointerMoved(
-          onRectMoved dispatch minimap.Scale,
-          OnChangeOf minimap.Scale
-        )
+        Tunnel.OnPointerPressed(onMinimapClick dispatch minimap viewState)
+        Tunnel.OnPointerMoved(onRectMoved dispatch minimap.Scale)
         Tunnel.OnPointerReleased(onRectReleased dispatch)
         Canvas.children [
           MinimapStaticLayer.create [
@@ -1136,10 +1122,7 @@ let private minimapViewport model vpSize dispatch minimap viewState =
             Border.borderThickness 3.0
             Border.cursor (new Cursor(StandardCursorType.SizeAll))
             Tunnel.OnPointerPressed(onRectPressed dispatch)
-            Tunnel.OnPointerMoved(
-              onRectMoved dispatch scale,
-              OnChangeOf scale
-            )
+            Tunnel.OnPointerMoved(onRectMoved dispatch scale)
             Tunnel.OnPointerReleased(onRectReleased dispatch)
           ]
         ]

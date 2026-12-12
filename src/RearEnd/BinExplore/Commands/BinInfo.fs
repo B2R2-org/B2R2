@@ -62,11 +62,11 @@ type BinInfo() =
         let entry = file.EntryPoint |> String.ofEntryPointOpt
         let nx = if file.IsNXEnabled then "Enabled" else "Disabled"
         [| "[*] Binary information:\n"
-           sprintf "- Executable Path: %s" file.Path
-           sprintf "- Machine: %s" (isa.ToString())
-           sprintf "- File Format: %s" fmt
-           sprintf "- Entry Point Address: %s" entry
-           sprintf "- NX bit: %s" nx |]
+           $"- Executable Path: {file.Path}"
+           $"- Machine: {isa}"
+           $"- File Format: {fmt}"
+           $"- Entry Point Address: {entry}"
+           $"- NX bit: {nx}" |]
         |> Array.map OutputNormal
       | Error e ->
         ICmd.buildErrorOutput e

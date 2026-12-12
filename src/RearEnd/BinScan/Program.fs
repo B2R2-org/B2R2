@@ -359,7 +359,6 @@ let [<Literal>] private ToolName = "scan"
 let [<Literal>] private UsageTail = "<binary file(s)>"
 
 let private scan files opts =
-  CmdOpts.sanitizeRestArgs files
   match files with
   | [] ->
     eprintsn "File(s) must be given."

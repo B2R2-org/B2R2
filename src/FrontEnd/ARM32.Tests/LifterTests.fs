@@ -5044,8 +5044,11 @@ type LifterTests() =
     for isThumb, hex in writes do
       let stmts = liftedBy isThumb hex
       match stmts[stmts.Length - 2..] with
-      | [| _; InterJmp _ |] | [| LMark _; IEMark _ |] -> ()
-      | tail -> Assert.Fail $"{hex} ends with %A{tail}"
+      | [| _; InterJmp _ |] | [| LMark _; IEMark _ |] ->
+        ()
+      | tail ->
+        let shown = tail |> Array.map string |> String.concat "; "
+        Assert.Fail $"{hex} ends with [{shown}]"
 
   /// <summary>
   /// A8.8.134 PUSH: push {r2, r3}. This checks that it stores R2 then R3 below

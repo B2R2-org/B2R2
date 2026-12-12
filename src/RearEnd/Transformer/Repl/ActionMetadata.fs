@@ -1764,41 +1764,48 @@ module ActionRegistry =
       AllSorted = all
       Applicable = applicable }
 
-  let private addTypes registry (types: Type[]) =
-    types
-    |> Array.filter (fun typ ->
-      typ.IsPublic
-      && not typ.IsAbstract
-      && not (isNull (typ.GetInterface(nameof IAction))))
-    |> Array.fold (fun actions typ ->
-      let action = Activator.CreateInstance typ :?> IAction
-      if not (typeof<ICancellableAction>.IsAssignableFrom typ) then
-        invalidOp
-          $"REPL action '{action.ActionID}' must implement ICancellableAction."
-      else
-        ()
+  let private addAction actions (action: IAction) =
+    match action with
+    | :? ICancellableAction ->
       let metadata = ActionMetadata.ofAction action
       let metadataID = metadata.ID.ToLowerInvariant()
       if Map.containsKey metadataID actions then
         invalidOp $"Duplicate action ID: {metadata.ID}"
       else
         Map.add metadataID { Action = action; Metadata = metadata } actions
-    ) registry
+    | _ ->
+      invalidOp
+        $"REPL action '{action.ActionID}' must implement ICancellableAction."
 
+  let private instantiate (types: Type[]) =
+    types
+    |> Array.filter (fun typ ->
+      typ.IsPublic
+      && not typ.IsAbstract
+      && not (isNull (typ.GetInterface(nameof IAction))))
+    |> Array.map (fun typ -> Activator.CreateInstance typ :?> IAction)
+
+  (* A Native AOT publish turns plugin support off, so that this is the one
+     place that finds actions by reflection, and the compiler leaves it out. *)
   let private loadAssembly path registry =
-    TransformerPluginLoader.exportedTypes path
-    |> addTypes registry
+    if PluginSupport.IsSupported then
+      TransformerPluginLoader.exportedTypes path
+      |> instantiate
+      |> Array.fold addAction registry
+    else
+      invalidOp PluginSupport.UnsupportedMessage
 
-  let create dllPath =
+  /// Creates a registry of the given built-in actions, along with the actions
+  /// of the plugin at the given path, if any.
+  let create builtins dllPath =
     let initial =
       match dllPath with
       | Some path ->
         loadAssembly path Map.empty
       | None ->
         Map.empty
-    let assembly = typeof<IAction>.Assembly
-    assembly.GetExportedTypes()
-    |> addTypes initial
+    builtins
+    |> List.fold addAction initial
     |> fromMap
 
   let loadPlugin path registry =

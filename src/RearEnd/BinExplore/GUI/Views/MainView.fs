@@ -27,10 +27,9 @@ module B2R2.RearEnd.BinExplore.GUI.MainView
 open Avalonia.Controls
 open Avalonia.Input
 open Avalonia.Layout
-open Avalonia.FuncUI
-open Avalonia.FuncUI.DSL
-open Avalonia.FuncUI.Types
 open Avalonia.Media
+open B2R2.RearEnd.BinExplore.GUI.MVU
+open B2R2.RearEnd.BinExplore.GUI.MVU.DSL
 
 let private navButton model isSelected (icon: IView) (tooltip: string) onClick =
   let model: Model = model
@@ -159,7 +158,6 @@ let private tabContentView createProvider pane model dispatch =
 let rec private paneView tokenContextProvider pane model dispatch =
   match pane with
   | Leaf(paneID, paneState) ->
-    let patch = OnChangeOf paneID
     let contentModel = Model.forPane paneID model
     let contentKey =
       paneState.ActiveTab |> Option.map (fun tab -> tab.ID)
@@ -170,7 +168,7 @@ let rec private paneView tokenContextProvider pane model dispatch =
         if isFocusedPane model paneID then model.Theme.Panel.Border
         else model.Theme.Common.Transparent
       )
-      Tunnel.OnPointerPressed(onPanePressed paneID dispatch, patch)
+      Tunnel.OnPointerPressed(onPanePressed paneID dispatch)
       Border.child (
         DockPanel.create [
           DockPanel.children [
@@ -179,10 +177,7 @@ let rec private paneView tokenContextProvider pane model dispatch =
               Border.padding 0.0
               Border.margin 0.0
               Border.borderThickness 0.0
-              Control.onSizeChanged (
-                onContentSizeChanged paneID dispatch,
-                patch
-              )
+              Control.onSizeChanged (onContentSizeChanged paneID dispatch)
               Border.child (
                 tabContentView
                   tokenContextProvider paneState contentModel dispatch

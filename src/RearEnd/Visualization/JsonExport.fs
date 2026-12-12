@@ -24,6 +24,7 @@
 
 namespace B2R2.RearEnd.Visualization
 
+open System.Buffers
 open System.IO
 open System.Text
 open System.Text.Json
@@ -35,7 +36,7 @@ open B2R2.MiddleEnd.ControlFlowGraph
 
 /// Represents an x-y coordinate as the JSON output carries it.
 [<CLIMutable>]
-type JSONCoordinate =
+type JsonCoordinate =
   { /// The x position, growing to the right.
     [<JsonPropertyName("x")>]
     X: float
@@ -45,7 +46,7 @@ type JSONCoordinate =
 
 /// Represents a node of the graph as the JSON output carries it.
 [<CLIMutable>]
-type JSONNode =
+type JsonNode =
   { /// The address of the basic block that this node stands for.
     [<JsonPropertyName("pPoint")>]
     PPoint: Addr
@@ -61,18 +62,18 @@ type JSONNode =
     Height: float
     /// The top-left corner of the node.
     [<JsonPropertyName("coordinate")>]
-    Coordinate: JSONCoordinate }
+    Coordinate: JsonCoordinate }
 
 /// Represents an edge of the graph as the JSON output carries it.
 [<CLIMutable>]
-type JSONEdge =
+type JsonEdge =
   { /// The name of the kind of control flow that this edge stands for.
     [<JsonPropertyName("type")>]
     Type: string
     /// The points of the polyline that the edge is drawn as, from its source
     /// port to its destination port.
     [<JsonPropertyName("points")>]
-    Points: JSONCoordinate[]
+    Points: JsonCoordinate[]
     /// Whether the edge runs against the layering.
     [<JsonPropertyName("isBackEdge")>]
     IsBackEdge: bool }
@@ -80,20 +81,20 @@ type JSONEdge =
 /// Represents a whole laid-out graph as the JSON output carries it. This is
 /// what the visualization finally answers.
 [<CLIMutable>]
-type JSONGraph =
+type JsonGraph =
   { /// The addresses of the blocks that the graph is rooted at.
     [<JsonPropertyName("roots")>]
     Roots: Addr[]
     /// The nodes of the graph, in no particular order.
     [<JsonPropertyName("nodes")>]
-    Nodes: JSONNode[]
+    Nodes: JsonNode[]
     /// The edges of the graph, in no particular order.
     [<JsonPropertyName("edges")>]
-    Edges: JSONEdge[] }
+    Edges: JsonEdge[] }
 
 /// Provides the JSON rendering of a laid-out graph.
-module JSONExport =
-  let private getJSONTerms (visualizableAsm: AsmWord[][]) =
+module JsonExport =
+  let private getJsonTerms (visualizableAsm: AsmWord[][]) =
     visualizableAsm
     |> Array.map (Array.map AsmWord.ToStringArray)
 
@@ -104,7 +105,7 @@ module JSONExport =
       g |> DiGraph.foldVertex (fun acc v ->
         let vData = v.VData :> IVisualizable
         { PPoint = vData.BlockAddress
-          Terms = vData.Visualize() |> getJSONTerms
+          Terms = vData.Visualize() |> getJsonTerms
           Width = v.VData.Width
           Height = v.VData.Height
           Coordinate = { X = v.VData.Coordinate.X
@@ -119,12 +120,68 @@ module JSONExport =
       |> List.toArray
     { Roots = roots; Nodes = nodes; Edges = edges }
 
+  let private writeTerms (writer: Utf8JsonWriter) (terms: string[][][]) =
+    writer.WriteStartArray()
+    for line in terms do
+      writer.WriteStartArray()
+      for word in line do
+        writer.WriteStartArray()
+        for s in word do writer.WriteStringValue(s: string)
+        writer.WriteEndArray()
+      writer.WriteEndArray()
+    writer.WriteEndArray()
+
+  let private writeCoordinate (writer: Utf8JsonWriter) (c: JsonCoordinate) =
+    writer.WriteStartObject()
+    writer.WriteNumber("x", c.X)
+    writer.WriteNumber("y", c.Y)
+    writer.WriteEndObject()
+
+  let private writeNode (writer: Utf8JsonWriter) (node: JsonNode) =
+    writer.WriteStartObject()
+    writer.WriteNumber("pPoint", node.PPoint)
+    writer.WritePropertyName "terms"
+    writeTerms writer node.Terms
+    writer.WriteNumber("width", node.Width)
+    writer.WriteNumber("height", node.Height)
+    writer.WritePropertyName "coordinate"
+    writeCoordinate writer node.Coordinate
+    writer.WriteEndObject()
+
+  let private writeEdge (writer: Utf8JsonWriter) (edge: JsonEdge) =
+    writer.WriteStartObject()
+    writer.WriteString("type", edge.Type)
+    writer.WriteStartArray "points"
+    for p in edge.Points do writeCoordinate writer p
+    writer.WriteEndArray()
+    writer.WriteBoolean("isBackEdge", edge.IsBackEdge)
+    writer.WriteEndObject()
+
+  /// Writes the given graph field by field, in the names and the order that
+  /// the types above declare, as the reflection that would find them is not
+  /// there under Native AOT.
+  let private writeGraph (writer: Utf8JsonWriter) (g: JsonGraph) =
+    writer.WriteStartObject()
+    writer.WriteStartArray "roots"
+    for root in g.Roots do writer.WriteNumberValue(root: Addr)
+    writer.WriteEndArray()
+    writer.WriteStartArray "nodes"
+    for node in g.Nodes do writeNode writer node
+    writer.WriteEndArray()
+    writer.WriteStartArray "edges"
+    for edge in g.Edges do writeEdge writer edge
+    writer.WriteEndArray()
+    writer.WriteEndObject()
+
   /// Renders the given laid-out graph as the JSON a viewer reads. What the
   /// graph is rooted at rides along in it, so there is nothing to say about
   /// the roots that the graph does not already answer.
   let toStr g =
-    ofVisGraph g
-    |> JsonSerializer.Serialize
+    let buffer = ArrayBufferWriter<byte>()
+    use writer = new Utf8JsonWriter(buffer)
+    ofVisGraph g |> writeGraph writer
+    writer.Flush()
+    Encoding.UTF8.GetString buffer.WrittenSpan
 
   /// Writes the JSON of the given laid-out graph to the given path. Nothing in
   /// the repository calls this; it is here for dumping a graph by hand when a

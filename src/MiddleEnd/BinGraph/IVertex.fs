@@ -28,7 +28,7 @@ namespace B2R2.MiddleEnd.BinGraph
 /// Raised when a vertex is not found in the graph. The carried message
 /// describes the key that was used to look the vertex up.
 /// </summary>
-exception VertexNotFoundException of string
+exception VertexNotFoundException of Message: string
 
 /// Raised when trying to access data from a dummy vertex that has no data.
 exception DummyDataAccessException

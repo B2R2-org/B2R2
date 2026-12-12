@@ -5,6 +5,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="ActionRegistryTests.fs" />
     <Compile Include="DisasmActionTests.fs" />
     <Compile Include="ReplParserTests.fs" />
     <Compile Include="TuiRendererTests.fs" />

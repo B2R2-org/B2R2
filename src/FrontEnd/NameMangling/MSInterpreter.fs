@@ -35,7 +35,7 @@ let rec interpret (sample: MSExpr) =
     interpret (FullName [ name; name ])
   | Destructor name ->
     let constName = interpret name
-    sprintf "%s::~%s" constName constName
+    $"{constName}::~{constName}"
   | FullName lst ->
     List.map interpret lst
     |> List.reduce (fun x y -> y + "::" + x)
@@ -78,12 +78,9 @@ let rec interpret (sample: MSExpr) =
       if rtMod = None && returnT = SimpleBuiltInType(EmptyReturn) then ""
       elif rtMod = None then interpret returnT + " "
       else interpret (ModifiedType(returnT, rtMod.Value))
-    sprintf "%s%s%s %s%s%s" (CallScope.toString scope)
-      returnTstr
-      (CallConvention.toString callConv)
-      funcName
-      paramTstr
-      modstrUpdated
+    let scopeStr = CallScope.toString scope
+    let ccStr = CallConvention.toString callConv
+    $"{scopeStr}{returnTstr}{ccStr} {funcName}{paramTstr}{modstrUpdated}"
   | Template(name, tList) ->
     let name = interpret name
     let tList = List.filter (fun x -> x <> IgnoredType) tList
@@ -94,7 +91,7 @@ let rec interpret (sample: MSExpr) =
   | EnumType(c, name) ->
     let enumName = interpret name
     let enumType = EnumTypeKind.toString c
-    sprintf "enum%s %s" enumType enumName
+    $"enum{enumType} {enumName}"
   | FuncPointer(fPtrs,
                 cc,
                 FuncPointer(fPtrs2, cc2, rt2, _, pLst2, mod2),
@@ -111,11 +108,8 @@ let rec interpret (sample: MSExpr) =
       if mod1 = None then ""
       else interpret (ModifiedType(SimpleBuiltInType EmptyReturn, mod1.Value))
     let newCarry =
-      sprintf "(%s%s%s)%s%s" (CallConvention.toString cc)
-        (ptrStrs.Trim())
-        car
-        args
-        (modStr.TrimStart())
+      let ccStr = CallConvention.toString cc
+      $"({ccStr}{ptrStrs.Trim()}{car}){args}{modStr.TrimStart()}"
     interpret (FuncPointer(fPtrs2, cc2, rt2, newCarry, pLst2, mod2))
   | FuncPointer(fPtrs, callC, rType, carry, pLst, mods) ->
     let args = makeFunParams (List.map interpret pLst)
@@ -128,17 +122,13 @@ let rec interpret (sample: MSExpr) =
     let modStr =
       if mods = None then ""
       else interpret (ModifiedType(SimpleBuiltInType EmptyReturn, mods.Value))
-    sprintf "%s (%s%s%s)%s%s"
-      (interpret rType)
-      (CallConvention.toString callC)
-      ptrStrsUpdated
-      carry
-      args
-      (modStr.TrimStart())
+    let rTypeStr = interpret rType
+    let ccStr = CallConvention.toString callC
+    $"{rTypeStr} ({ccStr}{ptrStrsUpdated}{carry}){args}{modStr.TrimStart()}"
   | ArrayPtr(pointers, indices, dataType) ->
     let ptrStr = List.map interpret (List.rev pointers) |> List.reduce (+)
-    let dimensionStr = List.map (sprintf "[%d]") indices |> List.reduce (+)
-    sprintf "%s (%s)%s" (interpret dataType) (ptrStr.Trim()) dimensionStr
+    let dimensionStr = List.map (fun i -> $"[{i}]") indices |> List.reduce (+)
+    $"{interpret dataType} ({ptrStr.Trim()}){dimensionStr}"
   | ArrayType(dataT, dimension) ->
     let dimensionStr = String.replicate dimension "[]"
     let dataTString = interpret dataT
@@ -146,7 +136,7 @@ let rec interpret (sample: MSExpr) =
   | RTTI0 t ->
     interpret t + " 'RTTI Type Descriptor'"
   | NestedFunc f ->
-    sprintf "`%s'" ((interpret f).Trim())
+    $"`{(interpret f).Trim()}'"
   | MangledSymbolPtr c ->
     "&" + interpret c
   | ModifiedType(typeN, modInfo) ->
@@ -166,11 +156,9 @@ let rec interpret (sample: MSExpr) =
   | ConstructedTemplate(types, name) ->
     interpret (Template(FullName [ name; name ], types))
   | ThunkF(callT, name, typeInfo, returnT) ->
-    sprintf "[thunk]: %s%s %s%s"
-      ((interpret returnT).Trim())
-      (CallConvention.toString callT)
-      (interpret name)
-      (interpret typeInfo)
+    let returnStr = (interpret returnT).Trim()
+    let ccStr = CallConvention.toString callT
+    $"[thunk]: {returnStr}{ccStr} {interpret name}{interpret typeInfo}"
   | ConcatT(compList) ->
     List.map interpret compList |>
     List.reduce (+)

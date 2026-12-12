@@ -1165,6 +1165,20 @@ type ELFTests() =
     Assert.AreEqual<bool>(true, ptr.IsNull)
 
   [<TestMethod>]
+  member _.``[ELF] x64 exec TLS NOBITS section is uninitialized test``() =
+    (* A .tbss is both TLS and NOBITS. A reader of the kind needs to know that
+       it has no file bytes, so NOBITS decides. The .bss of the fixture, marked
+       as TLS, stands in for a .tbss. *)
+    let bytes = ZIPReader.readBytes ELFBinary "elf_x64_exec.zip" "elf_x64_exec"
+    let bss = sectionHeaderOfType bytes 8u (* SHT_NOBITS *)
+    let flags = System.BitConverter.ToUInt64(bytes, bss + 8)
+    writeUInt64 bytes (bss + 8) (flags ||| 0x400UL) (* SHF_TLS *)
+    let file = ELFBinFile("elf_x64_exec", bytes, None, None) :> IBinFile
+    let sections = file.Structure.Value.Sections
+    let sec = sections |> Seq.find (fun s -> s.Name = ".bss")
+    Assert.AreEqual(UninitializedDataSection, sec.Kind)
+
+  [<TestMethod>]
   member _.``[ELF] x64 obj relocation lookup is section scoped test``() =
     let secNumOf name =
       x64ObjFile.SectionHeaders

@@ -26,6 +26,7 @@ namespace B2R2.MiddleEnd.BinGraph.Tests
 
 open Microsoft.VisualStudio.TestTools.UnitTesting
 open System
+open System.Text.Json
 open B2R2.MiddleEnd.BinGraph
 open B2R2.MiddleEnd.BinGraph.Tests.Examples
 
@@ -88,6 +89,22 @@ type SerializerTests() =
     Assert.AreEqual<int>(1, g'.EdgeCount)
     let data = g'.Vertices |> Array.map (fun v -> v.VData) |> Array.sort
     CollectionAssert.AreEqual([| -1; 1 |], data)
+
+  (* The export used to go through the reflection-based serializer, which
+     Native AOT cannot run. What it wrote is what the export still writes,
+     escapes and field order alike. *)
+  [<TestMethod>]
+  member _.``Export writes what the reflection-based serializer wrote``() =
+    let g = MutableDiGraph<string, string>() :> IMutableDiGraph<_, _>
+    let v1 = g.AddVertex "a\"b"
+    let v2 = g.AddVertex "<c>"
+    g.AddEdge(v1, v2, "d&e")
+    g.SetRoots [ v1 ]
+    let json = Serializer.ToJson g
+    let roundTrip =
+      JsonSerializer.Deserialize<SerializableGraph> json
+      |> JsonSerializer.Serialize
+    Assert.AreEqual<string>(roundTrip, json)
 
   [<TestMethod>]
   [<DynamicData(nameof SerializerTests.GraphTypes)>]
@@ -159,6 +176,18 @@ type SerializerTests() =
 
   [<TestMethod>]
   [<DynamicData(nameof SerializerTests.GraphTypes)>]
+  member _.``Reject a field of the wrong kind``(t) =
+    [ """[]"""
+      """{ "roots": {} }"""
+      """{ "roots": [ "1" ] }"""
+      """{ "roots": [ 1 ], "vertices": [ null ] }"""
+      """{ "roots": [ 1 ], "vertices": [ { "id": 1, "label": 1 } ] }"""
+      """{ "roots": [ 4294967296 ] }""" ]
+    |> List.iter (fun json ->
+      assertInvalidGraph (fun () -> importGraph t json |> ignore))
+
+  [<TestMethod>]
+  [<DynamicData(nameof SerializerTests.GraphTypes)>]
   member _.``Import a graph having missing fields``(t) =
     let empty = importGraph t "{}"
     Assert.AreEqual<int>(0, empty.VertexCount)
@@ -187,3 +216,10 @@ type SerializerTests() =
           Serializer.FromJson(json, g, strToInt, strToInt) |> ignore)
         g
     Assert.AreEqual<int>(0, g.VertexCount)
+
+  /// Under --reflectionfree, F# builds no message from the data an exception
+  /// carries, so the message named only the type of the exception.
+  [<TestMethod>]
+  member _.``A rejected graph says what is wrong``() =
+    let e = InvalidSerializedGraphException "Vertex 1 is declared twice."
+    Assert.AreEqual<string>("Vertex 1 is declared twice.", e.Message)

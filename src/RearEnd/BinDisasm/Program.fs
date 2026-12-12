@@ -89,6 +89,8 @@ let private dumpData hdl (opts: BinDisasmOpts) ptr (sec: BinSection) =
   if sec.Kind = UninitializedDataSection then
     resetToDefaultTwoColumnConfig ()
     printsr [| ""; "NOBITS section." |]
+    (* Put the columns back, as a section after this one may hold code. *)
+    initTableConfig (hdl: BinHandle).ISA opts.ShowLowUIR
   else
     dumpHex opts hdl ptr
   printsn ""
@@ -293,7 +295,6 @@ let private dumpHexString (opts: BinDisasmOpts) =
   printsn ""
 
 let private disasm files (opts: BinDisasmOpts) =
-  CmdOpts.sanitizeRestArgs files
 #if DEBUG
   let sw = Diagnostics.Stopwatch.StartNew()
 #endif

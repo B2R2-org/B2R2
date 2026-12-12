@@ -3,12 +3,20 @@
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <ApplicationIcon>Assets\b2r2.ico</ApplicationIcon>
+    <!-- A Debug build calls an inline function that another one calls
+         through a copy named after the callee and the line of the call, but
+         not the file. The inline attributes of the DSL call each other from
+         lines that can match across files, and two such copies collided in
+         one view (FS2014, duplicate entry in method table). Inlining them as
+         a Release build does makes no copies. -->
+    <OtherFlags>$(OtherFlags) --always-inline+</OtherFlags>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Config.fs" />
     <Compile Include="CancellableStrategy.fs" />
     <Compile Include="BinaryID.fs" />
     <Compile Include="BinaryTarget.fs" />
+    <Compile Include="JsonText.fs" />
     <Compile Include="RecentBinary.fs" />
     <Compile Include="BinaryInfo.fs" />
     <Compile Include="SessionSnapshot.fs" />
@@ -33,6 +41,51 @@
     <Compile Include="Commands\ROP.fs" />
     <Compile Include="CmdStore.fs" />
     <Compile Include="CLI.fs" />
+    <Compile Include="GUI\MVU\Cmd.fs" />
+    <Compile Include="GUI\MVU\IAttr.fs" />
+    <Compile Include="GUI\MVU\IView.fs" />
+    <Compile Include="GUI\MVU\VirtualDom.fs" />
+    <Compile Include="GUI\MVU\View.fs" />
+    <Compile Include="GUI\MVU\AttrBuilder.fs" />
+    <Compile Include="GUI\MVU\HostControl.fs" />
+    <Compile Include="GUI\MVU\DataTemplateView.fs" />
+    <Compile Include="GUI\MVU\Program.fs" />
+    <Compile Include="GUI\MVU\DSL\Conversion.fs" />
+    <Compile Include="GUI\MVU\DSL\Attr.fs" />
+    <Compile Include="GUI\MVU\DSL\Layoutable.fs" />
+    <Compile Include="GUI\MVU\DSL\Visual.fs" />
+    <Compile Include="GUI\MVU\DSL\InputElement.fs" />
+    <Compile Include="GUI\MVU\DSL\Control.fs" />
+    <Compile Include="GUI\MVU\DSL\TemplatedControl.fs" />
+    <Compile Include="GUI\MVU\DSL\ContentControl.fs" />
+    <Compile Include="GUI\MVU\DSL\Panel.fs" />
+    <Compile Include="GUI\MVU\DSL\GridDefinitions.fs" />
+    <Compile Include="GUI\MVU\DSL\DockPanel.fs" />
+    <Compile Include="GUI\MVU\DSL\Decorator.fs" />
+    <Compile Include="GUI\MVU\DSL\ItemsControl.fs" />
+    <Compile Include="GUI\MVU\DSL\ToolTip.fs" />
+    <Compile Include="GUI\MVU\DSL\Tunnel.fs" />
+    <Compile Include="GUI\MVU\DSL\Border.fs" />
+    <Compile Include="GUI\MVU\DSL\TextBlock.fs" />
+    <Compile Include="GUI\MVU\DSL\SelectableTextBlock.fs" />
+    <Compile Include="GUI\MVU\DSL\StackPanel.fs" />
+    <Compile Include="GUI\MVU\DSL\Grid.fs" />
+    <Compile Include="GUI\MVU\DSL\Image.fs" />
+    <Compile Include="GUI\MVU\DSL\Menu.fs" />
+    <Compile Include="GUI\MVU\DSL\MenuItem.fs" />
+    <Compile Include="GUI\MVU\DSL\Button.fs" />
+    <Compile Include="GUI\MVU\DSL\ScrollViewer.fs" />
+    <Compile Include="GUI\MVU\DSL\ContextMenu.fs" />
+    <Compile Include="GUI\MVU\DSL\Separator.fs" />
+    <Compile Include="GUI\MVU\DSL\Thumb.fs" />
+    <Compile Include="GUI\MVU\DSL\GridSplitter.fs" />
+    <Compile Include="GUI\MVU\DSL\MenuFlyout.fs" />
+    <Compile Include="GUI\MVU\DSL\TextBox.fs" />
+    <Compile Include="GUI\MVU\DSL\ListBox.fs" />
+    <Compile Include="GUI\MVU\DSL\Popup.fs" />
+    <Compile Include="GUI\MVU\DSL\ComboBox.fs" />
+    <Compile Include="GUI\MVU\DSL\ToggleButton.fs" />
+    <Compile Include="GUI\MVU\DSL\Canvas.fs" />
     <Compile Include="GUI\ThemeMode.fs" />
     <Compile Include="GUI\Theme.fs" />
     <Compile Include="GUI\FunctionItem.fs" />
@@ -51,6 +104,7 @@
     <Compile Include="GUI\Pane.fs" />
     <Compile Include="GUI\OffsetSnapshot.fs" />
     <Compile Include="GUI\StatusBarState.fs" />
+    <Compile Include="GUI\SearchState.fs" />
     <Compile Include="GUI\BinaryLoad.fs" />
     <Compile Include="GUI\UserPreferences.fs" />
     <Compile Include="GUI\BinaryModel.fs" />
@@ -60,7 +114,6 @@
     <Compile Include="GUI\Message.fs" />
     <Compile Include="GUI\Views\IconAssets.fs" />
     <Compile Include="GUI\Views\StringUtils.fs" />
-    <Compile Include="GUI\Views\Tunnel.fs" />
     <Compile Include="GUI\Views\FileDrop.fs" />
     <Compile Include="GUI\Views\Welcome.fs" />
     <Compile Include="GUI\Views\MenuBar.fs" />
@@ -79,7 +132,7 @@
     <Compile Include="GUI\Update.fs" />
     <Compile Include="GUI\MainWindow.fs" />
     <Compile Include="GUI\App.fs" />
-    <Compile Include="GUI.fs" />
+    <Compile Include="GUI\Launcher.fs" />
     <Compile Include="HTTPServer.fs" />
     <Compile Include="BinExploreOpts.fs" />
     <Compile Include="Program.fs" />
@@ -95,10 +148,8 @@
   </ItemGroup>
   <ItemGroup>
     <AvaloniaResource Include="Assets\**" />
-    <PackageReference Include="B2R2.FsReadLine" Version="0.3.0" />
+    <PackageReference Include="B2R2.FsReadLine" Version="1.0.0" />
     <PackageReference Include="Avalonia.Desktop" Version="12.1.6" />
-    <PackageReference Include="Avalonia.FuncUI" Version="2.0.0" />
-    <PackageReference Include="Avalonia.FuncUI.Elmish" Version="2.0.0" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.6" />
     <PackageReference Include="Svg.Controls.Skia.Avalonia" Version="12.0.0.17" />
   </ItemGroup>

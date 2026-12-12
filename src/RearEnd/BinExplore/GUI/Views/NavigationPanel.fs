@@ -31,11 +31,10 @@ open Avalonia.Controls.Primitives
 open Avalonia.Input
 open Avalonia.Layout
 open Avalonia.Media
-open Avalonia.FuncUI
-open Avalonia.FuncUI.DSL
-open Avalonia.FuncUI.Types
 open B2R2.FrontEnd.BinFile
 open B2R2.RearEnd.BinExplore
+open B2R2.RearEnd.BinExplore.GUI.MVU
+open B2R2.RearEnd.BinExplore.GUI.MVU.DSL
 
 let [<Literal>] private HeaderHeight = 28.0
 
@@ -116,7 +115,7 @@ let private loadActionView model label message dispatch =
     Button.fontSize model.Theme.Font.Scale.XSmall
     Button.foreground model.Theme.Text.Secondary
     Button.background model.Theme.Common.Transparent
-    Button.onClick ((fun _ -> dispatch message), OnChangeOf message)
+    Button.onClick (fun _ -> dispatch message)
   ]
 
 let private loadingStatus request =
@@ -251,7 +250,7 @@ let private binaryListHeaderView model dispatch =
     Button.fontSize model.Theme.Font.Scale.Small
     Button.fontWeight FontWeight.SemiBold
     Button.content $"{arrow} OPEN BINARIES ({count})"
-    Button.onClick (toggle, OnChangeOf expanded)
+    Button.onClick toggle
     ToolTip.tip (
       if expanded then "Collapse open binaries" else "Expand open binaries")
   ]

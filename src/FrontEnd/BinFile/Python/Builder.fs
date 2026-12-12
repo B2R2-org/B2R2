@@ -96,8 +96,8 @@ let tableWidth = 256
 let codeWith width code =
   { Code = code
     Consts = Array.replicate width (tagged MarshalledType.TYPE_NONE [||])
-    Names = Array.init width (sprintf "n%d")
-    Varnames = Array.init width (sprintf "v%d")
+    Names = Array.init width (fun i -> $"n{i}")
+    Varnames = Array.init width (fun i -> $"v{i}")
     Name = "<module>"
     FileName = "<synthetic>"
     FirstLineNo = 1
@@ -173,4 +173,4 @@ let build version magic co =
 let magicOf (version: PythonVersion) =
   match Helper.magicNumberOf version with
   | Some m -> m
-  | None -> failwithf "No magic number for %A" version
+  | None -> failwith $"No magic number for {version}"

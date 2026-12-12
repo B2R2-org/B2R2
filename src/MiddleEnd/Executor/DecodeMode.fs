@@ -46,6 +46,10 @@ type DecodeMode =
     /// Which MIPS encoding is read.
     ISAMode: MIPSISAMode }
 
+  override this.ToString() =
+    let arm = if this.IsThumb then "Thumb" else "ARM"
+    $"{arm}, IT 0x{this.ITState:x2}, {this.ISAMode}"
+
 /// <summary>
 /// Provides functions to access <see
 /// cref='T:B2R2.MiddleEnd.Executor.DecodeMode'/>.

@@ -37,6 +37,14 @@ type Summary =
     SysCall: Summary list
     SideEff: bool }
 
+/// Represents how a gadget stores a register to memory: the address is a
+/// register plus an offset, and so is the value stored.
+and MemWrite =
+  { AddrReg: Reg
+    AddrOff: uint32
+    ValueReg: Reg
+    ValueOff: uint32 }
+
 module Summary =
   let inline mergeInput (r1, m1) (r2, m2) = (r1 + r2, m1 + m2)
 
@@ -49,8 +57,7 @@ module Summary =
   let private regs =
     [| "EIP"; "ESP"; "EBP"; "EAX"; "EBX"; "ECX"; "EDX"; "ESI"; "EDI" |]
 
-  let private syscallOutRegs =
-    Map.ofList [ "EAX", AST.undef 32<rt> "EAX0" |> Value ]
+  let private syscallResult = AST.undef 32<rt> "EAX0" |> Value
 
   let getInput (state: State) e =
     let rec getInput e =
@@ -168,7 +175,11 @@ module Summary =
       match isLinear addr, isLinear value with
       | Some(reg1, off1), Some(reg2, off2) ->
         if reg1 <> reg2 && Set.contains reg1 regs && Set.contains reg2 regs then
-          Some((reg1, off1), (reg2, off2))
+          { AddrReg = reg1
+            AddrOff = off1
+            ValueReg = reg2
+            ValueOff = off2 }
+          |> Some
         else
           None
       | _, _ ->
@@ -176,12 +187,34 @@ module Summary =
     else
       None
 
+  let private isUntouched (sum: Summary) =
+    sum.OutRegs.IsEmpty && sum.OutMems.IsEmpty && not sum.SideEff
+
+  let private getEspSlot (sum: Summary) =
+    match Map.tryFind "ESP" sum.OutRegs with
+    | Some v -> getEspOff (v.GetExpr())
+    | None -> None
+
+  let private returnsAtOnce (sum: Summary) =
+    sum.OutRegs.Count = 3
+    && getRegStackOff "EIP" sum.OutRegs = Some 0
+    && getEspSlot sum = Some 1
+
+  /// Tells whether the gadget makes a system call with the registers it is
+  /// given, which is when the call comes first. After it, the gadget either
+  /// ends or returns at once, so a chain can go on past the call.
   let isSysCall = function
     | Error _ ->
       false
     | Ok sum ->
-    sum.SideEff && sum.InRegs = Set.empty && sum.InMems = Set.empty
-                && sum.OutRegs = syscallOutRegs && sum.OutMems = Map.empty
+      match sum.SysCall with
+      | [ before ] ->
+        isUntouched before
+        && sum.OutMems.IsEmpty
+        && Map.tryFind "EAX" sum.OutRegs = Some syscallResult
+        && (sum.OutRegs.Count = 1 || returnsAtOnce sum)
+      | _ ->
+        false
 
   let isEspAdder min = function
     | Error _ ->
@@ -321,16 +354,15 @@ module Summary =
     | _ -> false
 
   let pp s =
-    printfn "-------------[InRegs]-------------"
-    Set.iter (fun v -> printfn "  %s" v) s.InRegs
-    printfn "-------------[InMems]-------------"
-    Set.iter (fun v -> v.ToString() |> printfn "  [%s]") s.InMems
-    printfn "-------------[OutRegs]-------------"
-    Map.iter (fun k v -> printfn "  %s = %s" k (v.ToString())) s.OutRegs
-    printfn "-------------[OutMems]-------------"
-    Map.iter (fun k v -> printfn "  [%s] = %s" (k.ToString()) (v.ToString()))
-             s.OutMems
-    printfn "-----------------------------------"
+    printsn "-------------[InRegs]-------------"
+    Set.iter (fun v -> printsn $"  {v}") s.InRegs
+    printsn "-------------[InMems]-------------"
+    Set.iter (fun v -> printsn $"  [{v}]") s.InMems
+    printsn "-------------[OutRegs]-------------"
+    Map.iter (fun k v -> printsn $"  {k} = {v}") s.OutRegs
+    printsn "-------------[OutMems]-------------"
+    Map.iter (fun k v -> printsn $"  [{k}] = {v}") s.OutMems
+    printsn "-----------------------------------"
 
   let summary (liftingUnit: LiftingUnit) gadget =
     gadget.Instrs

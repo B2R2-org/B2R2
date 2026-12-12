@@ -34,9 +34,13 @@ type ReplCommand =
 
 module ReplCommand =
   let fromString (str: string) =
-    match str.Trim() with
-    | "" -> NoInput
-    | "q" | "quit" | "exit" | "stop" -> Quit
-    | "switch-parser" | "switchparser" -> SwitchParser
-    | "show" -> Show
-    | str -> StmtInput str
+    (* Null marks the end of the input. *)
+    if isNull str then
+      Quit
+    else
+      match str.Trim() with
+      | "" -> NoInput
+      | "q" | "quit" | "exit" | "stop" -> Quit
+      | "switch-parser" | "switchparser" -> SwitchParser
+      | "show" -> Show
+      | str -> StmtInput str

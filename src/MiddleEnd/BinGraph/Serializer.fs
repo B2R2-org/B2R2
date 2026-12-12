@@ -24,6 +24,7 @@
 
 namespace B2R2.MiddleEnd.BinGraph
 
+open System.Buffers
 open System.Text
 open System.Text.Json
 open System.Collections.Generic
@@ -59,8 +60,41 @@ type Serializer =
         { From = e.First.ID; To = e.Second.ID; Label = edgeFn e })
     { Roots = roots; Vertices = vertices; Edges = edges }
 
+  static member private WriteVertex(writer: Utf8JsonWriter, v) =
+    writer.WriteStartObject()
+    writer.WriteNumber("id", v.ID)
+    writer.WriteString("label", v.Label)
+    writer.WriteEndObject()
+
+  static member private WriteEdge(writer: Utf8JsonWriter, e) =
+    writer.WriteStartObject()
+    writer.WriteNumber("from", e.From)
+    writer.WriteNumber("to", e.To)
+    writer.WriteString("label", e.Label)
+    writer.WriteEndObject()
+
+  /// Writes the given graph field by field, in the names and the order that
+  /// SerializableGraph declares, as the reflection that would find them is not
+  /// there under Native AOT.
+  static member private WriteGraph(writer: Utf8JsonWriter, g) =
+    writer.WriteStartObject()
+    writer.WriteStartArray "roots"
+    for id in g.Roots do writer.WriteNumberValue(id: VertexID)
+    writer.WriteEndArray()
+    writer.WriteStartArray "vertices"
+    for v in g.Vertices do Serializer.WriteVertex(writer, v)
+    writer.WriteEndArray()
+    writer.WriteStartArray "edges"
+    for e in g.Edges do Serializer.WriteEdge(writer, e)
+    writer.WriteEndArray()
+    writer.WriteEndObject()
+
   static member private ToJson(g: SerializableGraph) =
-    JsonSerializer.Serialize g
+    let buffer = ArrayBufferWriter<byte>()
+    use writer = new Utf8JsonWriter(buffer)
+    Serializer.WriteGraph(writer, g)
+    writer.Flush()
+    Encoding.UTF8.GetString buffer.WrittenSpan
 
   /// Exports the given graph to a string in the JSON format using the default
   /// string representations of vertices and edges as labels.
@@ -79,20 +113,74 @@ type Serializer =
   static member private RaiseInvalidGraph msg =
     raise <| InvalidSerializedGraphException msg
 
+  /// Raises the JsonException that the import reports as malformed JSON.
+  static member private RaiseMalformed(what: string) =
+    raise <| JsonException $"Expected {what}."
+
+  static member private CheckObject(e: JsonElement) =
+    if e.ValueKind = JsonValueKind.Object then ()
+    else Serializer.RaiseMalformed "an object"
+
+  /// Reads the named field of the given object, or returns the given default
+  /// when the object has no such field.
+  static member private ReadField(o: JsonElement, name: string, read, absent) =
+    match o.TryGetProperty name with
+    | true, e -> read e
+    | false, _ -> absent
+
+  /// Reads an array, of which a null is an empty one.
+  static member private ReadArray(e: JsonElement, read) =
+    match e.ValueKind with
+    | JsonValueKind.Array -> e.EnumerateArray() |> Seq.map read |> Seq.toArray
+    | JsonValueKind.Null -> [||]
+    | _ -> Serializer.RaiseMalformed "an array"
+
+  static member private ReadID(e: JsonElement) =
+    let mutable id = 0
+    if e.ValueKind = JsonValueKind.Number && e.TryGetInt32(&id) then id
+    else Serializer.RaiseMalformed "an ID"
+
+  /// Reads a label, of which a null is an empty one.
+  static member private ReadLabel(e: JsonElement) =
+    match e.ValueKind with
+    | JsonValueKind.String -> e.GetString()
+    | JsonValueKind.Null -> ""
+    | _ -> Serializer.RaiseMalformed "a label"
+
+  static member private ReadVertex(e: JsonElement) =
+    Serializer.CheckObject e
+    { ID = Serializer.ReadField(e, "id", Serializer.ReadID, 0)
+      Label = Serializer.ReadField(e, "label", Serializer.ReadLabel, "") }
+
+  static member private ReadEdge(e: JsonElement) =
+    Serializer.CheckObject e
+    { From = Serializer.ReadField(e, "from", Serializer.ReadID, 0)
+      To = Serializer.ReadField(e, "to", Serializer.ReadID, 0)
+      Label = Serializer.ReadField(e, "label", Serializer.ReadLabel, "") }
+
+  /// Reads a graph the way the reflection-based deserializer once did, short
+  /// of its nulls: a field that is missing is empty, or zero for an ID, one
+  /// that is unknown is skipped, and the last of a repeated one counts.
+  static member private ReadGraph(e: JsonElement) =
+    Serializer.CheckObject e
+    let readArray name read =
+      let readElements a = Serializer.ReadArray(a, read)
+      Serializer.ReadField(e, name, readElements, [||])
+    { Roots = readArray "roots" Serializer.ReadID
+      Vertices = readArray "vertices" Serializer.ReadVertex
+      Edges = readArray "edges" Serializer.ReadEdge }
+
   /// Deserializes the given JSON string, rejecting an input that carries no
   /// graph at all.
   static member private Deserialize(json: string) =
-    let sg =
-      try
-        JsonSerializer.Deserialize<SerializableGraph> json
-      with :? JsonException as e ->
-        Serializer.RaiseInvalidGraph $"Malformed JSON: {e.Message}"
-    if isNull (box sg) then Serializer.RaiseInvalidGraph "No graph in JSON"
-    else sg
-
-  /// Returns an empty array for a missing (null) array of a serialized graph.
-  static member private NullToEmpty(arr: 'T[]) =
-    if isNull arr then [||] else arr
+    try
+      use doc = JsonDocument.Parse json
+      if doc.RootElement.ValueKind = JsonValueKind.Null then
+        Serializer.RaiseInvalidGraph "No graph in JSON"
+      else
+        Serializer.ReadGraph doc.RootElement
+    with :? JsonException as e ->
+      Serializer.RaiseInvalidGraph $"Malformed JSON: {e.Message}"
 
   /// Collects the IDs of the given vertices, rejecting a duplicate one.
   static member private CollectVertexIDs(vertices: SerializableVertex[]) =
@@ -113,42 +201,29 @@ type Serializer =
     if vertices.Length = 0 || roots.Length > 0 then ()
     else Serializer.RaiseInvalidGraph "A non-empty graph has no root"
 
-  /// Validates the given serialized graph before any vertex of it is built,
-  /// and returns its vertices, edges, and roots with the missing ones filled
-  /// in as empty arrays.
+  /// Validates the given serialized graph before any vertex of it is built.
   static member private Validate(g: SerializableGraph) =
-    let vertices = Serializer.NullToEmpty g.Vertices
-    let edges = Serializer.NullToEmpty g.Edges
-    let roots = Serializer.NullToEmpty g.Roots
-    let ids = Serializer.CollectVertexIDs vertices
-    for e in edges do
+    let ids = Serializer.CollectVertexIDs g.Vertices
+    for e in g.Edges do
       Serializer.CheckDefined(ids, "An edge", e.From)
       Serializer.CheckDefined(ids, "An edge", e.To)
-    for r in roots do Serializer.CheckDefined(ids, "A root", r)
-    Serializer.CheckRoots(vertices, roots)
-    vertices, edges, roots
-
-  /// Returns an empty label for a missing (null) label of a serialized graph.
-  static member private NullToEmptyLabel(label: string) =
-    if isNull label then "" else label
+    for r in g.Roots do Serializer.CheckDefined(ids, "A root", r)
+    Serializer.CheckRoots(g.Vertices, g.Roots)
 
   static member private CopyGraph<'V, 'E when 'V: equality
                                           and 'E: equality>(inGraph,
                                                             outGraph,
                                                             vConstructor,
                                                             eConstructor) =
-    let vertices, edges, roots =
-      Serializer.Validate(inGraph: SerializableGraph)
+    Serializer.Validate(inGraph: SerializableGraph)
     let outGraph: IMutableDiGraph<'V, 'E> = outGraph
     let vMap = Dictionary<VertexID, IVertex<'V>>()
-    for v in vertices do
-      let data = vConstructor (Serializer.NullToEmptyLabel v.Label)
-      vMap[v.ID] <- outGraph.AddVertex(data, v.ID)
-    for e in edges do
+    for v in inGraph.Vertices do
+      vMap[v.ID] <- outGraph.AddVertex(vConstructor v.Label, v.ID)
+    for e in inGraph.Edges do
       (* Validated above: every ID an edge or a root refers to is in vMap. *)
-      let data = eConstructor (Serializer.NullToEmptyLabel e.Label)
-      outGraph.AddEdge(vMap[e.From], vMap[e.To], data)
-    roots |> Array.map (fun id -> vMap[id]) |> outGraph.SetRoots
+      outGraph.AddEdge(vMap[e.From], vMap[e.To], eConstructor e.Label)
+    inGraph.Roots |> Array.map (fun id -> vMap[id]) |> outGraph.SetRoots
 
   /// <summary>
   /// Imports the graph from the given JSON string into the given empty graph,

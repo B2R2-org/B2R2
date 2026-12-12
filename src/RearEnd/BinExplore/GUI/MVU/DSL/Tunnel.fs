@@ -22,57 +22,55 @@
   SOFTWARE.
 *)
 
-
-namespace B2R2.RearEnd.BinExplore.GUI
+namespace B2R2.RearEnd.BinExplore.GUI.MVU.DSL
 
 open System
 open System.Threading
 open Avalonia
 open Avalonia.Input
 open Avalonia.Interactivity
-open Avalonia.FuncUI.Builder
-open Avalonia.FuncUI.DSL
+open B2R2.RearEnd.BinExplore.GUI.MVU
 
 module private TunnelSubscription =
-  let create (routedEvent: RoutedEvent<'arg>) func patch =
-    let subscribe (target: AvaloniaObject, fn, token: CancellationToken) =
+  let create (routedEvent: RoutedEvent<'Arg>) func: IAttr<'View> =
+    let subscribe (target: AvaloniaObject, call, token: CancellationToken) =
       let element = target :?> Interactive
-      let handler = EventHandler<'arg>(fun _ e -> fn e)
+      let handler = EventHandler<'Arg>(fun _ e -> call e)
       let routes = RoutingStrategies.Tunnel
       let sub = element.AddDisposableHandler(routedEvent, handler, routes)
       token.Register(fun () -> sub.Dispose()) |> ignore
-    let patch = defaultArg patch SubPatchOptions.Never
-    AttrBuilder<'t>.CreateSubscription(routedEvent.Name, subscribe, func, patch)
+    AttrBuilder<'View>.CreateSubscription(routedEvent.Name, subscribe, func)
 
 /// Subscribes to routed events that both tunnel and bubble, in the tunnel
-/// phase only. FuncUI subscribes a handler to every route its event takes, so
-/// such a handler ran twice for each event: once on the way down, and again on
-/// the way back up unless the first run had handled the event. The views rely
-/// on the first run, which reaches an element before its descendants do: a
-/// pane takes the focus before the hexdump inside it handles the press, say.
-/// That is the run kept here; the second one only repeated the first.
+/// phase only. A routed event attribute subscribes its handler to every route
+/// its event takes, so such a handler would run twice for each event: once on
+/// the way down, and again on the way back up unless the first run had handled
+/// the event. The views rely on the first run, which reaches
+/// an element before its descendants do: a pane takes the focus before the
+/// hexdump inside it handles the press, say. That is the run kept here; the
+/// second one only repeated the first.
 [<AbstractClass; Sealed>]
 type Tunnel =
   /// Listens to PointerPressed in its tunnel phase.
-  static member OnPointerPressed(func, ?patch) =
-    TunnelSubscription.create InputElement.PointerPressedEvent func patch
+  static member OnPointerPressed(func) =
+    TunnelSubscription.create InputElement.PointerPressedEvent func
 
   /// Listens to PointerMoved in its tunnel phase.
-  static member OnPointerMoved(func, ?patch) =
-    TunnelSubscription.create InputElement.PointerMovedEvent func patch
+  static member OnPointerMoved(func) =
+    TunnelSubscription.create InputElement.PointerMovedEvent func
 
   /// Listens to PointerReleased in its tunnel phase.
-  static member OnPointerReleased(func, ?patch) =
-    TunnelSubscription.create InputElement.PointerReleasedEvent func patch
+  static member OnPointerReleased(func) =
+    TunnelSubscription.create InputElement.PointerReleasedEvent func
 
   /// Listens to PointerWheelChanged in its tunnel phase.
-  static member OnPointerWheelChanged(func, ?patch) =
-    TunnelSubscription.create InputElement.PointerWheelChangedEvent func patch
+  static member OnPointerWheelChanged(func) =
+    TunnelSubscription.create InputElement.PointerWheelChangedEvent func
 
   /// Listens to KeyDown in its tunnel phase.
-  static member OnKeyDown(func, ?patch) =
-    TunnelSubscription.create InputElement.KeyDownEvent func patch
+  static member OnKeyDown(func) =
+    TunnelSubscription.create InputElement.KeyDownEvent func
 
   /// Listens to ContextRequested in its tunnel phase.
-  static member OnContextRequested(func, ?patch) =
-    TunnelSubscription.create InputElement.ContextRequestedEvent func patch
+  static member OnContextRequested(func) =
+    TunnelSubscription.create InputElement.ContextRequestedEvent func

@@ -541,3 +541,10 @@ type BasicTests() =
     Assert.AreEqual<bool>(false, v2.HasData)
     Assert.AreEqual<bool>(false, e.HasLabel)
     CollectionAssert.AreEqual([| v2.ID |], r.Roots |> Array.map (_.ID))
+
+  /// Under --reflectionfree, F# builds no message from the data an exception
+  /// carries, so the message named only the type of the exception.
+  [<TestMethod>]
+  member _.``Vertex Lookup Failure Message Test``() =
+    let e = VertexNotFoundException "No vertex holds 42."
+    Assert.AreEqual<string>("No vertex holds 42.", e.Message)

@@ -26851,7 +26851,8 @@ type FloatLifterTests() =
       for (ops: uint64 list), fpscr, result, after in cases do
         let given = (FPSCR, fpscr) :: List.zip srcs ops
         let out = run isa hex given
-        let case = $"{hex} %A{ops} {fpscr:x} {nameOf isa}"
+        let shown = ops |> List.map (fun op -> $"{op:x}") |> String.concat " "
+        let case = $"{hex} [{shown}] {fpscr:x} {nameOf isa}"
         expect result (out dst) case
         expect (after &&& ~~~fr) (out FPSCR &&& ~~~fr) case
 

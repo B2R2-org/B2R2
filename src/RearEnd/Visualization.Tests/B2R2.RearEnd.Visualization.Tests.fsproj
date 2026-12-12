@@ -10,7 +10,7 @@
     <Compile Include="VisGraph.Tests.fs" />
     <Compile Include="CoordAssignment.Tests.fs" />
     <Compile Include="Visualizer.Tests.fs" />
-    <Compile Include="JSONExport.Tests.fs" />
+    <Compile Include="JsonExport.Tests.fs" />
   </ItemGroup>
 
   <ItemGroup>

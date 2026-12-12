@@ -250,7 +250,7 @@ type ARM32EncodingTests() =
       match asm.Lower source with
       | Ok encoded ->
         encoded
-        |> List.map (snd >> Array.map (sprintf "%02x") >> String.concat "")
+        |> List.map (snd >> Array.map (fun b -> $"{b:x2}") >> String.concat "")
         |> String.concat " "
       | Error _ ->
         "<cannot parse>"

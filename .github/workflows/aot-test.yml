@@ -1,0 +1,72 @@
+name: aot-test
+
+# Publishes the launcher and BinExplore with Native AOT, where each trim and
+# AOT warning is an error, as every other warning is. The launcher calls the
+# main of every other tool, so its publish compiles all of their code.
+# BinExplore is shipped on its own, so it is also published from its own
+# project file, which is what sets up its publish. Native AOT compiles only
+# for the OS it runs on, and what it compiles differs from one OS to another,
+# as each has its own Avalonia backend and the compiler takes OperatingSystem
+# checks as constants, so each OS is a job of its own.
+
+on:
+  push:
+    branches: [ "*" ]
+  pull_request:
+    branches: [ "main" ]
+
+jobs:
+  publish:
+
+    # A branch of this repository is already checked by its push, so its pull
+    # request skips the run; a fork's pull request is the only run it gets.
+    if: >-
+      github.event_name == 'push' ||
+      github.event.pull_request.head.repo.full_name != github.repository
+
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      # Every OS is reported, because which one broke is what keeping them
+      # apart is for.
+      fail-fast: false
+      matrix:
+        os:
+        - ubuntu-latest
+        - windows-latest
+        - macos-latest
+
+    steps:
+    - uses: actions/checkout@v5
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v5
+      with:
+        dotnet-version: 11.0.x
+    # The key is what the package versions are written in, and is shared with
+    # the other workflows, so whichever of them runs first warms it for the
+    # rest. A changed version falls back to the newest cache there is and
+    # downloads only what moved.
+    - name: Cache NuGet packages
+      uses: actions/cache@v6
+      with:
+        key: nuget-${{ hashFiles('**/*.fsproj', '**/Directory.Build.props') }}
+        path: ~/.nuget/packages
+        restore-keys: nuget-
+    # TrimmerSingleWarn=false reports each warning where it is raised, rather
+    # than one per assembly that only says the assembly has some.
+    - name: Publish the launcher
+      run: >
+        dotnet publish src/RearEnd/Launcher -c Release --use-current-runtime
+        -p:PublishAot=true -p:TrimmerSingleWarn=false
+    - name: Publish BinExplore
+      run: >
+        dotnet publish src/RearEnd/BinExplore -c Release --use-current-runtime
+        -p:PublishAot=true -p:TrimmerSingleWarn=false
+
+  notify-failure:
+
+    needs: publish
+    if: failure()
+
+    uses: ./.github/workflows/notify-failure.yml
+    secrets: inherit
