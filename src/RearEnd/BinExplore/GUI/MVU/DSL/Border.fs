@@ -69,3 +69,7 @@ module Border =
 
   /// Sets the vertical alignment.
   let verticalAlignment value = Layoutable.verticalAlignment value
+
+  /// Sets the corner radius, given as one radius or as a corner radius.
+  let inline cornerRadius value =
+    Attr.property Border.CornerRadiusProperty (Conversion.cornerRadius value)

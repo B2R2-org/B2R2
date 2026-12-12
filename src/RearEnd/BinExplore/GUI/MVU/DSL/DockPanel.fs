@@ -39,3 +39,10 @@ module DockPanel =
   /// Docks a control, a child of a dock panel, on the given side.
   let dock (value: Dock): IAttr<#Control> =
     Attr.property DockPanel.DockProperty value
+
+  /// Sets the background.
+  let inline background value = Panel.background value
+
+  /// Sets whether the last child fills the space left.
+  let lastChildFill (value: bool) =
+    Attr.property DockPanel.LastChildFillProperty value

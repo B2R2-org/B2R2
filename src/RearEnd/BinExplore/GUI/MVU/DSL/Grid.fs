@@ -38,3 +38,26 @@ module Grid =
 
   /// Sets the background.
   let inline background value = Panel.background value
+
+  /// Sets the columns, given as a definition such as "Auto,*" or as column
+  /// definitions.
+  let inline columnDefinitions value =
+    GridDefinitions.columns (Conversion.columnDefinitions value)
+
+  /// Sets the rows, given as a definition such as "Auto,*" or as row
+  /// definitions.
+  let inline rowDefinitions value =
+    GridDefinitions.rows (Conversion.rowDefinitions value)
+
+  /// Places a control, a child of a grid, in the given column.
+  let column (value: int): IAttr<#Control> =
+    Attr.property Grid.ColumnProperty value
+
+  /// Places a control, a child of a grid, in the given row.
+  let row (value: int): IAttr<#Control> = Attr.property Grid.RowProperty value
+
+  /// Sets the height.
+  let height value = Layoutable.height value
+
+  /// Sets the margin.
+  let inline margin value = Layoutable.margin value

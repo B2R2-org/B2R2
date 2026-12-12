@@ -51,3 +51,11 @@ module TemplatedControl =
   /// Sets the font size.
   let fontSize (value: float): IAttr<#TemplatedControl> =
     Attr.property TemplatedControl.FontSizeProperty value
+
+  /// Sets the font weight.
+  let fontWeight value: IAttr<#TemplatedControl> =
+    Attr.property TemplatedControl.FontWeightProperty value
+
+  /// Sets the border brush, given as a brush or as a color.
+  let inline borderBrush value: IAttr<#TemplatedControl> =
+    Attr.property TemplatedControl.BorderBrushProperty (Conversion.brush value)

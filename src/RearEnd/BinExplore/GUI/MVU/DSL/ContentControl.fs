@@ -33,3 +33,7 @@ module ContentControl =
   /// Sets the content, given as a string or as a view.
   let inline content value: IAttr<#ContentControl> =
     Attr.content ContentControl.ContentProperty (Conversion.content value)
+
+  /// Sets the horizontal alignment of the content.
+  let horizontalContentAlignment value: IAttr<#ContentControl> =
+    Attr.property ContentControl.HorizontalContentAlignmentProperty value

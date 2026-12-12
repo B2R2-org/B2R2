@@ -28,6 +28,7 @@ open Avalonia.Controls
 open Avalonia.LogicalTree
 open Avalonia.Media
 open Avalonia.Threading
+open Avalonia.VisualTree
 open Microsoft.VisualStudio.TestTools.UnitTesting
 open B2R2.RearEnd.BinExplore
 open B2R2.RearEnd.BinExplore.GUI
@@ -41,16 +42,16 @@ type ViewTests() =
   static let inspect (view: IView) (find: HostControl -> 'T) =
     let host = HostControl()
     host.Update(Some view)
-    let window = Window(Content = host)
+    let window = Window(Width = 400.0, Height = 600.0, Content = host)
     window.Show()
     Dispatcher.UIThread.RunJobs()
     let found = find host
     window.Close()
     found
 
-  /// Returns the texts that the host shows.
+  /// Returns the texts that the host shows, including those of list items.
   static let texts (host: HostControl) =
-    host.GetLogicalDescendants()
+    host.GetVisualDescendants()
     |> Seq.choose (function
       | :? TextBlock as block -> Some block.Text
       | _ -> None)
@@ -61,22 +62,13 @@ type ViewTests() =
     host.GetLogicalDescendants()
     |> Seq.exists (fun control -> control.GetType().Name = typeName)
 
-  /// Returns a model whose one pane has the given tabs open, the first of them
-  /// active, along with the ID of the pane.
-  static let withTabs tabs =
-    let model = Model.create Dark []
-    let paneID = model.RootPane.ID
-    let openTabs pane =
-      { pane with OpenTabs = tabs; ActiveTab = List.tryHead tabs }
-    Model.mapPaneByID paneID openTabs model, paneID
-
   [<TestMethod>]
   member _.``The tab strip shows the title of each open tab``() =
     let shown =
       Headless.Run(fun () ->
         let binaryID = BinaryID.Create()
         let tabs = [ Tab.ofLinearView binaryID; Tab.ofHexdump binaryID ]
-        let model, paneID = withTabs tabs
+        let model, paneID = GUIModels.withTabs tabs
         inspect (WorkspaceTabs.view paneID model ignore) texts)
     CollectionAssert.IsSubsetOf([| "Linear View"; "Hexdump" |], shown)
 
@@ -91,3 +83,29 @@ type ViewTests() =
           color, showsControl "HexOverviewLayer" host))
     Assert.AreEqual(Color.Parse model.Theme.Panel.Background, background)
     Assert.AreEqual(true, hasLayer)
+
+  [<TestMethod>]
+  member _.``Only an expanded section shows its details``() =
+    let section = GUIModels.textSection
+    let detailsShown expanded =
+      let model =
+        GUIModels.withBinary (fun binary ->
+          { binary with
+              Sections = [ section ]
+              ExpandedSections =
+                if expanded then set [ section.Address ] else Set.empty })
+      Headless.Run(fun () -> inspect (SectionList.view model ignore) texts)
+      |> Array.contains "Permission"
+    let shown = [ detailsShown true; detailsShown false ]
+    Assert.AreEqual<bool list>([ true; false ], shown)
+
+  [<TestMethod>]
+  member _.``The function list shows each function through its template``() =
+    let items = GUIModels.functionItems ()
+    Assert.AreNotEqual(0, List.length items)
+    let model =
+      GUIModels.withBinary (fun binary -> { binary with Functions = items })
+    let shown =
+      Headless.Run(fun () -> inspect (FunctionList.view model ignore) texts)
+    let prefixes = items |> List.map (fun item -> $"{item.Address:X}: ")
+    CollectionAssert.IsSubsetOf(Array.ofList prefixes, shown)

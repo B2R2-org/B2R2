@@ -41,3 +41,7 @@ module InputElement =
   /// Sets whether the element takes part in hit testing.
   let isHitTestVisible (value: bool): IAttr<#InputElement> =
     Attr.property InputElement.IsHitTestVisibleProperty value
+
+  /// Calls the function when the element is tapped twice.
+  let onDoubleTapped func: IAttr<#InputElement> =
+    Attr.routedEvent InputElement.DoubleTappedEvent func

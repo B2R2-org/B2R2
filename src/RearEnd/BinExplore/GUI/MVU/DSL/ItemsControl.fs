@@ -26,6 +26,7 @@ namespace B2R2.RearEnd.BinExplore.GUI.MVU.DSL
 
 open System.Collections
 open Avalonia.Controls
+open Avalonia.Controls.Templates
 open B2R2.RearEnd.BinExplore.GUI.MVU
 
 /// Provides the attributes of items controls.
@@ -34,3 +35,11 @@ module ItemsControl =
   /// Sets the items to the objects of the views.
   let viewItems views: IAttr<#ItemsControl> =
     Attr.children "Items" (fun control -> control.Items :> IList) views
+
+  /// Sets the items to show through the item template.
+  let dataItems (items: IEnumerable): IAttr<#ItemsControl> =
+    Attr.property ItemsControl.ItemsSourceProperty items
+
+  /// Sets the template that shows each item.
+  let itemTemplate (template: IDataTemplate): IAttr<#ItemsControl> =
+    Attr.property ItemsControl.ItemTemplateProperty template

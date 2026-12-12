@@ -243,7 +243,9 @@ let private workspaceView tokenContextProvider model dispatch =
       Grid.create [
         Grid.column 1
         Grid.children [
-          NavigationPanel.view model dispatch
+          MVUBridge.create [
+            MVUBridge.view (NavigationPanel.view model dispatch)
+          ]
         ]
       ]
       GridSplitter.create [

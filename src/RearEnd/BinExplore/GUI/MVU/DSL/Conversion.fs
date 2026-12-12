@@ -25,6 +25,7 @@
 namespace B2R2.RearEnd.BinExplore.GUI.MVU.DSL
 
 open Avalonia
+open Avalonia.Controls
 open Avalonia.Media
 open Avalonia.Media.Immutable
 open B2R2.RearEnd.BinExplore.GUI.MVU
@@ -66,6 +67,25 @@ type Conversion =
 
   /// Returns the brush as it is.
   static member Brush(value: IBrush) = value
+
+  /// Converts the radius of all four corners to a corner radius.
+  static member CornerRadius(value: float) = CornerRadius value
+
+  /// Returns the corner radius as it is.
+  static member CornerRadius(value: CornerRadius) = value
+
+  /// Converts a definition such as "Auto,*" to column definitions.
+  static member ColumnDefinitions(value: string) =
+    ColumnDefinitions.Parse value
+
+  /// Returns the column definitions as they are.
+  static member ColumnDefinitions(value: ColumnDefinitions) = value
+
+  /// Converts a definition such as "Auto,*" to row definitions.
+  static member RowDefinitions(value: string) = RowDefinitions.Parse value
+
+  /// Returns the row definitions as they are.
+  static member RowDefinitions(value: RowDefinitions) = value
 
   /// Converts the name of a font family to the family.
   static member FontFamily(value: string) = FontFamily value
@@ -111,3 +131,28 @@ module Conversion =
 
   /// Converts the value to content.
   let inline content value = contentWith Unchecked.defaultof<Conversion> value
+
+  /// Converts the value with the corner radius conversions of the witness.
+  let inline cornerRadiusWith (_: ^W) (value: ^T) =
+    ((^W or ^T): (static member CornerRadius: ^T -> CornerRadius) value)
+
+  /// Converts the value to a corner radius.
+  let inline cornerRadius value =
+    cornerRadiusWith Unchecked.defaultof<Conversion> value
+
+  /// Converts the value with the column conversions of the witness.
+  let inline columnDefinitionsWith (_: ^W) (value: ^T) =
+    ((^W or ^T): (static member ColumnDefinitions: ^T -> ColumnDefinitions)
+      value)
+
+  /// Converts the value to column definitions.
+  let inline columnDefinitions value =
+    columnDefinitionsWith Unchecked.defaultof<Conversion> value
+
+  /// Converts the value with the row conversions of the witness.
+  let inline rowDefinitionsWith (_: ^W) (value: ^T) =
+    ((^W or ^T): (static member RowDefinitions: ^T -> RowDefinitions) value)
+
+  /// Converts the value to row definitions.
+  let inline rowDefinitions value =
+    rowDefinitionsWith Unchecked.defaultof<Conversion> value

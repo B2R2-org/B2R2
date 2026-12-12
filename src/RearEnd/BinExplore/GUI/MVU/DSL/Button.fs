@@ -53,3 +53,25 @@ module Button =
 
   /// Calls the function when the button is clicked.
   let onClick func = Attr.routedEvent Button.ClickEvent func
+
+  /// Sets the flyout to the object of the view.
+  let flyout view = Attr.child Button.FlyoutProperty view
+
+  /// Sets the height.
+  let height value = Layoutable.height value
+
+  /// Sets the horizontal alignment.
+  let horizontalAlignment value = Layoutable.horizontalAlignment value
+
+  /// Sets the horizontal alignment of the content.
+  let horizontalContentAlignment value =
+    ContentControl.horizontalContentAlignment value
+
+  /// Sets the border brush.
+  let inline borderBrush value = TemplatedControl.borderBrush value
+
+  /// Sets the font weight.
+  let fontWeight value = TemplatedControl.fontWeight value
+
+  /// Docks the button in its dock panel.
+  let dock value = DockPanel.dock value

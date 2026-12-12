@@ -33,3 +33,7 @@ module Visual =
   /// Sets whether the visual clips its content to its bounds.
   let clipToBounds (value: bool): IAttr<#Visual> =
     Attr.property Visual.ClipToBoundsProperty value
+
+  /// Sets whether the visual is shown.
+  let isVisible (value: bool): IAttr<#Visual> =
+    Attr.property Visual.IsVisibleProperty value

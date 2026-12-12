@@ -57,3 +57,8 @@ module Attr =
   /// Calls the function with each occurrence of the routed event.
   let routedEvent (event: RoutedEvent<'Arg>) func: IAttr<'View> =
     AttrBuilder<'View>.CreateSubscription(event, func)
+
+  /// Calls the function with each new value of the Avalonia property, but not
+  /// with the value it has when the subscription starts.
+  let changed (prop: AvaloniaProperty<'Value>) func: IAttr<'View> =
+    AttrBuilder<'View>.CreateSubscription(prop, func)

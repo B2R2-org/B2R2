@@ -32,24 +32,31 @@ open System.Threading
 open Avalonia
 open Avalonia.Interactivity
 
-/// Gives a value to an Avalonia property of the object.
+/// Gives a value to a property of the object, which the setter sets and the
+/// reset function takes back. The value is set again only if the comparer, or
+/// equality if there is none, finds that it changed.
 type private PropertyAttr<'View, 'Value>
-  (property: AvaloniaProperty, value: 'Value, isSame) =
+  (key: obj, value: 'Value, set, reset: AvaloniaObject -> unit, comparer) =
+  let isSame (a: 'Value) b =
+    match comparer with
+    | ValueSome comparer -> comparer (a, b)
+    | ValueNone -> box a = box b
+
   member _.Value = value
 
   interface IAttr<'View> with
-    member _.Key = property
+    member _.Key = key
 
-    member _.Apply target = target.SetValue(property, box value) |> ignore
+    member _.Apply target = set target value
 
     member _.Update(target, last) =
       match last with
       | :? PropertyAttr<'View, 'Value> as last when isSame last.Value value ->
         ()
       | _ ->
-        target.SetValue(property, box value) |> ignore
+        set target value
 
-    member _.Reset target = target.ClearValue property
+    member _.Reset target = reset target
 
 /// Gives the object of a view to an Avalonia property of the object, as its
 /// one piece of content.
@@ -153,11 +160,21 @@ type AttrBuilder<'View> =
   /// Gives the value to the Avalonia property. The value is set again only if
   /// the comparer, or equality if there is none, finds that it changed.
   static member CreateProperty<'Value>(property, value: 'Value, comparer) =
-    let isSame =
-      match comparer with
-      | ValueSome comparer -> fun a b -> comparer (a, b)
-      | ValueNone -> fun a b -> box a = box b
-    PropertyAttr<'View, 'Value>(property, value, isSame) :> IAttr<'View>
+    let property: AvaloniaProperty = property
+    let set (target: AvaloniaObject) value =
+      target.SetValue(property, box value) |> ignore
+    let reset (target: AvaloniaObject) = target.ClearValue property
+    let key = property :> obj
+    PropertyAttr<'View, 'Value>(key, value, set, reset, comparer)
+    :> IAttr<'View>
+
+  /// Gives the value to the instance property of the given name, through the
+  /// setter, and the value that the factory makes once the next view drops it.
+  static member CreateProperty(name: string, value, setter, factory, comparer) =
+    let set (target: AvaloniaObject) value =
+      setter (box target :?> 'View, value)
+    let reset target = set target (factory ())
+    PropertyAttr<'View, _>(name, value, set, reset, comparer) :> IAttr<'View>
 
   /// Gives the object of the view, if any, to the Avalonia property.
   static member CreateContentSingle(property, view) =

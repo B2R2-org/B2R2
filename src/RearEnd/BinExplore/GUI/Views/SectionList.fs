@@ -28,10 +28,10 @@ module B2R2.RearEnd.BinExplore.GUI.SectionList
 open Avalonia.Controls
 open Avalonia.Layout
 open Avalonia.Media
-open Avalonia.FuncUI.DSL
-open Avalonia.FuncUI.Types
 open B2R2
 open B2R2.FrontEnd.BinFile
+open B2R2.RearEnd.BinExplore.GUI.MVU
+open B2R2.RearEnd.BinExplore.GUI.MVU.DSL
 
 let private panelHeaderView model =
   Border.create [

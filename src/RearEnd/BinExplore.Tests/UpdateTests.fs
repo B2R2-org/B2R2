@@ -25,24 +25,14 @@
 namespace B2R2.RearEnd.BinExplore.Tests
 
 open Microsoft.VisualStudio.TestTools.UnitTesting
-open B2R2.RearEnd.BinExplore
 open B2R2.RearEnd.BinExplore.GUI
 
 [<TestClass>]
 type UpdateTests() =
-  /// Returns a model that has one binary open and selected.
-  static let withBinary () =
-    let info =
-      { BinaryID = BinaryID.Create()
-        Target = { Path = "/bin/ls"; Slice = None } }
-    let model = Model.create Dark []
-    { model with
-        Binaries = Map.ofList [ info.BinaryID, BinaryModel.init info ]
-        SelectedBinaryID = Some info.BinaryID }
-
   [<TestMethod>]
   member _.``A section toggled twice is folded again``() =
-    let opened, _ = Update.toggleSection (withBinary ()) 0x1000UL
+    let model = GUIModels.withBinary id
+    let opened, _ = Update.toggleSection model 0x1000UL
     let closed, _ = Update.toggleSection opened 0x1000UL
     Assert.AreEqual<Set<uint64>>(set [ 0x1000UL ], opened.ExpandedSections)
     Assert.AreEqual<Set<uint64>>(Set.empty, closed.ExpandedSections)
