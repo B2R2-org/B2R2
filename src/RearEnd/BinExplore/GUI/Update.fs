@@ -34,12 +34,13 @@ open B2R2
 open B2R2.Collections
 open B2R2.FrontEnd.BinFile
 open B2R2.RearEnd.BinExplore
+open B2R2.RearEnd.BinExplore.GUI.MVU
 open B2R2.RearEnd.Visualization
 
 let private dispatchOnUi dispatch msg =
   Dispatcher.UIThread.Post(fun () -> dispatch msg)
 
-let private cmdOfSub sub: Elmish.Cmd<Message> = [ sub ]
+let private cmdOfSub sub: Cmd<Message> = [ sub ]
 
 let private getBinarySource (arbiter: Arbiter<_, _>) (model: Model) =
   match model.SelectedBinaryID with
@@ -49,7 +50,7 @@ let private getBinarySource (arbiter: Arbiter<_, _>) (model: Model) =
     { new IBinarySource<_, _> with
         member _.GetBinaryBrew() = Error "No binary is selected." }
 
-let private deferHexdumpScrollCmd tabID offsetY: Elmish.Cmd<Message> =
+let private deferHexdumpScrollCmd tabID offsetY: Cmd<Message> =
   cmdOfSub (fun dispatch ->
     Dispatcher.UIThread.Post(
       (fun () ->
@@ -124,11 +125,11 @@ let private startLoad arbiter model (request: BinaryLoad) =
 
 let private startNextBinaryLoad arbiter (model: Model) =
   if model.BinaryLoads |> List.exists isUnderway then
-    model, Elmish.Cmd.none
+    model, Cmd.none
   else
     match model.BinaryLoads |> List.tryFind (fun r -> r.State = Queued) with
     | Some request -> startLoad arbiter model request
-    | None -> model, Elmish.Cmd.none
+    | None -> model, Cmd.none
 
 let private growBinaryList (model: Model) =
   let count = model.BinaryOrder.Length + model.BinaryLoads.Length
@@ -188,15 +189,15 @@ let openBinaries arbiter model paths =
     match tryFindExistingBinary model paths with
     | Some binary ->
       let model = rememberTarget binary.Info.Target model
-      model, Elmish.Cmd.ofMsg (Message.SelectBinary binary.Info.BinaryID)
+      model, Cmd.ofMsg (Message.SelectBinary binary.Info.BinaryID)
     | None ->
-      model, Elmish.Cmd.none
+      model, Cmd.none
   let model = List.fold enqueueBinary model paths
   let model, loadCmd =
     { model with StatusMessage = None }
     |> growBinaryList
     |> startNextBinaryLoad arbiter
-  model, Elmish.Cmd.batch [ selectCmd; loadCmd ]
+  model, Cmd.batch [ selectCmd; loadCmd ]
 
 let private tryFindOpenRecent (model: Model) (recent: RecentBinary) =
   model.Binaries.Values |> Seq.tryFind (fun binary ->
@@ -219,7 +220,7 @@ let openRecentBinary arbiter model (recent: RecentBinary) =
     openBinaries arbiter model [ recent.FilePath ]
   | Some _, Some binary ->
     let model = rememberBinaries [ recent ] model
-    model, Elmish.Cmd.ofMsg (Message.SelectBinary binary.Info.BinaryID)
+    model, Cmd.ofMsg (Message.SelectBinary binary.Info.BinaryID)
   | Some _, None ->
     enqueueRecent arbiter model recent
 
@@ -257,7 +258,7 @@ let dismissBinaryLoad (model: Model) requestID =
         request.RequestID <> requestID
       | _ ->
         true)
-  { model with BinaryLoads = loads }, Elmish.Cmd.none
+  { model with BinaryLoads = loads }, Cmd.none
 
 (* An answer for a load no longer waiting on one, as a load canceled while the
    file was being looked at is, is dropped. *)
@@ -277,7 +278,7 @@ let binaryTargetResolved arbiter (model: Model) requestID resolution =
         { request with State = BinaryLoadState.LoadFailed reason })
       |> startNextBinaryLoad arbiter
   else
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let chooseSlice arbiter model requestID slice =
   updateLoad model requestID (fun request ->
@@ -320,7 +321,7 @@ let private ensureLinearAnalysis arbiter (model: Model) id =
         source request binary.Sections model.Theme.Font.Monospace.FontSize
     model, cmd
   | _ ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let private mkText typeface fontSize text =
   FormattedText(
@@ -573,7 +574,7 @@ let private activateLoadedBinary arbiter (model: Model) id =
       | _ -> model
     ensureLinearAnalysis arbiter model id
   | None ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let initializeSession (arbiter: Arbiter<_, _>) model =
   let snapshot = arbiter.GetSessionSnapshot()
@@ -595,12 +596,12 @@ let initializeSession (arbiter: Arbiter<_, _>) model =
   let model = rememberBinaries opened model
   match snapshot.CurrentBinaryID with
   | Some id -> activateLoadedBinary arbiter model id
-  | None -> model, Elmish.Cmd.none
+  | None -> model, Cmd.none
 
 /// Opens the given files once the session is shown.
 let openOnStart paths (model: Model, cmd) =
   if List.isEmpty paths then model, cmd
-  else model, Elmish.Cmd.batch [ cmd; Elmish.Cmd.ofMsg (OpenBinaries paths) ]
+  else model, Cmd.batch [ cmd; Cmd.ofMsg (OpenBinaries paths) ]
 
 let private isActiveBinaryLoad (model: Model) requestID =
   model.BinaryLoads |> List.exists (fun request ->
@@ -628,9 +629,9 @@ let openBinaryCompleted arbiter model requestID (info: BinaryInfo) =
     let model = rememberTarget info.Target model
     let model, analysisCmd = activateLoadedBinary arbiter model id
     let model, loadCmd = startNextBinaryLoad arbiter model
-    model, Elmish.Cmd.batch [ analysisCmd; loadCmd ]
+    model, Cmd.batch [ analysisCmd; loadCmd ]
   else
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let openBinaryFailed arbiter model requestID reason =
   if isActiveBinaryLoad model requestID then
@@ -642,7 +643,7 @@ let openBinaryFailed arbiter model requestID reason =
           request)
     { model with BinaryLoads = loads } |> startNextBinaryLoad arbiter
   else
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let closeWorkspace (arbiter: Arbiter<_, _>) (model: Model) =
   arbiter.CloseSession()
@@ -658,7 +659,7 @@ let closeWorkspace (arbiter: Arbiter<_, _>) (model: Model) =
       CFGIsPanning = false
       CFGPressedPointer = None
       CFGPanPointer = None
-      StatusMessage = None }, Elmish.Cmd.none
+      StatusMessage = None }, Cmd.none
 
 let private tryGetSelectedFileOffsetRange selection =
   let startOffset = min selection.Anchor selection.Caret
@@ -772,9 +773,9 @@ let linearAnalysisCompleted arbiter model request doc state =
         syncOffsetSnapshotWithActiveTab arbiter model
       else
         model
-    model, Elmish.Cmd.none
+    model, Cmd.none
   | _ ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let linearAnalysisFailed (model: Model) request reason =
   let request: AnalysisRequest = request
@@ -784,9 +785,9 @@ let linearAnalysisFailed (model: Model) request reason =
     Model.mapBinary request.BinaryID (fun binary ->
       { binary with
           LinearRequest = None
-          LinearError = Some reason }) model, Elmish.Cmd.none
+          LinearError = Some reason }) model, Cmd.none
   | _ ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let private replaceTabByID tabID newTab oldTab =
   if oldTab.ID = tabID then newTab else oldTab
@@ -829,9 +830,9 @@ let openHexdumpTab arbiter (model: Model) =
     Model.mapSelectedBinary (fun binary ->
       { binary with Hexdump = Some(activateHexdumpView model hexdump) }) model
     |> activateOrOpenTab Tab.isHexdump Tab.ofHexdump
-    |> syncOffsetSnapshotWithActiveTab arbiter, Elmish.Cmd.none
+    |> syncOffsetSnapshotWithActiveTab arbiter, Cmd.none
   | None ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let openLinearViewTab arbiter (model: Model) =
   match model.SelectedBinaryID with
@@ -848,7 +849,7 @@ let openLinearViewTab arbiter (model: Model) =
     activateOrOpenTab Tab.isLinearView Tab.ofLinearView model
     |> syncOffsetSnapshotWithActiveTab arbiter, cmd
   | None ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let private mapCFGTabState newState (tab: Tab) =
   match tab.Content with
@@ -896,7 +897,7 @@ let private updateHexdumpState arbiter (model: Model) update =
 let private updateHexViewState arbiter (model: Model) updateView =
   updateHexdumpState arbiter model (fun hexdump ->
     let view = updateView hexdump.View
-    { hexdump with View = view }), Elmish.Cmd.none
+    { hexdump with View = view }), Cmd.none
 
 let private syncHexViewportWithLinear (model: Model) =
   match model.LinearDocument, model.LinearViewState, model.Hexdump with
@@ -965,7 +966,7 @@ let private recomputeHexViewLayout arbiter (model: Model) updateView =
       { nextView with
           ScrollRow = nextScrollRow
           ScrollOffsetY = float nextScrollRow * nextView.RowHeight }
-    { hexdump with View = view }), Elmish.Cmd.none
+    { hexdump with View = view }), Cmd.none
 
 let private resizeOpenedHexdumpTab arbiter (model: Model) paneID width height =
   let containsHexdumpTab pane =
@@ -1073,10 +1074,10 @@ let private jumpHexdump (model: Model) byteIndex length =
       | Some tab when hasHexdumpTab && abs pendingDelta > 0.5 ->
         deferHexdumpScrollCmd tab.ID targetOffsetY
       | _ ->
-        Elmish.Cmd.none
+        Cmd.none
     model, cmd
   | _ ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let private jumpHexdumpToOffset arbiter model (offset: uint64) =
   updateHexdumpState arbiter model (fun hexdump ->
@@ -1210,13 +1211,13 @@ let setTopFileOffset arbiter (model: Model) offset =
     | None ->
       model
   syncLinearWithFileOffset model (int offset)
-  |> syncOffsetSnapshotWithActiveTab arbiter, Elmish.Cmd.none
+  |> syncOffsetSnapshotWithActiveTab arbiter, Cmd.none
 
 let updateHexdump arbiter (model: Model) msg =
   match msg with
   | SetHighlightSpans spans ->
     updateHexdumpState arbiter model (fun hexdump ->
-      { hexdump with HighlightSpans = spans }), Elmish.Cmd.none
+      { hexdump with HighlightSpans = spans }), Cmd.none
   | ChangeFontSize delta when abs delta > 0.0 ->
     recomputeHexViewLayout arbiter model (fun viewState ->
       let fontSize = clampHexdumpFontSize (viewState.FontSize + delta)
@@ -1240,27 +1241,27 @@ let updateHexdump arbiter (model: Model) msg =
   | HandleScrollChanged(offsetY, deltaY) ->
     let currentGuard = getActiveHexScrollGuard model
     if Double.IsNaN offsetY then
-      model, Elmish.Cmd.none
+      model, Cmd.none
     else
       match currentGuard with
       | IgnoreNextProgrammatic _ when abs deltaY <= 0.0 ->
-        model, Elmish.Cmd.none
+        model, Cmd.none
       | IgnoreNextProgrammatic _ ->
         updateHexdumpState arbiter model (fun hexdump ->
-          syncHexScrollOffset hexdump offsetY NoScrollGuard), Elmish.Cmd.none
+          syncHexScrollOffset hexdump offsetY NoScrollGuard), Cmd.none
       | IgnoreNextEcho _ when abs deltaY <= 0.0 ->
-        model, Elmish.Cmd.none
+        model, Cmd.none
       | IgnoreNextEcho _ ->
         updateHexdumpState arbiter model (fun hexdump ->
-          syncHexScrollOffset hexdump offsetY NoScrollGuard), Elmish.Cmd.none
+          syncHexScrollOffset hexdump offsetY NoScrollGuard), Cmd.none
       | _ ->
         updateHexdumpState arbiter model (fun hexdump ->
-          syncHexScrollOffset hexdump offsetY NoScrollGuard), Elmish.Cmd.none
+          syncHexScrollOffset hexdump offsetY NoScrollGuard), Cmd.none
   | SetScrollOffset(offsetY) ->
     let updateState =
       updateHexdumpState arbiter model (fun hexdump ->
         syncHexScrollOffset hexdump offsetY hexdump.View.ScrollGuard)
-    updateState, Elmish.Cmd.none
+    updateState, Cmd.none
   | ScrollRows(delta) ->
     updateHexdumpState arbiter model (fun hexdump ->
       let viewState = hexdump.View
@@ -1271,9 +1272,9 @@ let updateHexdump arbiter (model: Model) msg =
             ScrollRow = scrollRow
             ScrollOffsetY = float scrollRow * rowHeight
             ScrollGuard = NoScrollGuard }
-      { hexdump with View = view }), Elmish.Cmd.none
+      { hexdump with View = view }), Cmd.none
   | SetSelection selection ->
-    setHexdumpSelection arbiter model selection, Elmish.Cmd.none
+    setHexdumpSelection arbiter model selection, Cmd.none
   | StartSelection byteIndex ->
     updateHexdumpState arbiter model (fun hexdump ->
       match clampHexByteIndex hexdump byteIndex with
@@ -1282,7 +1283,7 @@ let updateHexdump arbiter (model: Model) msg =
             Selection = Some { Anchor = byteIndex; Caret = byteIndex }
             View = { hexdump.View with IsSelecting = true } }
       | None ->
-        hexdump), Elmish.Cmd.none
+        hexdump), Cmd.none
   | UpdateSelection byteIndex ->
     updateHexdumpState arbiter model (fun hexdump ->
       match hexdump.View.IsSelecting,
@@ -1295,12 +1296,12 @@ let updateHexdump arbiter (model: Model) msg =
         { hexdump with
             Selection = Some { Anchor = byteIndex; Caret = byteIndex } }
       | _ ->
-        hexdump), Elmish.Cmd.none
+        hexdump), Cmd.none
   | EndSelection ->
     let updateState =
       updateHexdumpState arbiter model (fun hexdump ->
         { hexdump with View = { hexdump.View with IsSelecting = false } })
-    updateState, Elmish.Cmd.none
+    updateState, Cmd.none
   | SetHoveredByte byteIndex ->
     updateHexViewState arbiter model (fun viewState ->
       let hovered =
@@ -1309,16 +1310,16 @@ let updateHexdump arbiter (model: Model) msg =
         | _ -> None
       { viewState with HoveredByte = hovered })
   | _ ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let updateLinear arbiter (model: Model) msg =
   match msg with
   | LinearPaneMessage.HandleScrollChanged(offsetY, _) ->
     updateLinearViewState arbiter model (fun _ viewState ->
-      { viewState with ScrollOffsetY = offsetY }), Elmish.Cmd.none
+      { viewState with ScrollOffsetY = offsetY }), Cmd.none
   | LinearPaneMessage.SetScrollOffset offsetY ->
     updateLinearViewState arbiter model (fun _ viewState ->
-      { viewState with ScrollOffsetY = offsetY }), Elmish.Cmd.none
+      { viewState with ScrollOffsetY = offsetY }), Cmd.none
   | LinearPaneMessage.ChangeFontSize delta when abs delta > 0.0 ->
     updateLinearViewState arbiter model (fun doc linearViewState ->
       let topIndex, _ = LinearViewState.findVisibleRange 0.0 linearViewState
@@ -1336,16 +1337,16 @@ let updateLinear arbiter (model: Model) msg =
       { nextState with
           ScrollOffsetY =
             LinearViewState.itemTop nextState topIndex
-            + max 0.0 topItemOffset }), Elmish.Cmd.none
+            + max 0.0 topItemOffset }), Cmd.none
   | LinearPaneMessage.UpdateFontMetrics(charWidth, rowHeight)
     when charWidth > 0.0 && rowHeight > 0.0 ->
     updateLinearViewState arbiter model (fun doc linearViewState ->
       { linearViewState with
           CharWidth = charWidth
           RowHeight = rowHeight }
-      |> LinearViewState.rebuildUniformLayout rowHeight doc), Elmish.Cmd.none
+      |> LinearViewState.rebuildUniformLayout rowHeight doc), Cmd.none
   | _ ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let private getCFG source (request: CFGRequest) (cw, ch) =
   match request.Kind with
@@ -1380,7 +1381,7 @@ let private startCFGLoad arbiter model tab kind =
     let model = replaceTabReferences model tab
     model, loadCFGCmd arbiter request (measureMaxCharSize model)
   | _ ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let private startLoadIfNeeded arbiter tab (model: Model) =
   match tab.Content with
@@ -1390,7 +1391,7 @@ let private startLoadIfNeeded arbiter tab (model: Model) =
     let tab = refreshCFGTabMinimap model tab
     let model =
       replaceTabReferences model tab |> syncOffsetSnapshotWithActiveTab arbiter
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let private openCFGTabForBinary arbiter model fnItem id =
   let tab = Tab.ofFunctionItem id fnItem
@@ -1412,7 +1413,7 @@ let private openCFGTabForBinary arbiter model fnItem id =
 let openCFGTab arbiter (model: Model) fnItem =
   match model.SelectedBinaryID with
   | Some id -> openCFGTabForBinary arbiter model fnItem id
-  | None -> model, Elmish.Cmd.none
+  | None -> model, Cmd.none
 
 let private pinCFGTabForBinary arbiter model fnItem id =
   let tab = Tab.ofFunctionItem id fnItem
@@ -1437,7 +1438,7 @@ let private pinCFGTabForBinary arbiter model fnItem id =
 let pinCFGTab arbiter (model: Model) fnItem =
   match model.SelectedBinaryID with
   | Some id -> pinCFGTabForBinary arbiter model fnItem id
-  | None -> model, Elmish.Cmd.none
+  | None -> model, Cmd.none
 
 let private isPaneEmpty pane =
   pane.ActiveTab.IsNone
@@ -1495,9 +1496,9 @@ let closeTab arbiter (model: Model) paneID tabID =
           DraggingTab = dragging }
     |> normalizePaneModel
     |> Model.followFocusedTab
-    |> syncOffsetSnapshotWithActiveTab arbiter, Elmish.Cmd.none
+    |> syncOffsetSnapshotWithActiveTab arbiter, Cmd.none
   | None ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let switchTab arbiter (model: Model) paneID tabID =
   let model = { model with FocusedPaneID = Some paneID }
@@ -1521,15 +1522,15 @@ let switchTab arbiter (model: Model) paneID tabID =
       (fun pane -> { pane with ActiveTab = Some tab }) model) tab
     |> Model.followFocusedTab
     |> syncOffsetSnapshotWithActiveTab arbiter
-    |> syncViewsWithActiveCFGIfEnabled arbiter, Elmish.Cmd.none
+    |> syncViewsWithActiveCFGIfEnabled arbiter, Cmd.none
   | None ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let setSyncEnabled (arbiter: Arbiter<_, _>) (model: Model) enabled =
   let model =
     Model.mapSelectedBinary (fun b -> { b with SyncEnabled = enabled }) model
-  if enabled then syncViewsWithActiveCFGIfEnabled arbiter model, Elmish.Cmd.none
-  else model, Elmish.Cmd.none
+  if enabled then syncViewsWithActiveCFGIfEnabled arbiter model, Cmd.none
+  else model, Cmd.none
 
 let selectBinary arbiter (model: Model) id =
   if Map.containsKey id model.Binaries then
@@ -1538,22 +1539,22 @@ let selectBinary arbiter (model: Model) id =
     | Some tab when tab.BinaryID = id ->
       let paneID = Model.getFocusedPaneID model
       let model, switchCmd = switchTab arbiter model paneID tab.ID
-      model, Elmish.Cmd.batch [ cmd; switchCmd ]
+      model, Cmd.batch [ cmd; switchCmd ]
     | _ ->
       model, cmd
   else
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let setBinaryListExpanded model expanded =
-  { model with BinaryListExpanded = expanded }, Elmish.Cmd.none
+  { model with BinaryListExpanded = expanded }, Cmd.none
 
 let setBinaryListHeight model height =
   if Double.IsFinite height then
     let model =
       { model with BinaryListHeight = Some(max 56.0 (min 300.0 height)) }
-    model, Elmish.Cmd.none
+    model, Cmd.none
   else
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let startTabDrag (model: Model) paneID tabID =
   let model = { model with FocusedPaneID = Some paneID }
@@ -1561,9 +1562,9 @@ let startTabDrag (model: Model) paneID tabID =
   | Some tab ->
     let updatedModel =
       { model with DraggingTab = Some { SourcePaneID = paneID; Tab = tab } }
-    updatedModel, Elmish.Cmd.none
+    updatedModel, Cmd.none
   | None ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let private findTwoTabs (model: Model) paneID tabID1 tabID2 =
   let tabs =
@@ -1598,15 +1599,15 @@ let reorderTab (model: Model) paneID draggedTabID targetTabID =
         (fun pane -> { pane with OpenTabs = reorderedTabs })
         { model with
             DraggingTab = Some { SourcePaneID = paneID; Tab = draggedTab } }
-    focus, Elmish.Cmd.none
+    focus, Cmd.none
   | None ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let endTabDrag (model: Model) =
   if model.DraggingTab.IsSome then
-    { model with DraggingTab = None }, Elmish.Cmd.none
+    { model with DraggingTab = None }, Cmd.none
   else
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let registerCustomTheme model themeId theme =
   let customThemes = model.CustomThemes |> Map.add themeId theme
@@ -1616,7 +1617,7 @@ let registerCustomTheme model themeId theme =
     | _ -> model.Theme
   { model with
       CustomThemes = customThemes
-      Theme = currentTheme }, Elmish.Cmd.none
+      Theme = currentTheme }, Cmd.none
 
 let private applyThemeVariant (window: Window) mode =
   match mode with
@@ -1640,17 +1641,17 @@ let setThemeMode window arbiter model mode =
   { model with
       ThemeMode = mode
       Theme = theme
-      Binaries = binaries }, Elmish.Cmd.none
+      Binaries = binaries }, Cmd.none
 
 let updateFunctionFilter model text =
   let model =
     Model.mapSelectedBinary (fun b -> { b with FunctionFilter = text }) model
-  model, Elmish.Cmd.none
+  model, Cmd.none
 
 let selectWorkspacePanel model panel =
   let model =
     Model.mapSelectedBinary (fun b -> { b with WorkspacePanel = panel }) model
-  model, Elmish.Cmd.none
+  model, Cmd.none
 
 let private findTopNodeAndBounds (cfg: VisGraph) =
   let vs = cfg.Vertices
@@ -1730,17 +1731,17 @@ let loadCFGCompleted arbiter model request cfg =
         |> syncViewsWithActiveCFGIfEnabled arbiter
       | _ ->
         model
-    model, Elmish.Cmd.none
+    model, Cmd.none
   | _ ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let loadCFGFailed (model: Model) request _reason =
   match Model.tryFindTab model request.TabID with
   | Some(_, _, tab, _) when isPendingCFG request tab ->
     let tab = mapCFGTabState NotLoaded tab
-    replaceTabReferences model tab, Elmish.Cmd.none
+    replaceTabReferences model tab, Cmd.none
   | _ ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let private updateCFGViewState target update =
   match target.Content with
@@ -1783,9 +1784,9 @@ let setCFGZoom (model: Model) delta mouseX mouseY =
           PanX = clampedPanX
           PanY = clampedPanY }
     let tab = updateCFGViewState tab update
-    replaceTabReferences model tab, Elmish.Cmd.none
+    replaceTabReferences model tab, Cmd.none
   | _ ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let [<Literal>] private CFGPanStartThresholdSquared = 16.0
 
@@ -1793,7 +1794,7 @@ let startCFGPan (model: Model) x y =
   { model with
       CFGIsPanning = false
       CFGPressedPointer = Some(x, y)
-      CFGPanPointer = None }, Elmish.Cmd.none
+      CFGPanPointer = None }, Cmd.none
 
 let moveCFGPan (model: Model) x y space =
   match model.CFGPressedPointer, model.ActiveTab with
@@ -1801,11 +1802,11 @@ let moveCFGPan (model: Model) x y space =
     let dx = x - pressedX
     let dy = y - pressedY
     if dx * dx + dy * dy < CFGPanStartThresholdSquared then
-      model, Elmish.Cmd.none
+      model, Cmd.none
     else
       { model with
           CFGIsPanning = true
-          CFGPanPointer = Some(x, y) }, Elmish.Cmd.none
+          CFGPanPointer = Some(x, y) }, Cmd.none
   | Some _, Some tab ->
     match model.CFGPanPointer with
     | Some(prevX, prevY) ->
@@ -1831,17 +1832,17 @@ let moveCFGPan (model: Model) x y space =
       let tab = updateCFGViewState tab update
       let updated =
         { replaceTabReferences model tab with CFGPanPointer = Some(x, y) }
-      updated, Elmish.Cmd.none
+      updated, Cmd.none
     | None ->
-      { model with CFGPanPointer = Some(x, y) }, Elmish.Cmd.none
+      { model with CFGPanPointer = Some(x, y) }, Cmd.none
   | _ ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let endCFGPan (model: Model) =
   { model with
       CFGIsPanning = false
       CFGPressedPointer = None
-      CFGPanPointer = None }, Elmish.Cmd.none
+      CFGPanPointer = None }, Cmd.none
 
 let jumpCFGPan (model: Model) gx gy =
   match model.ActiveTab with
@@ -1854,9 +1855,9 @@ let jumpCFGPan (model: Model) gx gy =
         clampPanToGraphBounds panX panY viewState model
       { viewState with PanX = clampedPanX; PanY = clampedPanY }
     let tab = updateCFGViewState tab update
-    replaceTabReferences model tab, Elmish.Cmd.none
+    replaceTabReferences model tab, Cmd.none
   | None ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let private tryFindCFGNodeCenterByAddr loaded addr =
   loaded.Graph.Vertices
@@ -1873,9 +1874,9 @@ let jumpCFGPanToAddr (model: Model) addr =
   | Some { Content = CFGContent(_, Loaded loaded) } ->
     match tryFindCFGNodeCenterByAddr loaded addr with
     | Some(gx, gy) -> jumpCFGPan model gx gy
-    | None -> model, Elmish.Cmd.none
+    | None -> model, Cmd.none
   | _ ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let setCFGSelectedToken arbiter (model: Model) selectedToken =
   match model.ActiveTab with
@@ -1884,18 +1885,18 @@ let setCFGSelectedToken arbiter (model: Model) selectedToken =
     let tab = updateCFGViewState tab update
     replaceTabReferences model tab
     |> syncOffsetSnapshotWithActiveTab arbiter
-    |> syncViewsWithActiveCFGIfEnabled arbiter, Elmish.Cmd.none
+    |> syncViewsWithActiveCFGIfEnabled arbiter, Cmd.none
   | None ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let setHoveredCFGEdge (model: Model) edgeID =
   match model.ActiveTab with
   | Some tab ->
     let update viewState = { viewState with CFGViewState.HoveredEdge = edgeID }
     let tab = updateCFGViewState tab update
-    replaceTabReferences model tab, Elmish.Cmd.none
+    replaceTabReferences model tab, Cmd.none
   | None ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let private resizePaneDocuments arbiter model paneID size =
   match Pane.tryFindLeaf paneID model.RootPane with
@@ -1916,11 +1917,11 @@ let private resizePaneDocuments arbiter model paneID size =
 
 let updateCFGViewportSize arbiter (model: Model) paneID width height =
   if width <= 0.0 || height <= 0.0 then
-    model, Elmish.Cmd.none
+    model, Cmd.none
   else
     match Pane.tryFindLeaf paneID model.RootPane with
     | None ->
-      model, Elmish.Cmd.none
+      model, Cmd.none
     | Some pane ->
       let currentWidth, currentHeight = pane.ContentViewportSize
       let viewportSize = (width, height)
@@ -1941,21 +1942,21 @@ let updateCFGViewportSize arbiter (model: Model) paneID width height =
         let tab =
           updateCFGViewState tab update
           |> refreshCFGTabMinimapForViewport viewportSize
-        replaceTabReferences model tab, Elmish.Cmd.none
+        replaceTabReferences model tab, Cmd.none
       | Some _ ->
-        model, Elmish.Cmd.none
+        model, Cmd.none
       | None ->
-        model, Elmish.Cmd.none
+        model, Cmd.none
 
 let changeCFGKind (arbiter: Arbiter<_, _>) (model: Model) kind =
   match model.ActiveTab with
   | Some { Content = CFGContent(_, Loaded { ViewState = view }) }
     when view.CFGKind = kind ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
   | Some({ Content = CFGContent _ } as tab) ->
     startCFGLoad arbiter model tab kind
   | _ ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let toggleMinimap (model: Model) tabID activate =
   match model.ActiveTab with
@@ -1965,19 +1966,19 @@ let toggleMinimap (model: Model) tabID activate =
     let content = { loaded with ViewState = newViewState }
     let tab =
       { model.ActiveTab.Value with Content = CFGContent(fn, Loaded content) }
-    replaceTabReferences model tab, Elmish.Cmd.none
+    replaceTabReferences model tab, Cmd.none
   | _ ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let focusPane (arbiter: Arbiter<_, _>) (model: Model) paneID =
   if model.FocusedPaneID = Some paneID then
-    model, Elmish.Cmd.none
+    model, Cmd.none
   elif Pane.tryFindLeaf paneID model.RootPane |> Option.isSome then
     Model.forPane paneID model
     |> Model.followFocusedTab
-    |> syncOffsetSnapshotWithActiveTab arbiter, Elmish.Cmd.none
+    |> syncOffsetSnapshotWithActiveTab arbiter, Cmd.none
   else
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let private removeTabFromPane tabID pane =
   match Model.getVisibleTabsFromPane pane with
@@ -2060,11 +2061,11 @@ let private moveTabBetweenPanes arbiter model sourcePaneID targetPaneID tabID =
           FocusedPaneID = Some targetPaneID
           DraggingTab = None }
       |> normalizePaneModel
-      |> finalizeMovedTab arbiter, Elmish.Cmd.none
+      |> finalizeMovedTab arbiter, Cmd.none
     | None ->
-      model, Elmish.Cmd.none
+      model, Cmd.none
   | _ ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let private decomposePlacement = function
   | LeftOf srcID -> srcID, LeftRight, fun src dst -> dst, src
@@ -2095,13 +2096,13 @@ let private moveTabToNewSibling arbiter model placement tabID =
             FocusedPaneID = Some targetPaneID
             DraggingTab = None }
         |> normalizePaneModel
-        |> finalizeMovedTab arbiter, Elmish.Cmd.none
+        |> finalizeMovedTab arbiter, Cmd.none
       | Split _ ->
-        model, Elmish.Cmd.none
+        model, Cmd.none
     | None ->
-      model, Elmish.Cmd.none
+      model, Cmd.none
   | None ->
-    model, Elmish.Cmd.none
+    model, Cmd.none
 
 let moveTabToPane arbiter model sourcePaneID targetPaneID tabID =
   moveTabBetweenPanes arbiter model sourcePaneID targetPaneID tabID
@@ -2182,10 +2183,10 @@ let updateCFG arbiter (model: Model) msg =
   | ToggleMinimap(tabID, activate) -> toggleMinimap model tabID activate
 
 let updateStatusMsg (model: Model) msg =
-  { model with StatusMessage = Some msg }, Elmish.Cmd.none
+  { model with StatusMessage = Some msg }, Cmd.none
 
 let clearStatusMsg (model: Model) =
-  { model with StatusMessage = None }, Elmish.Cmd.none
+  { model with StatusMessage = None }, Cmd.none
 
 let updateStatusOffsetCtx (model: Model) sOff eOff sections =
   let selection = Some(mkOffsetRangeInfo sOff eOff sections)
@@ -2194,7 +2195,7 @@ let updateStatusOffsetCtx (model: Model) sOff eOff sections =
       { binary with
           OffsetSnapshot =
             { binary.OffsetSnapshot with Selection = selection } }) model
-  model, Elmish.Cmd.none
+  model, Cmd.none
 
 let routeTabMessage update model tabID message =
   match Model.tryFindTab model tabID with
@@ -2210,4 +2211,4 @@ let routeTabMessage update model tabID message =
         Model.restoreContext model updated
     updated, cmd
   | _ ->
-    model, Elmish.Cmd.none
+    model, Cmd.none

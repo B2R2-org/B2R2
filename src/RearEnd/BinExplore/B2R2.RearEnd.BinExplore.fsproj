@@ -34,6 +34,8 @@
     <Compile Include="Commands\ROP.fs" />
     <Compile Include="CmdStore.fs" />
     <Compile Include="CLI.fs" />
+    <Compile Include="GUI\MVU\Cmd.fs" />
+    <Compile Include="GUI\MVU\Program.fs" />
     <Compile Include="GUI\ThemeMode.fs" />
     <Compile Include="GUI\Theme.fs" />
     <Compile Include="GUI\FunctionItem.fs" />
@@ -99,7 +101,6 @@
     <PackageReference Include="B2R2.FsReadLine" Version="1.0.0" />
     <PackageReference Include="Avalonia.Desktop" Version="12.1.6" />
     <PackageReference Include="Avalonia.FuncUI" Version="2.0.0" />
-    <PackageReference Include="Avalonia.FuncUI.Elmish" Version="2.0.0" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.6" />
     <PackageReference Include="Svg.Controls.Skia.Avalonia" Version="12.0.0.17" />
   </ItemGroup>

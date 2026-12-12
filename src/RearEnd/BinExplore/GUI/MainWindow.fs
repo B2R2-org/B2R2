@@ -34,6 +34,7 @@ open B2R2.BinIR
 open B2R2.FrontEnd.BinFile
 open B2R2.MiddleEnd.ControlFlowAnalysis
 open B2R2.RearEnd.BinExplore
+open B2R2.RearEnd.BinExplore.GUI.MVU
 
 type MainWindow<'FnCtx, 'GlCtx>
   public(arbiter: Arbiter<'FnCtx, 'GlCtx>, theme, recent, pending) as this =
@@ -151,7 +152,7 @@ type MainWindow<'FnCtx, 'GlCtx>
       Update.updateStatusOffsetCtx model sOff eOff sects
     | ExitApplication ->
       this.Close()
-      model, Elmish.Cmd.none
+      model, Cmd.none
 
   let tokenContextProvider (binaryID: BinaryID) =
     { new ITokenContextProvider with
@@ -219,6 +220,6 @@ type MainWindow<'FnCtx, 'GlCtx>
       base.WindowStartupLocation <- WindowStartupLocation.CenterScreen
     else
       ()
-    Elmish.Program.mkProgram init update (MainView.view tokenContextProvider)
-    |> Elmish.Program.withHost this
-    |> Elmish.Program.run
+    Program.mkProgram init update (MainView.view tokenContextProvider)
+    |> Program.withHost this
+    |> Program.run

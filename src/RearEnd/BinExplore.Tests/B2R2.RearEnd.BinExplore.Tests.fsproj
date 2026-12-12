@@ -12,6 +12,8 @@
     <Compile Include="RecentBinaryTests.fs" />
     <Compile Include="UserPreferencesTests.fs" />
     <Compile Include="JsonAPITests.fs" />
+    <Compile Include="ProgramTests.fs" />
+    <Compile Include="MainWindowTests.fs" />
     <Compile Include="SearchBoxTests.fs" />
     <Compile Include="CLITests.fs" />
   </ItemGroup>
