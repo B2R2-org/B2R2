@@ -13,13 +13,25 @@ scripts/publish-binexplore.sh
 
 With no arguments, it publishes for the current machine RID.
 
+BinExplore is published with Native AOT, as one native executable that needs
+no .NET runtime. Native AOT compiles only for the OS it runs on, so each RID
+must be one of the machine's OS, though it may be of the other architecture.
+
 Examples:
 
 ```bash
 scripts/publish-binexplore.sh osx-arm64
-scripts/publish-binexplore.sh osx-arm64 linux-x64 win-x64
-scripts/publish-binexplore.sh all
-NO_RESTORE=true scripts/publish-binexplore.sh all
+scripts/publish-binexplore.sh osx-arm64 osx-x64
+NO_RESTORE=true scripts/publish-binexplore.sh linux-x64
+```
+
+On Linux, the executable needs a glibc at least as new as the one it was
+linked against. The release workflow links against the sysroots of an old
+Ubuntu in the images that .NET itself is built in, and so can you:
+
+```bash
+SYSROOT=/crossrootfs/x64 scripts/publish-binexplore.sh linux-x64
+SYSROOT=/crossrootfs/arm64 scripts/publish-binexplore.sh linux-arm64
 ```
 
 OS-specific wrappers are also available:
@@ -53,12 +65,16 @@ Packaging by platform:
 - Linux: directory and `.tar.gz`
 - Windows: directory and `.zip`
 
+The debug symbols of the executable go to an archive of their own, such as
+`BinExplore-linux-x64-symbols.tar.gz`, next to the archive of the app.
+
 Useful environment variables:
 
 - `NO_RESTORE=true`: skips `dotnet restore` during publish
 - `CONFIGURATION=Release`: overrides the build configuration
 - `BUNDLE_ID=org.b2r2.binexplore`: overrides the macOS bundle identifier
 - `PUBLISH_ARCHIVES=false`: skips `.zip`/`.tar.gz` archive generation
+- `SYSROOT=<dir>`: links a Linux executable against the given sysroot
 
 ## Intel decode table generator (`IntelTableGen/`)
 

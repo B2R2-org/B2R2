@@ -1,9 +1,12 @@
 name: release
 
 # Publishes the GitHub release of a version tag: the tag's section of
-# CHANGELOG.md as its notes, and the BinExplore archives as its assets. The
-# macOS archives are built on macOS, where the app bundle can be signed. A tag
-# pushed before this workflow existed is released by running it by hand.
+# CHANGELOG.md as its notes, and the BinExplore archives as its assets, along
+# with an archive of the debug symbols of each. BinExplore is compiled with
+# Native AOT, which builds only for the OS it runs on, so every archive is
+# built on its own OS. A tag pushed before this workflow existed is released
+# by running it by hand, and a dry run builds the archives of any branch
+# without releasing them.
 
 on:
   push:
@@ -12,24 +15,39 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "The tag to release, such as v0.11.0"
-        required: true
+        description: >-
+          The tag to release, such as v0.11.0. A dry run may leave it empty to
+          build the branch it runs on.
+        required: false
+      dry_run:
+        description: "Build the archives without releasing them"
+        type: boolean
+        default: false
 
 env:
   TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
-  binexplore:
+  binexplore-linux:
 
-    runs-on: ${{ matrix.os }}
+    # The images that .NET itself is built in hold the sysroot of an old
+    # Ubuntu for each architecture, so linking against it gives executables
+    # that run on distributions as old as that Ubuntu, and lets an x64 runner
+    # build for Arm64 too.
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
 
     strategy:
+      # Every RID is reported, so that a dry run shows all that break at once.
+      fail-fast: false
       matrix:
         include:
-        - os: macos-latest
-          rids: osx-arm64 osx-x64
-        - os: ubuntu-latest
-          rids: linux-x64 linux-arm64 win-x64 win-arm64
+        - rid: linux-x64
+          image: mcr.microsoft.com/dotnet-buildtools/prereqs:azurelinux-3.0-net11.0-cross-amd64
+          sysroot: /crossrootfs/x64
+        - rid: linux-arm64
+          image: mcr.microsoft.com/dotnet-buildtools/prereqs:azurelinux-3.0-net11.0-cross-arm64
+          sysroot: /crossrootfs/arm64
 
     steps:
     - uses: actions/checkout@v5
@@ -40,20 +58,62 @@ jobs:
       with:
         dotnet-version: 11.0.x
     - name: Build BinExplore
-      run: scripts/publish-binexplore.sh ${{ matrix.rids }}
+      env:
+        SYSROOT: ${{ matrix.sysroot }}
+      run: scripts/publish-binexplore.sh ${{ matrix.rid }}
     - name: Upload the archives
       uses: actions/upload-artifact@v7
       with:
-        name: binexplore-${{ matrix.os }}
-        path: |
-          artifacts/BinExplore-*.zip
-          artifacts/BinExplore-*.tar.gz
+        name: binexplore-${{ matrix.rid }}
+        path: artifacts/BinExplore-*.tar.gz
         if-no-files-found: error
-        retention-days: 1
+        retention-days: ${{ inputs.dry_run && 7 || 1 }}
+
+  binexplore:
+
+    # The macOS archives are built on macOS, where the app bundle can be
+    # signed, and macOS runners, which are Arm64, link for x64 too.
+    runs-on: ${{ matrix.os }}
+
+    defaults:
+      run:
+        shell: bash
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - os: windows-latest
+          rid: win-x64
+        - os: windows-11-arm
+          rid: win-arm64
+        - os: macos-latest
+          rid: osx-arm64
+        - os: macos-latest
+          rid: osx-x64
+
+    steps:
+    - uses: actions/checkout@v5
+      with:
+        ref: ${{ env.TAG }}
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v5
+      with:
+        dotnet-version: 11.0.x
+    - name: Build BinExplore
+      run: scripts/publish-binexplore.sh ${{ matrix.rid }}
+    - name: Upload the archives
+      uses: actions/upload-artifact@v7
+      with:
+        name: binexplore-${{ matrix.rid }}
+        path: artifacts/BinExplore-*.zip
+        if-no-files-found: error
+        retention-days: ${{ inputs.dry_run && 7 || 1 }}
 
   release:
 
-    needs: binexplore
+    needs: [ binexplore-linux, binexplore ]
+    if: ${{ !inputs.dry_run }}
 
     runs-on: ubuntu-latest
 
