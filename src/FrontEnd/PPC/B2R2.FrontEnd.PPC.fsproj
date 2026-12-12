@@ -11,6 +11,7 @@
     <Compile Include="Instruction.fs" />
     <Compile Include="OperandHelper.fs" />
     <Compile Include="Disasm.fs" />
+    <Compile Include="OperandExprs.fs" />
     <Compile Include="LiftingUtils.fs" />
     <Compile Include="GeneralLifter.fs" />
     <Compile Include="VectorLifter.fs" />

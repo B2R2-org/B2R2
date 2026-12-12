@@ -1291,6 +1291,38 @@ let private branchTarget (builder: IDisasmBuilder) addr offset =
   let target = int64 addr + offset |> uint64
   if builder.WordSize = WordSize.Bit32 then target &&& 0x7FFFFFFFUL else target
 
+/// The value an immediate shows, as the unsigned number its hex is written in.
+let immValue imm =
+  match imm with
+  | ImmU4 value -> uint64 (value.ToUInt32())
+  | ImmU8 value -> uint64 value
+  | ImmS8 value -> uint64 (uint16 (int16 value))
+  | ImmU12 value -> uint64 (value.ToUInt32())
+  | ImmS12 value -> uint64 (uint32 (value.ToInt32()))
+  | ImmU16 value -> uint64 value
+  | ImmS16 value -> uint64 (uint16 value)
+  | ImmS24 value -> uint64 (uint32 (value.ToInt32()))
+  | ImmU32 value -> uint64 value
+  | ImmS32 value -> uint64 (uint32 value)
+
+/// The offset, in bytes, that a relative immediate counts in halfwords.
+let relativeOffset immTyp =
+  match immTyp with
+  | ImmS16 value -> 2L * int64 value
+  | ImmS32 value -> 2L * int64 value
+  | _ -> printfn "%A" immTyp; failwith "Invalid immType"
+
+let private relToString addr immTyp delim (builder: IDisasmBuilder) =
+  let offset = relativeOffset immTyp
+  builder.Accumulate(AsmWordKind.String, delim)
+  if offset < 0L then
+    builder.Accumulate(AsmWordKind.String, "-")
+    builder.Accumulate(AsmWordKind.Value, HexString.ofInt64 -offset)
+  else
+    builder.Accumulate(AsmWordKind.String, "+")
+    builder.Accumulate(AsmWordKind.Value, HexString.ofInt64 offset)
+  buildComment (branchTarget builder addr offset) builder
+
 let oprToString (ins: Instruction) opr delim (builder: IDisasmBuilder) =
   match opr with
   | OpReg reg ->
@@ -1298,53 +1330,9 @@ let oprToString (ins: Instruction) opr delim (builder: IDisasmBuilder) =
     builder.Accumulate(AsmWordKind.Variable, Register.toString reg)
   | OpImm imm ->
     builder.Accumulate(AsmWordKind.String, delim)
-    match imm with
-    | ImmU4 value ->
-      builder.Accumulate(AsmWordKind.Value,
-        HexString.ofUInt32 (value.ToUInt32()))
-    | ImmU8 value ->
-      builder.Accumulate(AsmWordKind.Value, HexString.ofUInt16 (uint16 value))
-    | ImmS8 value ->
-      builder.Accumulate(AsmWordKind.Value, HexString.ofInt16 (int16 value))
-    | ImmU12 value ->
-      builder.Accumulate(AsmWordKind.Value,
-        HexString.ofUInt32 (value.ToUInt32()))
-    | ImmS12 value ->
-      builder.Accumulate(AsmWordKind.Value, HexString.ofInt32 (value.ToInt32()))
-    | ImmU16 value ->
-      builder.Accumulate(AsmWordKind.Value, HexString.ofUInt16 value)
-    | ImmS16 value ->
-      builder.Accumulate(AsmWordKind.Value, HexString.ofInt16 value)
-    | ImmS24 value ->
-      builder.Accumulate(AsmWordKind.Value, HexString.ofInt32 (value.ToInt32()))
-    | ImmU32 value ->
-      builder.Accumulate(AsmWordKind.Value, HexString.ofUInt32 value)
-    | ImmS32 value ->
-      builder.Accumulate(AsmWordKind.Value, HexString.ofInt32 value)
+    builder.Accumulate(AsmWordKind.Value, HexString.ofUInt64 (immValue imm))
   | OpRImm immTyp ->
-    match immTyp with
-    | ImmS16 value ->
-      builder.Accumulate(AsmWordKind.String, delim)
-      let offset = 2L * int64 value
-      if offset < 0L then
-        builder.Accumulate(AsmWordKind.String, "-")
-        builder.Accumulate(AsmWordKind.Value, HexString.ofInt64 -offset)
-      else
-        builder.Accumulate(AsmWordKind.String, "+")
-        builder.Accumulate(AsmWordKind.Value, HexString.ofInt64 offset)
-      buildComment (branchTarget builder ins.Address offset) builder
-    | ImmS32 value ->
-      builder.Accumulate(AsmWordKind.String, delim)
-      let offset = 2L * int64 value
-      if offset < 0L then
-        builder.Accumulate(AsmWordKind.String, "-")
-        builder.Accumulate(AsmWordKind.Value, HexString.ofInt64 -offset)
-      else
-        builder.Accumulate(AsmWordKind.String, "+")
-        builder.Accumulate(AsmWordKind.Value, HexString.ofInt64 offset)
-      buildComment (branchTarget builder ins.Address offset) builder
-    | _ ->
-      printfn "%A" immTyp; failwith "Invalid immType"
+    relToString ins.Address immTyp delim builder
   | OpMask mask ->
     builder.Accumulate(AsmWordKind.String, delim)
     builder.Accumulate(AsmWordKind.Value, binaryMaskString mask)
@@ -1369,41 +1357,23 @@ let oprToString (ins: Instruction) opr delim (builder: IDisasmBuilder) =
     builder.Accumulate(AsmWordKind.Variable, Register.toString baseReg)
     builder.Accumulate(AsmWordKind.String, ")")
 
-let inline buildOprs (ins: Instruction) (builder: IDisasmBuilder) =
+/// The operands in the order the disassembly writes them: the RS format
+/// writes its third operand ahead of its second.
+let operandsInOrder (ins: Instruction) =
   match ins.Operands with
-  | NoOperand ->
-    ()
-  | OneOperand op1 ->
-    oprToString ins op1 " " builder
-  | TwoOperands(op1, op2) ->
-    oprToString ins op1 " " builder
-    oprToString ins op2 ", " builder
-  | ThreeOperands(op1, op2, op3) ->
-    oprToString ins op1 " " builder
-    if ins.Fmt <> Fmt.RS then
-      oprToString ins op2 ", " builder
-      oprToString ins op3 ", " builder
-    else
-      oprToString ins op3 ", " builder
-      oprToString ins op2 ", " builder
-  | FourOperands(op1, op2, op3, op4) ->
-    oprToString ins op1 " " builder
-    oprToString ins op2 ", " builder
-    oprToString ins op3 ", " builder
-    oprToString ins op4 ", " builder
-  | FiveOperands(op1, op2, op3, op4, op5) ->
-    oprToString ins op1 " " builder
-    oprToString ins op2 ", " builder
-    oprToString ins op3 ", " builder
-    oprToString ins op4 ", " builder
-    oprToString ins op5 ", " builder
-  | SixOperands(op1, op2, op3, op4, op5, op6) ->
-    oprToString ins op1 " " builder
-    oprToString ins op2 ", " builder
-    oprToString ins op3 ", " builder
-    oprToString ins op4 ", " builder
-    oprToString ins op5 ", " builder
-    oprToString ins op6 ", " builder
+  | NoOperand -> [||]
+  | OneOperand o1 -> [| o1 |]
+  | TwoOperands(o1, o2) -> [| o1; o2 |]
+  | ThreeOperands(o1, o2, o3) when ins.Fmt = Fmt.RS -> [| o1; o3; o2 |]
+  | ThreeOperands(o1, o2, o3) -> [| o1; o2; o3 |]
+  | FourOperands(o1, o2, o3, o4) -> [| o1; o2; o3; o4 |]
+  | FiveOperands(o1, o2, o3, o4, o5) -> [| o1; o2; o3; o4; o5 |]
+  | SixOperands(o1, o2, o3, o4, o5, o6) -> [| o1; o2; o3; o4; o5; o6 |]
+
+let buildOprs (ins: Instruction) (builder: IDisasmBuilder) =
+  operandsInOrder ins
+  |> Array.iteri (fun i opr ->
+    oprToString ins opr (if i = 0 then " " else ", ") builder)
 
 let disasm (ins: Instruction) (builder: IDisasmBuilder) =
   builder.AccumulateAddrMarker ins.Address

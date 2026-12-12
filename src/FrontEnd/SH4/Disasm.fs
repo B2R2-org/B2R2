@@ -173,12 +173,12 @@ let addrToStr shift addr (builder: IDisasmBuilder) =
   if shift >= 0 then
     builder.Accumulate(AsmWordKind.String, ".+")
     builder.Accumulate(AsmWordKind.Value, string shift)
-    builder.Accumulate(AsmWordKind.String, "     ; ")
+    builder.Accumulate(AsmWordKind.CommentDelimiter, "     ; ")
     builder.Accumulate(AsmWordKind.Value, HexString.ofInt32 relAddr)
   else
     builder.Accumulate(AsmWordKind.String, ".")
     builder.Accumulate(AsmWordKind.Value, string shift)
-    builder.Accumulate(AsmWordKind.String, "     ; ")
+    builder.Accumulate(AsmWordKind.CommentDelimiter, "     ; ")
     builder.Accumulate(AsmWordKind.Value, HexString.ofInt32 relAddr)
 
 let memToStr addrMode (builder: IDisasmBuilder) =

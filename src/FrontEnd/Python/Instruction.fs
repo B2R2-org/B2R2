@@ -152,6 +152,9 @@ type Instruction
 
     member this.Decompose builder = semantics.Disasm(this, builder).ToAsmWords()
 
+  interface IOperandExpressible with
+    member this.OperandExprs() = semantics.Express this
+
 /// Breaks the knot between an instruction and what it means: Semantics,
 /// Disasm and Lifter all read an Instruction, so none of them can be compiled
 /// before it. One implementation is built in Parsing once every one of them
@@ -159,6 +162,7 @@ type Instruction
 and internal IInstructionSemantics =
   abstract Lift: Instruction * ILowUIRBuilder -> ILowUIRBuilder
   abstract Disasm: Instruction * IDisasmBuilder -> IDisasmBuilder
+  abstract Express: Instruction -> OperandExpr[]
   abstract IsBranch: Instruction -> bool
   abstract IsCondBranch: Instruction -> bool
   abstract IsCJmpOnTrue: Instruction -> bool

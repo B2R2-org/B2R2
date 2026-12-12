@@ -35,7 +35,8 @@ type Parser(isa: ISA, reader) =
   let lifter =
     { new ILiftable with
         member _.Lift(ins, builder) = Lifter.translate ins builder
-        member _.Disasm(ins, builder) = Disasm.disasm ins builder; builder }
+        member _.Disasm(ins, builder) = Disasm.disasm ins builder; builder
+        member _.Express ins = OperandExprs.ofInstruction ins }
 
   /// Reads the instruction in a transfer's delay slot into the transfer, which
   /// lifts the two as one. Bytes that end before the slot leave it unread,

@@ -34,7 +34,8 @@ type Parser(isa: ISA, reader) =
   let lifter =
     { new ILiftable with
         member _.Lift(ins, builder) = Lifter.translate ins builder
-        member _.Disasm(ins, builder) = Disasm.disasm ins builder; builder }
+        member _.Disasm(ins, builder) = Disasm.disasm ins builder; builder
+        member _.Express ins = OperandExprs.ofInstruction ins }
 
   /// A parser that reads every encoding, whichever version it belongs to.
   new(reader: IBinReader) = Parser(ISA Architecture.ARMv8, reader)
