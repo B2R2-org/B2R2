@@ -37,3 +37,7 @@ module ContentControl =
   /// Sets the horizontal alignment of the content.
   let horizontalContentAlignment value: IAttr<#ContentControl> =
     Attr.property ContentControl.HorizontalContentAlignmentProperty value
+
+  /// Sets the vertical alignment of the content.
+  let verticalContentAlignment value: IAttr<#ContentControl> =
+    Attr.property ContentControl.VerticalContentAlignmentProperty value

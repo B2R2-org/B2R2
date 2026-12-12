@@ -44,3 +44,6 @@ module ScrollViewer =
   /// Sets when the vertical scroll bar shows.
   let verticalScrollBarVisibility (value: ScrollBarVisibility) =
     Attr.property ScrollViewer.VerticalScrollBarVisibilityProperty value
+
+  /// Sets the largest height.
+  let maxHeight value = Layoutable.maxHeight value

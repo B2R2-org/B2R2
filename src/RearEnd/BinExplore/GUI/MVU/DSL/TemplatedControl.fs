@@ -59,3 +59,8 @@ module TemplatedControl =
   /// Sets the border brush, given as a brush or as a color.
   let inline borderBrush value: IAttr<#TemplatedControl> =
     Attr.property TemplatedControl.BorderBrushProperty (Conversion.brush value)
+
+  /// Sets the corner radius, given as one radius or as a corner radius.
+  let inline cornerRadius value: IAttr<#TemplatedControl> =
+    Attr.property TemplatedControl.CornerRadiusProperty
+      (Conversion.cornerRadius value)

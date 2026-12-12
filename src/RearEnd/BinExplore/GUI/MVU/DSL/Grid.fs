@@ -61,3 +61,6 @@ module Grid =
 
   /// Sets the margin.
   let inline margin value = Layoutable.margin value
+
+  /// Sets the width.
+  let width value = Layoutable.width value

@@ -32,3 +32,15 @@ open B2R2.RearEnd.BinExplore.GUI.MVU
 module Separator =
   /// Makes a view of a separator.
   let create attrs = View.createGeneric Separator attrs
+
+  /// Sets the width.
+  let width value = Layoutable.width value
+
+  /// Sets the height.
+  let height value = Layoutable.height value
+
+  /// Sets the margin.
+  let inline margin value = Layoutable.margin value
+
+  /// Sets the background.
+  let inline background value = TemplatedControl.background value

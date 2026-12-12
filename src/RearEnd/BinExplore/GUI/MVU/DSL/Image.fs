@@ -51,3 +51,6 @@ module Image =
 
   /// Sets the vertical alignment.
   let verticalAlignment value = Layoutable.verticalAlignment value
+
+  /// Sets the horizontal alignment.
+  let horizontalAlignment value = Layoutable.horizontalAlignment value

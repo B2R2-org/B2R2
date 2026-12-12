@@ -24,6 +24,7 @@
 
 namespace B2R2.RearEnd.BinExplore.Tests
 
+open Avalonia
 open Avalonia.Controls
 open Avalonia.LogicalTree
 open Avalonia.Media
@@ -109,3 +110,37 @@ type ViewTests() =
       Headless.Run(fun () -> inspect (FunctionList.view model ignore) texts)
     let prefixes = items |> List.map (fun item -> $"{item.Address:X}: ")
     CollectionAssert.IsSubsetOf(Array.ofList prefixes, shown)
+
+  [<TestMethod>]
+  member _.``The toolbar has the search box, the CFG kinds and two toggles``() =
+    let model = Model.create Dark []
+    let counts =
+      Headless.Run(fun () ->
+        inspect (Toolbar.view model ignore) (fun host ->
+          let visuals = host.GetVisualDescendants() |> Array.ofSeq
+          let count isKind = visuals |> Array.filter isKind |> Array.length
+          let isSearchBox (v: Visual) =
+            match v with
+            | :? TextBox as box -> box.PlaceholderText = "Search..."
+            | _ -> false
+          let isToggle (v: Visual) = v :? Primitives.ToggleButton
+          [ count isSearchBox
+            count (fun v -> v :? ComboBox)
+            count isToggle ]))
+    Assert.AreEqual<int list>([ 1; 1; 2 ], counts)
+
+  [<TestMethod>]
+  member _.``Typing in the search box sends what is typed``() =
+    let model = Model.create Dark []
+    let sent = ResizeArray<Message>()
+    Headless.Run(fun () ->
+      inspect (Toolbar.view model sent.Add) (fun host ->
+        let box = host.GetVisualDescendants() |> Seq.pick (function
+          | :? TextBox as box -> Some box
+          | _ -> None)
+        box.Text <- "push"))
+    let typed =
+      sent |> Seq.exists (function
+        | SetSearchText(_, "push") -> true
+        | _ -> false)
+    Assert.AreEqual(true, typed)

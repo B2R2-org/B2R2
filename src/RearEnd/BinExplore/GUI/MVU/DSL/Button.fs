@@ -75,3 +75,22 @@ module Button =
 
   /// Docks the button in its dock panel.
   let dock value = DockPanel.dock value
+
+  /// Sets the width.
+  let width value = Layoutable.width value
+
+  /// Sets the margin.
+  let inline margin value = Layoutable.margin value
+
+  /// Sets the corner radius.
+  let inline cornerRadius value = TemplatedControl.cornerRadius value
+
+  /// Sets the vertical alignment of the content.
+  let verticalContentAlignment value =
+    ContentControl.verticalContentAlignment value
+
+  /// Sets whether the button can take the focus.
+  let focusable value = InputElement.focusable value
+
+  /// Sets whether the button takes part in hit testing.
+  let isHitTestVisible value = InputElement.isHitTestVisible value

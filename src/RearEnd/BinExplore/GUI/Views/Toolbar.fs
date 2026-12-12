@@ -34,13 +34,11 @@ open Avalonia.Input
 open Avalonia.Layout
 open Avalonia.Media
 open Avalonia.VisualTree
-open Avalonia.FuncUI
-open Avalonia.FuncUI.Builder
-open Avalonia.FuncUI.DSL
-open Avalonia.FuncUI.Types
 open B2R2.FrontEnd.BinLifter
 open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.RearEnd.BinExplore
+open B2R2.RearEnd.BinExplore.GUI.MVU
+open B2R2.RearEnd.BinExplore.GUI.MVU.DSL
 open B2R2.RearEnd.Visualization
 
 let [<Literal>] private ToolbarHeight = 32.0
@@ -378,10 +376,7 @@ module internal SearchBox = begin
         else Thickness(6.0, 0.0, 28.0, 0.0)
       )
       TextBox.onTextChanged (onSearchTextChanged context dispatch)
-      Tunnel.OnKeyDown(
-        onSearchKeyDown model dispatch search results,
-        OnChangeOf(search, results)
-      )
+      Tunnel.OnKeyDown(onSearchKeyDown model dispatch search results)
     ]
     |> View.withOutlet (fun tb -> searchInput <- Some tb)
     :> IView
@@ -512,7 +507,6 @@ module internal SearchBox = begin
     results
     |> Array.toList
     |> List.mapi (fun i result ->
-      let patch = OnChangeOf result.Target
       let background = searchResultBgColor model i selectedIdx
       let content = searchResultItemView model query result.Label false
       Grid.create [
@@ -526,9 +520,7 @@ module internal SearchBox = begin
             Button.borderThickness 0.0
             Button.horizontalAlignment HorizontalAlignment.Stretch
             Button.content content
-            Button.onClick (
-              onSearchItemSelect dispatch result.Target, patch
-            )
+            Button.onClick (onSearchItemSelect dispatch result.Target)
           ]
           searchResultPreview model query result.Label background
         ]
@@ -659,7 +651,7 @@ module private CFGKindSelect = begin
     | _ -> ()
 
   let itemTemplate model =
-    DataTemplateView<string>.create (fun txt ->
+    DataTemplateView.create (fun (txt: string) ->
       TextBlock.create [
         TextBlock.text txt
         TextBlock.foreground model.Theme.Toolbar.ControlForeground
@@ -722,10 +714,7 @@ module private MinimapToggle = begin
         ToggleButton.borderBrush model.Theme.Toolbar.ControlBorder
         ToggleButton.borderThickness 1.0
         ToggleButton.cornerRadius 4.0
-        ToggleButton.onIsCheckedChanged (
-          onToggled dispatch tabKey,
-          OnChangeOf tabKey
-        )
+        ToggleButton.onIsCheckedChanged (onToggled dispatch tabKey)
         ToggleButton.content (mkIcon (IconAssets.mapIcon model) 20.0) ]
 
 end

@@ -53,3 +53,15 @@ module Layoutable =
   /// Sets the largest width.
   let maxWidth (value: float): IAttr<#Layoutable> =
     Attr.property Layoutable.MaxWidthProperty value
+
+  /// Sets the smallest width.
+  let minWidth (value: float): IAttr<#Layoutable> =
+    Attr.property Layoutable.MinWidthProperty value
+
+  /// Sets the smallest height.
+  let minHeight (value: float): IAttr<#Layoutable> =
+    Attr.property Layoutable.MinHeightProperty value
+
+  /// Sets the largest height.
+  let maxHeight (value: float): IAttr<#Layoutable> =
+    Attr.property Layoutable.MaxHeightProperty value

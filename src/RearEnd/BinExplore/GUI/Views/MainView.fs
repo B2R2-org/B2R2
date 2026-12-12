@@ -256,7 +256,10 @@ let private workspaceView tokenContextProvider model dispatch =
       DockPanel.create [
         Grid.column 3
         DockPanel.children [
-          Toolbar.view model dispatch
+          MVUBridge.create [
+            DockPanel.dock Dock.Top
+            MVUBridge.view (Toolbar.view model dispatch)
+          ]
           paneView tokenContextProvider model.RootPane model dispatch
         ]
       ]

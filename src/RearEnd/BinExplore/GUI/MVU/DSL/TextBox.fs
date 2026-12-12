@@ -48,3 +48,28 @@ module TextBox =
 
   /// Calls the function with the text whenever it changes.
   let onTextChanged func = Attr.changed TextBox.TextProperty func
+
+  /// Sets the width.
+  let width value = Layoutable.width value
+
+  /// Sets the height.
+  let height value = Layoutable.height value
+
+  /// Sets the vertical alignment of the text.
+  let verticalContentAlignment value =
+    Attr.property TextBox.VerticalContentAlignmentProperty value
+
+  /// Sets the background.
+  let inline background value = TemplatedControl.background value
+
+  /// Sets the border brush.
+  let inline borderBrush value = TemplatedControl.borderBrush value
+
+  /// Sets the border thickness.
+  let inline borderThickness value = TemplatedControl.borderThickness value
+
+  /// Sets the corner radius.
+  let inline cornerRadius value = TemplatedControl.cornerRadius value
+
+  /// Sets the padding.
+  let inline padding value = TemplatedControl.padding value

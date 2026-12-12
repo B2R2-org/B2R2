@@ -82,6 +82,9 @@
     <Compile Include="GUI\MVU\DSL\MenuFlyout.fs" />
     <Compile Include="GUI\MVU\DSL\TextBox.fs" />
     <Compile Include="GUI\MVU\DSL\ListBox.fs" />
+    <Compile Include="GUI\MVU\DSL\Popup.fs" />
+    <Compile Include="GUI\MVU\DSL\ComboBox.fs" />
+    <Compile Include="GUI\MVU\DSL\ToggleButton.fs" />
     <Compile Include="GUI\ThemeMode.fs" />
     <Compile Include="GUI\Theme.fs" />
     <Compile Include="GUI\FunctionItem.fs" />

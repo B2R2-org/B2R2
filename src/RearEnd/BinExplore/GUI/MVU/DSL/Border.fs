@@ -73,3 +73,6 @@ module Border =
   /// Sets the corner radius, given as one radius or as a corner radius.
   let inline cornerRadius value =
     Attr.property Border.CornerRadiusProperty (Conversion.cornerRadius value)
+
+  /// Sets the smallest height.
+  let minHeight value = Layoutable.minHeight value
