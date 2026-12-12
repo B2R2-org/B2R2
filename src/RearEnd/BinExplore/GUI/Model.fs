@@ -64,7 +64,9 @@ type Model =
     /// Last pointer position used for CFG panning.
     CFGPanPointer: (float * float) option
     /// Transient status message overriding the selected binary's status.
-    StatusMessage: string option }
+    StatusMessage: string option
+    /// State of the search box in the toolbar.
+    SearchBox: SearchState }
 
 and TabDragState =
   { SourcePaneID: PaneID
@@ -93,7 +95,8 @@ module Model =
       CFGIsPanning = false
       CFGPressedPointer = None
       CFGPanPointer = None
-      StatusMessage = None }
+      StatusMessage = None
+      SearchBox = SearchState.empty }
 
   /// Returns the name of the given slice of a universal binary in brackets,
   /// set apart by a space, or nothing when there is no slice.

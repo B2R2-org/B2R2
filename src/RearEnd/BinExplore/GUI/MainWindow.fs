@@ -125,6 +125,14 @@ type MainWindow<'FnCtx, 'GlCtx>
       Update.selectWorkspacePanel model panel
     | ToggleSection address ->
       Update.toggleSection model address
+    | SetSearchText(context, text) ->
+      Update.setSearchText model context text
+    | SelectSearchResult index ->
+      Update.selectSearchResult model index
+    | CloseSearch ->
+      Update.closeSearch model
+    | ClearSearch ->
+      Update.clearSearch model
     | SetSyncEnabled enabled ->
       Update.setSyncEnabled arbiter model enabled
     | UpdateStatusMsg msg ->

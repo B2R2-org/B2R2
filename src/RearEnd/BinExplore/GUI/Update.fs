@@ -1648,6 +1648,25 @@ let updateFunctionFilter model text =
     Model.mapSelectedBinary (fun b -> { b with FunctionFilter = text }) model
   model, Cmd.none
 
+let setSearchText (model: Model) context text =
+  let search =
+    { Query = text
+      IsOpen = not (String.IsNullOrWhiteSpace text)
+      SelectedIndex = -1
+      Context = context }
+  { model with SearchBox = search }, Cmd.none
+
+let selectSearchResult (model: Model) index =
+  let search = { model.SearchBox with SelectedIndex = index }
+  { model with SearchBox = search }, Cmd.none
+
+let closeSearch (model: Model) =
+  let search = { model.SearchBox with IsOpen = false; SelectedIndex = -1 }
+  { model with SearchBox = search }, Cmd.none
+
+let clearSearch (model: Model) =
+  { model with SearchBox = SearchState.empty }, Cmd.none
+
 let toggleSection model address =
   let toggle expanded =
     if Set.contains address expanded then Set.remove address expanded

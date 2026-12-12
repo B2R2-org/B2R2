@@ -118,6 +118,14 @@ type Message =
   | SelectWorkspacePanel of WorkspacePanel
   /// Message to show or hide the details of the section at the address.
   | ToggleSection of Addr
+  /// Message to search for the text that the user typed, in the given context.
+  | SetSearchText of context: string * text: string
+  /// Message to pick the search result at the index.
+  | SelectSearchResult of index: int
+  /// Message to close the list of search results.
+  | CloseSearch
+  /// Message to empty the search box.
+  | ClearSearch
   /// Message to enable or disable CFG-to-views synchronization.
   | SetSyncEnabled of bool
   /// Message to update the status message in the status bar.

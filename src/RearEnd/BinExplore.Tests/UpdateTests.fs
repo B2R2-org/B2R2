@@ -36,3 +36,18 @@ type UpdateTests() =
     let closed, _ = Update.toggleSection opened 0x1000UL
     Assert.AreEqual<Set<uint64>>(set [ 0x1000UL ], opened.ExpandedSections)
     Assert.AreEqual<Set<uint64>>(Set.empty, closed.ExpandedSections)
+
+  [<TestMethod>]
+  member _.``A search opens as text comes, and clearing it empties it``() =
+    let typed, _ = Update.setSearchText (Model.create Dark []) "tab" "push"
+    let picked, _ = Update.selectSearchResult typed 2
+    let closed, _ = Update.closeSearch picked
+    let cleared, _ = Update.clearSearch closed
+    let states =
+      [ typed; picked; closed; cleared ]
+      |> List.map (fun model ->
+        let search = model.SearchBox
+        search.Query, search.IsOpen, search.SelectedIndex)
+    let expected =
+      [ "push", true, -1; "push", true, 2; "push", false, -1; "", false, -1 ]
+    Assert.AreEqual<(string * bool * int) list>(expected, states)
