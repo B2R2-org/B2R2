@@ -1009,11 +1009,23 @@ module internal AnalysisCore = begin
         | false, _ -> dependents[affectingVertex] <- ResizeArray [ v ]
     invDFs, dependents
 
+  /// Adds the given vertex to the insertion points, as the iterated dominance
+  /// frontier of a vertex that has gained a phi node reaches it.
+  let addInsertionPoint g dom invDFs dependents v =
+    let invDF = computeInverseDF g dom v
+    (invDFs: Dictionary<_, _>)[v] <- invDF
+    for affectingVertex in invDF do
+      match (dependents: Dictionary<_, _>).TryGetValue affectingVertex with
+      | true, lst -> (lst: ResizeArray<_>).Add v
+      | false, _ -> dependents[affectingVertex] <- ResizeArray [ v ]
+
   /// Places the phi nodes. We do not calculate all dominance frontier sets,
   /// but only those that are selectively used to insert phi nodes. Since a phi
   /// node is itself a definition, we repeat the placement until it converges,
   /// revisiting an insertion point only when one of the vertices it depends on
-  /// has gained a phi node.
+  /// has gained a phi node, and taking in as an insertion point any vertex in
+  /// the dominance frontier of such a vertex. A vertex that gains a phi node
+  /// becomes pending, as the uses that it dominates now read the phi node.
   let placePhis g state (dom: IForwardDominance<_>) =
     let memo = Dictionary()
     let buf = ResizeArray()
@@ -1032,6 +1044,13 @@ module internal AnalysisCore = begin
           changed <- true
         else
           ()
+      if changed then
+        state.MarkVertexAsPending v
+        for w in dom.DominanceFrontier v do
+          if invDFs.ContainsKey w then ()
+          else addInsertionPoint g dom invDFs dependents w
+      else
+        ()
       match dependents.TryGetValue v with
       | true, lst when changed ->
         for dependent in lst do

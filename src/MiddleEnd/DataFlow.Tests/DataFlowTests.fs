@@ -1201,6 +1201,62 @@ type DataFlowTests() =
     Assert.AreEqual<ConstantDomain.Lattice>(ConstantDomain.NotAConst, ecx)
 
   [<TestMethod>]
+  member _.``Sparse Data Flow relinks the reads below a new phi``() =
+    let brew =
+      [ "31c9" (* 00: xor ecx, ecx *)
+        "85ff" (* 02: test edi, edi *)
+        "7504" (* 04: jne 0xa *)
+        "85d2" (* 06: test edx, edx *)
+        "740b" (* 08: je 0x15 *)
+        "89c8" (* 0a: mov eax, ecx *)
+        "ffca" (* 0c: dec edx *)
+        "b902000000" (* 0e: mov ecx, 2 *)
+        "ebf1" (* 13: jmp 0x6 *)
+        "c3" (* 15: ret *) ]
+      |> String.concat ""
+      |> Binaries.loadX64
+    let src, dst = ProgramPoint(0xAUL, 0), ProgramPoint(0x6UL, 0)
+    let state = computeWithLateEdge brew src dst
+    (* The jump back to 0x6 brings a phi there, and so another at 0xa, which
+       has run before. The read at 0xa must turn to that phi. *)
+    let rcx = Regular(Register.toRegID Register.RCX)
+    let ecx = state.GetAbsValueOfUse(ProgramPoint(0xAUL, 1), rcx)
+    Assert.AreEqual<ConstantDomain.Lattice>(ConstantDomain.NotAConst, ecx)
+
+  [<TestMethod>]
+  member _.``Sparse Data Flow places a phi that a new phi needs``() =
+    let brew =
+      [ "31c9" (* 00: xor ecx, ecx *)
+        "85ff" (* 02: test edi, edi *)
+        "750c" (* 04: jne 0x12 *)
+        "85ed" (* 06: test ebp, ebp *)
+        "7516" (* 08: jne 0x20 *)
+        "85f6" (* 0a: test esi, esi *)
+        "7511" (* 0c: jne 0x1f *)
+        "85d2" (* 0e: test edx, edx *)
+        "7411" (* 10: je 0x23 *)
+        "85db" (* 12: test ebx, ebx *)
+        "7509" (* 14: jne 0x1f *)
+        "ffca" (* 16: dec edx *)
+        "b902000000" (* 18: mov ecx, 2 *)
+        "ebef" (* 1d: jmp 0xe *)
+        "90" (* 1f: nop *)
+        "89c8" (* 20: mov eax, ecx *)
+        "c3" (* 22: ret *)
+        "c3" (* 23: ret *) ]
+      |> String.concat ""
+      |> Binaries.loadX64
+    let src, dst = ProgramPoint(0x16UL, 0), ProgramPoint(0xEUL, 0)
+    let state = computeWithLateEdge brew src dst
+    (* The jump back to 0xe brings a phi there, and so another at 0x12, which
+       in turn needs one at 0x1f, where 0x12 and 0xa join, and that one needs
+       another at 0x20, where 0x1f and 0x6 join. Neither 0x20 nor any vertex
+       before it has changed, yet the read there must take the phi. *)
+    let rcx = Regular(Register.toRegID Register.RCX)
+    let ecx = state.GetAbsValueOfUse(ProgramPoint(0x20UL, 1), rcx)
+    Assert.AreEqual<ConstantDomain.Lattice>(ConstantDomain.NotAConst, ecx)
+
+  [<TestMethod>]
   member _.``Sparse Data Flow Removal Test 1``() =
     let brew = Binaries.loadOne Binaries.sample7
     let cfg = brew.Functions[0UL].CFG
