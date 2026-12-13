@@ -1292,25 +1292,35 @@ module internal AnalysisCore = begin
       updateDefUseChain state useSite incomingDef
       enqueuePhiOperand state useSite incomingDef
 
+  /// Updates the operands of the phis of the given vertex with what its
+  /// predecessors define.
+  let updatePhisOf g (state: State<_>) v =
+    match state.PhiInfos.TryGetValue v with
+    | true, phiInfo ->
+      for pred in (g: IDiGraph<_, _>).GetPreds v do
+        let outDefs = getOutgoingDefs state pred
+        for (KeyValue(vk, inDefs)) in phiInfo do
+          let def = findDef outDefs vk
+          { ProgramPoint = v.VData.Internals.PPoint; VarKind = vk }
+          |> updatePhiWithPredecessor state inDefs pred def
+    | false, _ ->
+      ()
+  #if DEBUG
+    assert (hasProperPhiOperandNumbers state g v)
+  #endif
+
   /// Updates the dataflow information of phis. Unlike Cytron's approach though,
   /// the update process is done **after** the dominator tree traversal. This is
   /// to ensure that the predecessors of phi insertion points are executed
-  /// before updating the phi information.
-  let updatePhis g (state: State<_>) visited =
+  /// before updating the phi information. The phis to update are those of the
+  /// visited vertices and of their successors, since what a visited vertex
+  /// passes on may have changed, even to a successor that it does not
+  /// dominate, which the traversal does not visit.
+  let updatePhis g (state: State<_>) (visited: HashSet<_>) =
+    let targets = HashSet visited
     for v in visited do
-      match state.PhiInfos.TryGetValue v with
-      | true, phiInfo ->
-        for pred in (g: IDiGraph<_, _>).GetPreds v do
-          let outDefs = getOutgoingDefs state pred
-          for (KeyValue(vk, inDefs)) in phiInfo do
-            let def = findDef outDefs vk
-            { ProgramPoint = v.VData.Internals.PPoint; VarKind = vk }
-            |> updatePhiWithPredecessor state inDefs pred def
-      | false, _ ->
-        ()
-  #if DEBUG
-      assert (hasProperPhiOperandNumbers state g v)
-  #endif
+      for succ in (g: IDiGraph<_, _>).GetSuccs v do targets.Add succ |> ignore
+    for v in targets do updatePhisOf g state v
 
   /// Calculates the def-use/use-def chains. This is a modification of
   /// Cytron's algorithm that uses the dominator tree

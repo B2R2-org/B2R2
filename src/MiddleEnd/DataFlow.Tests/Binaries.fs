@@ -44,6 +44,12 @@ let loadAt baseAddr (Binary(code, arch, wordSize)) =
   let hdl = BinHandle.LoadRawImage(code, isa, baseAddr, OS.BareMetal)
   BinaryBrew hdl
 
+/// Loads the given x86-64 code at address zero, written as the hex of its
+/// bytes.
+let loadX64 (hex: string) =
+  let code = ByteArray.ofHexString hex
+  BinaryBrew(BinHandle.LoadRawImage(code, ISA "x64"))
+
 /// Loads the given big-endian MIPS32 code at the given address, written as
 /// the hex of its words.
 let loadMIPSAt baseAddr (hex: string) =

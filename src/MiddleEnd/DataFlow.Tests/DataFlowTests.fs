@@ -148,6 +148,24 @@ type DataFlowTests() =
     dfa.Compute cfg |> ignore
     cp.State
 
+  /// Computes constant propagation on the function at zero of the given brew
+  /// without the edge from the block at program point `src` to the one at
+  /// `dst`, then adds the edge back and computes again, marking its
+  /// destination pending, as CFG recovery would.
+  let computeWithLateEdge (brew: MiddleEnd.BinaryBrew<_, _>) src dst =
+    let cfg = brew.Functions[0UL].CFG
+    let at (pp: ProgramPoint) =
+      cfg.FindVertexBy(fun b -> b.VData.Internals.PPoint = pp)
+    let late = cfg.FindEdge(at src, at dst)
+    cfg.RemoveEdge late
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    let dfa = cp :> IDataFlowComputable<_, _, _>
+    dfa.Compute cfg |> ignore
+    cfg.AddEdge(late.First, late.Second, late.Label)
+    cp.State.MarkVertexAsPending late.Second
+    dfa.Compute cfg |> ignore
+    cp.State
+
   /// Loads MIPS code at 0x400000 that stores one in the slot at 0x10(sp) and
   /// two in the one at 0x14(sp), hands the address of the first to the
   /// function at 0x400034, which runs the given code, and loads the slots into
@@ -1157,6 +1175,30 @@ type DataFlowTests() =
        of that store. *)
     let uses = state.DefUseMap[irStk 0xBUL 1 -8]
     Assert.AreEqual<bool>(true, uses.Contains(irStk 0x4BUL 0 -8))
+
+  [<TestMethod>]
+  member _.``Sparse Data Flow feeds a new phi to an undominated join``() =
+    let brew =
+      [ "31c9" (* 00: xor ecx, ecx *)
+        "85ff" (* 02: test edi, edi *)
+        "7506" (* 04: jne 0xc *)
+        "31c9" (* 06: xor ecx, ecx *)
+        "85d2" (* 08: test edx, edx *)
+        "7409" (* 0a: je 0x15 *)
+        "89c8" (* 0c: mov eax, ecx *)
+        "b902000000" (* 0e: mov ecx, 2 *)
+        "ebf3" (* 13: jmp 0x8 *)
+        "c3" (* 15: ret *) ]
+      |> String.concat ""
+      |> Binaries.loadX64
+    let src, dst = ProgramPoint(0xCUL, 0), ProgramPoint(0x8UL, 0)
+    let state = computeWithLateEdge brew src dst
+    (* The jump back to 0x8 brings a phi there, which 0x8 then passes on to the
+       phi at 0xc in place of the zero from 0x6. The phi at 0xc must take it,
+       though 0x8 does not dominate 0xc, as the jump at 0x4 reaches it too. *)
+    let rcx = Regular(Register.toRegID Register.RCX)
+    let ecx = state.GetAbsValueOfUse(ProgramPoint(0xCUL, 1), rcx)
+    Assert.AreEqual<ConstantDomain.Lattice>(ConstantDomain.NotAConst, ecx)
 
   [<TestMethod>]
   member _.``Sparse Data Flow Removal Test 1``() =
