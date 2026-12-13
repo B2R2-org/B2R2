@@ -269,7 +269,8 @@ type S390RoundTripTests() =
           let text =
             try (parser.Parse(bytes, addr)).Disasm() with _ -> "<undecodable>"
           let want =
-            expected.Replace("@", $"{sign}0x{abs distance:x} ; 0x{target:x}")
+            expected.Replace("@", $"{sign}0x{abs distance:x}")
+            + $" ; 0x{target:x}"
           if text = want then None
           else Some $"'{expected}' at 0x{addr:x} became '{text}'")
       |> List.distinct

@@ -48,30 +48,6 @@ module private OperandProbes =
           Array.append [| byte first; byte other |] (random ())
           Array.concat [ [| byte first |]; random (); [| byte other |] ] ]
 
-/// Checks the instructions whose disassembly writes the comment naming a
-/// branch target in the middle of the operands, after the relative operand
-/// rather than at the end. The shared check stops at the comment, so these
-/// are compared with the comment taken out.
-module private InnerComments =
-  let isShown (word: AsmWord) =
-    word.AsmWordKind = AsmWordKind.Variable
-    || word.AsmWordKind = AsmWordKind.Value
-
-  let commentAt (words: AsmWord[]) =
-    words
-    |> Array.findIndex (fun w -> w.AsmWordKind = AsmWordKind.CommentDelimiter)
-
-  /// Whether a register or a value follows the target the comment names.
-  let has (words: AsmWord[]) =
-    words
-    |> Array.exists (fun w -> w.AsmWordKind = AsmWordKind.CommentDelimiter)
-    && Array.exists isShown words[commentAt words + 2..]
-
-  /// The words without the comment: its delimiter and the target after it.
-  let strip (words: AsmWord[]) =
-    let at = commentAt words
-    Array.append words[..at - 1] words[at + 2..]
-
 [<TestClass>]
 type OperandExprTests() =
   let parserOf wordSize =
@@ -106,40 +82,9 @@ type OperandExprTests() =
     | _ ->
       OperandExprAgreement.defaultValueMatches leaf text
 
-  let wordsOf wordSize (ins: IInstruction) =
-    ins.Decompose(AsmWordDisasmBuilder(false, null, wordSize))
-
-  let tryParse (parser: IInstructionParsable) (bytes: byte[]) =
-    try Some(parser.Parse(bytes, 0UL))
-    with :? ParsingFailureException -> None
-
-  let disagreement wordSize (ins: IInstruction) =
-    let words = wordsOf wordSize ins |> InnerComments.strip
-    let leaves =
-      (ins :?> IOperandExpressible).OperandExprs()
-      |> Array.collect OperandExpr.leaves
-    if OperandExprAgreement.agreesWith valueMatches words leaves then None
-    else Some $"{ins.Disasm()}: [{OperandExprAgreement.leavesToString leaves}]"
-
-  /// The instructions with an inner comment, compared as check compares the
-  /// others.
-  let checkInner wordSize instrs =
-    let failures =
-      instrs
-      |> List.choose (disagreement wordSize)
-      |> List.distinct
-    List.length instrs, List.truncate 30 failures
-
   let check wordSize patterns =
     let parser = parserOf wordSize
-    let hasInner bytes =
-      match tryParse parser bytes with
-      | Some ins -> InnerComments.has (wordsOf wordSize ins)
-      | None -> false
-    let inner, plain = List.partition hasInner patterns
-    let parsed = List.choose (tryParse parser) inner
-    [ OperandExprAgreement.check valueMatches wordSize parser plain
-      checkInner wordSize parsed ]
+    OperandExprAgreement.check valueMatches wordSize parser patterns
 
   [<TestMethod>]
   member _.``Registers``() =
@@ -187,5 +132,5 @@ type OperandExprTests() =
   [<TestMethod>]
   member _.``Operand trees agree with their text``() =
     [ for wordSize in [ WordSize.Bit32; WordSize.Bit64 ] do
-        yield! check wordSize (OperandProbes.instructions 1) ]
+        check wordSize (OperandProbes.instructions 1) ]
     |> OperandExprAgreement.assertAgree 180_000

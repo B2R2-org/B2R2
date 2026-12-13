@@ -82,9 +82,8 @@ type Assembler(isa: ISA, baseAddr: Addr) =
   let skipWhitespaces s = whitespace >>? s .>>? whitespace
 
   /// A comment runs to the end of its line. The disassembler writes none of
-  /// its own except the one saying where a branch ends up, which is read as
-  /// part of the operand naming that place rather than as a comment, because
-  /// one instruction writes an operand after it.
+  /// its own except the one saying where a branch ends up, which starts with
+  /// ';' and is passed over by pTarget instead.
   let comment = pchar '#' >>. manySatisfy (fun c -> c <> '\n')
 
   /// Whatever may sit between the end of a statement and the end of its line.

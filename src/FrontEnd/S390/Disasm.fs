@@ -1312,7 +1312,7 @@ let relativeOffset immTyp =
   | ImmS32 value -> 2L * int64 value
   | _ -> printsn $"{immTyp}"; failwith "Invalid immType"
 
-let private relToString addr immTyp delim (builder: IDisasmBuilder) =
+let private relToString immTyp delim (builder: IDisasmBuilder) =
   let offset = relativeOffset immTyp
   builder.Accumulate(AsmWordKind.String, delim)
   if offset < 0L then
@@ -1321,9 +1321,8 @@ let private relToString addr immTyp delim (builder: IDisasmBuilder) =
   else
     builder.Accumulate(AsmWordKind.String, "+")
     builder.Accumulate(AsmWordKind.Value, HexString.ofInt64 offset)
-  buildComment (branchTarget builder addr offset) builder
 
-let oprToString (ins: Instruction) opr delim (builder: IDisasmBuilder) =
+let oprToString opr delim (builder: IDisasmBuilder) =
   match opr with
   | OpReg reg ->
     builder.Accumulate(AsmWordKind.String, delim)
@@ -1332,7 +1331,7 @@ let oprToString (ins: Instruction) opr delim (builder: IDisasmBuilder) =
     builder.Accumulate(AsmWordKind.String, delim)
     builder.Accumulate(AsmWordKind.Value, HexString.ofUInt64 (immValue imm))
   | OpRImm immTyp ->
-    relToString ins.Address immTyp delim builder
+    relToString immTyp delim builder
   | OpMask mask ->
     builder.Accumulate(AsmWordKind.String, delim)
     builder.Accumulate(AsmWordKind.Value, binaryMaskString mask)
@@ -1373,9 +1372,26 @@ let operandsInOrder (ins: Instruction) =
 let buildOprs (ins: Instruction) (builder: IDisasmBuilder) =
   operandsInOrder ins
   |> Array.iteri (fun i opr ->
-    oprToString ins opr (if i = 0 then " " else ", ") builder)
+    oprToString opr (if i = 0 then " " else ", ") builder)
+
+let private relativeImm opr =
+  match opr with
+  | OpRImm immTyp -> Some immTyp
+  | _ -> None
+
+(* The comment naming the target of the relative operand ends the line, since
+   the RSI and RIE-e formats write another operand after the relative one. An
+   instruction has one relative operand at most. *)
+let private buildTargetComment (ins: Instruction) builder =
+  match Array.tryPick relativeImm (operandsInOrder ins) with
+  | Some immTyp ->
+    let offset = relativeOffset immTyp
+    buildComment (branchTarget builder ins.Address offset) builder
+  | None ->
+    ()
 
 let disasm (ins: Instruction) (builder: IDisasmBuilder) =
   builder.AccumulateAddrMarker ins.Address
   buildOpcode ins builder
   buildOprs ins builder
+  buildTargetComment ins builder

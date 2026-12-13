@@ -143,7 +143,7 @@ module internal OperandExprAgreement =
     | _ -> "?"
 
   /// Shows the leaves in a failure message.
-  let leavesToString leaves =
+  let private leavesToString leaves =
     leaves |> Array.map leafToString |> String.concat "; "
 
   /// A description of how the operand trees of the instruction disagree with
