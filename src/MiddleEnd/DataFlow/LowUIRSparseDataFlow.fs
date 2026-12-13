@@ -1618,10 +1618,22 @@ module internal AnalysisCore = begin
     | false, _ -> false
     | true, (_, v) -> subState.ExecutedVertices.Contains v
 
+  /// Joins again every operand of the phis at the given program point, if it
+  /// starts a vertex. The phis of a vertex inside an instruction share the
+  /// program point of the label statement there and are not on the phi queue,
+  /// so an operand of one that grows queues the program point instead.
+  let transferPhisAt state subState v defPp =
+    match (state: State<_>).PhiInfos.TryGetValue v with
+    | true, phiInfo when v.VData.Internals.PPoint = defPp ->
+      transferPhi state subState phiInfo defPp
+    | _ ->
+      ()
+
   let processDefSite state (subState: ISubState<_>) fnTransfer =
     match subState.DefSiteQueue.TryDequeue() with
     | true, defPp when isExecuted state subState defPp ->
-      let stmt, _ = (state: State<_>).StmtOfBBLs[defPp]
+      let stmt, v = (state: State<_>).StmtOfBBLs[defPp]
+      transferPhisAt state subState v defPp
       fnTransfer state (stmt, defPp)
     | _ ->
       ()

@@ -50,6 +50,12 @@ let loadX64 (hex: string) =
   let code = ByteArray.ofHexString hex
   BinaryBrew(BinHandle.LoadRawImage(code, ISA "x64"))
 
+/// Loads the given little-endian ARMv7 code at address zero, written as the
+/// hex of its bytes.
+let loadARMv7 (hex: string) =
+  let code = ByteArray.ofHexString hex
+  BinaryBrew(BinHandle.LoadRawImage(code, ISA "armv7"))
+
 /// Loads the given big-endian MIPS32 code at the given address, written as
 /// the hex of its words.
 let loadMIPSAt baseAddr (hex: string) =

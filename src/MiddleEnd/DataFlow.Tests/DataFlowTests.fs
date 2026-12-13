@@ -1282,6 +1282,30 @@ type DataFlowTests() =
     Assert.AreEqual<ConstantDomain.Lattice>(ConstantDomain.NotAConst, ecx)
 
   [<TestMethod>]
+  member _.``Sparse Data Flow rejoins a grown operand in an instruction``() =
+    let brew =
+      [ "0010a0e3" (* 00: mov r1, #0 *)
+        "000081e2" (* 04: add r0, r1, #0 *)
+        "000052e3" (* 08: cmp r2, #0 *)
+        "0000a013" (* 0c: movne r0, #0 *)
+        "0030a0e1" (* 10: mov r3, r0 *)
+        "0510a0e3" (* 14: mov r1, #5 *)
+        "012052e2" (* 18: subs r2, r2, #1 *)
+        "f8ffff1a" (* 1c: bne 0x4 *)
+        "1eff2fe1" (* 20: bx lr *) ]
+      |> String.concat ""
+      |> Binaries.loadARMv7
+    let src, dst = ProgramPoint(0x1CUL, 2), ProgramPoint(0x4UL, 0)
+    let state = computeWithLateEdge brew src dst
+    (* The jump back to 0x4 leaves r1 unknown there, and so the r0 that 0x4
+       defines. The phi that the predicated move at 0xc leaves inside its
+       instruction must take the grown r0 in, though it still joins the same
+       definition. *)
+    let r0 = Regular(FrontEnd.ARM32.Register.toRegID FrontEnd.ARM32.Register.R0)
+    let value = state.GetAbsValueOfUse(ProgramPoint(0x10UL, 1), r0)
+    Assert.AreEqual<ConstantDomain.Lattice>(ConstantDomain.NotAConst, value)
+
+  [<TestMethod>]
   member _.``Sparse Data Flow Removal Test 1``() =
     let brew = Binaries.loadOne Binaries.sample7
     let cfg = brew.Functions[0UL].CFG
