@@ -157,6 +157,21 @@ type PETests() =
     BitConverter.GetBytes(rva: int).CopyTo(bytes, offset)
     bytes
 
+  /// Grows the base relocation directory by the 8 bytes of one more block
+  /// header, laid right past the last block and declaring the given size.
+  /// Past what .reloc maps, the section holds zeros for the rest of it.
+  static let withTrailingRelocBlock (size: int) (bytes: byte[]) =
+    let bytes = Array.copy bytes
+    let hdrs = Header.parse bytes (BinReader.Init Endian.Little)
+    let opt = Option.get hdrs.OptionalHeader
+    let dir = opt.Directory DirectoryKind.BaseRelocationTable
+    let index = int DirectoryKind.BaseRelocationTable
+    let entry = hdrs.OptionalHeaderOffset + 112 + index * 8
+    let tail = PEUtils.getRawOffset hdrs.SectionHeaders dir.RVA + dir.Size
+    BitConverter.GetBytes(dir.Size + 8).CopyTo(bytes, entry + 4)
+    BitConverter.GetBytes(size).CopyTo(bytes, tail + 4)
+    bytes
+
   /// Renames every section whose name starts with ".text", leaving an object
   /// that names no code section at all, which is what a data-only object and
   /// an LTCG one are. A section header runs 40 bytes.
@@ -767,6 +782,22 @@ type PETests() =
   [<TestMethod>]
   member _.``[PE] x64 relocation block test``() =
     assertExistenceOfRelocBlock x64File 0x2000u 0x2C
+
+  [<TestMethod>]
+  member _.``[PE] x64 an undersized relocation block ends the table``() =
+    (* A block smaller than its own 8-byte header tells nowhere for the next
+       one to start; one of size zero kept the walk over the table on the
+       same block for good. The table ends there, and the blocks before it
+       still stand, and so do their relocations. *)
+    let original = ZIPReader.readBytes PEBinary "pe_x64.zip" "pe_x64.exe"
+    for size in [| 0; 4; -8 |] do
+      let bytes = withTrailingRelocBlock size original
+      let file = PEBinFile("pe_x64.exe", bytes, None, [||])
+      let blocks = [ for b in file.RelocBlocks -> b.PageRVA, b.BlockSize ]
+      let relocs = (file :> IBinFile).Relocations.Value
+      let isReloc = relocs.IsRelocationAddr 0x140002150UL
+      Assert.AreEqual([ 0x2000u, 0x2C ], blocks, string size)
+      Assert.AreEqual<bool>(true, isReloc, string size)
 
   [<TestMethod>]
   member _.``[PE] x64 IsRelocationAddr test``() =

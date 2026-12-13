@@ -32,6 +32,10 @@ type internal TaskManagerCommand<'FnCtx, 'GlCtx> =
   /// Start building a CFG for a function at the given address using the given
   /// operation mode.
   | StartBuilding of Addr
+  /// Start building the CFGs of the functions that the recovery targets from
+  /// the outset, and go on as when every builder is done if none of them has
+  /// anything to build.
+  | StartRecovery of targets: Addr[]
   /// Note the instruction set that the function at the given address starts
   /// in, for a builder yet to be made.
   | NoteEntryMode of Addr * ARM32Mode

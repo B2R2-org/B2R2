@@ -89,10 +89,6 @@ type TaskManager<'FnCtx, 'GlCtx>
       | _ ->
         ()
 
-  let startBuildingCFGs recoveryTargets =
-    for targetAddr in recoveryTargets do
-      scheduler.StartBuilding targetAddr
-
   let getInitialRecoveryAddrs candidates =
     match strategy.RecoveryTargets with
     | All -> candidates
@@ -123,10 +119,7 @@ type TaskManager<'FnCtx, 'GlCtx>
     let knownEntries = Array.append candidates targetAddrs |> Array.distinct
     createBuilders knownEntries targetAddrs
     builders.CloseEntries()
-    startBuildingCFGs targetAddrs
-    (* The scheduler stops the workers while handling a builder's result,
-       and with nothing to build no builder ever reports one. *)
-    if Array.isEmpty targetAddrs then scheduler.Terminate() else ()
+    scheduler.StartRecovery targetAddrs
     waitForWorkers ()
     stopScheduler ()
     raiseIfAborted ()
