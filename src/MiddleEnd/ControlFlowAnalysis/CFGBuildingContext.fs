@@ -316,6 +316,18 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     with get() = tracksPointerWrites
      and set v = tracksPointerWrites <- v
 
+  /// The constant addresses that the instructions of this function read or
+  /// write, sorted by the address of the instruction, which a constant
+  /// propagation that computes the CFG afresh collects when they are first
+  /// asked for. The recovery has no use for them, and most functions never
+  /// need the constant propagation during the recovery.
+  member internal _.References with get(): Lazy<AddressReference[]> =
+    (* The closure takes copies, so that it holds on to no part of this
+       context, such as its constant propagation, once the recovery ends. *)
+    let hdl, entryPoint, cfg = hdl, entryPoint, cfg
+    let tracks = cp.State.TracksCallClobbers
+    lazy (AddressReference.collect hdl entryPoint tracks cfg)
+
   /// Tells whether the load of a jump table entry in this function may fold a
   /// negative offset of the index into its displacement, so that the table
   /// starts at the base that the load adds the displacement to. The rules of

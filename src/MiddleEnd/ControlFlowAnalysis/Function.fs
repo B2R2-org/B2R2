@@ -40,13 +40,22 @@ type Function(entryPoint,
               callees,
               callers,
               jmptbls,
-              isExtern) =
+              isExtern,
+              references: Lazy<AddressReference[]>) =
 
   /// Creates a function without a CFG nor callees, as for an external
-  /// function, which has no code to build one from.
+  /// function, which has no code to build one from, nor any reference.
   new(entryPoint, name, noret, callers, jmptbls, isExtern) =
     let dummy = LowUIRCFG.create Persistent
-    Function(entryPoint, name, dummy, noret, null, callers, jmptbls, isExtern)
+    Function(entryPoint,
+             name,
+             dummy,
+             noret,
+             null,
+             callers,
+             jmptbls,
+             isExtern,
+             lazy [||])
 
   /// Returns the entry point address of the function.
   member _.EntryPoint with get(): Addr = entryPoint
@@ -75,6 +84,12 @@ type Function(entryPoint,
 
   /// Checks if this function is an external function.
   member _.IsExternal with get(): bool = isExtern
+
+  /// Returns the constant addresses that the instructions of this function
+  /// read or write, sorted by the address of the instruction. The first access
+  /// computes them along a constant propagation over the whole CFG, which
+  /// raises whatever that raises.
+  member _.References with get(): AddressReference[] = references.Value
 
   interface ILinkage with
     member _.IsExternal with get() = isExtern

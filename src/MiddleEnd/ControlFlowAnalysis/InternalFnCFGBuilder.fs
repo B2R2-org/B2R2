@@ -206,4 +206,5 @@ type internal InternalFnCFGBuilder<'FnCtx, 'GlCtx>
                ctx.IntraCallTable.Callees,
                ctx.Callers,
                jmptbls,
-               false)
+               false,
+               ctx.References)

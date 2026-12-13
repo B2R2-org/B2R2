@@ -358,3 +358,21 @@ type AArch64BinaryBrewTests() =
     let rodata = "000204060103" (* .byte 0, 2, 4, 6, then 1, 3 *)
     let actual = countEntriesInPatchedMain code rodata
     CollectionAssert.AreEqual([| 4 |], actual)
+
+  (* ADRP leaves a page in X0, which the constant propagation carries into the
+     load and the store that reach memory past it. *)
+  [<TestMethod>]
+  member _.``A load and a store past ADRP refer to their globals``() =
+    let fns =
+      recoverCode
+        [ "00000090" (* 00: adrp x0, 0x0 *)
+          "011040b9" (* 04: ldr w1, [x0, #0x10] *)
+          "011400b9" (* 08: str w1, [x0, #0x14] *)
+          "c0035fd6" (* 0c: ret *)
+          "0000000000000000" ]
+    let reference ins target kind =
+      { Instruction = ins; Target = target; Kind = kind }
+    let expected =
+      [| reference 0x4UL 0x10UL ReferenceKind.Read
+         reference 0x8UL 0x14UL ReferenceKind.Write |]
+    CollectionAssert.AreEqual(expected, fns[0x0UL].References)

@@ -90,11 +90,11 @@ type BinaryBrewTests() =
   let casesFrom (start: Addr) size count =
     [ for i in 0 .. count - 1 -> start + uint64 (size * i) ]
 
-  /// Lists the blocks of pick in elf_x64_jmptbl rewritten, as MSVC lays code,
-  /// to keep the table of its switch in the code right after its cases, past
-  /// a nop that aligns it, with the given six bytes for its second case and
-  /// the given four bytes past the table, up to next.
-  let blocksOfPickWithTable secondCase tail =
+  /// Recovers pick in elf_x64_jmptbl rewritten, as MSVC lays code, to keep the
+  /// table of its switch in the code right after its cases, past a nop that
+  /// aligns it, with the given six bytes for its second case and the given
+  /// four bytes past the table, up to next.
+  let pickWithTable secondCase tail =
     let bytes = readZippedBinary "elf_x64_jmptbl"
     let code =
       [ "83ff02" (* 0x00: cmp edi,2 *)
@@ -112,7 +112,12 @@ type BinaryBrewTests() =
         tail ] (* 0x3c *)
     (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x300)
     let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
-    fns[0x201300UL].CFG.Vertices
+    fns[0x201300UL]
+
+  /// Lists the blocks of pick in elf_x64_jmptbl rewritten as pickWithTable
+  /// does.
+  let blocksOfPickWithTable secondCase tail =
+    (pickWithTable secondCase tail).CFG.Vertices
     |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
     |> Array.map (fun v -> v.VData.Internals.BlockAddress)
     |> Array.sort
@@ -1273,3 +1278,40 @@ type BinaryBrewTests() =
           member _.Identify() = [| 0UL |] }
     let brew = BinaryBrew(hdl, funcId, askingStrategy [| 0x10UL |])
     CollectionAssert.AreEqual([| 0UL |], Seq.toArray brew.Functions.Addresses)
+
+  (* The constant propagation of a function knows the address that an
+     instruction computes off the PC, as it does not know one on the stack. An
+     instruction that only takes an address, as lea does, reaches no memory
+     there. *)
+  [<TestMethod>]
+  member _.``BinaryBrew records the globals an instruction reads or writes``() =
+    let code =
+      [ "8b051a000000" (* 00: mov eax, [rip+0x1a] *)
+        "890518000000" (* 06: mov [rip+0x18], eax *)
+        "83051500000001" (* 0c: add dword [rip+0x15], 1 *)
+        "488d3d16000000" (* 13: lea rdi, [rip+0x16] *)
+        "8b4c2408" (* 1a: mov ecx, [rsp+8] *)
+        "c3" (* 1e: ret *)
+        String.replicate 0x19 "00" ]
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let hdl = BinHandle.LoadRawImage(bytes, ISA "x64")
+    let reference ins target kind =
+      { Instruction = ins; Target = target; Kind = kind }
+    let expected =
+      [| reference 0x00UL 0x20UL ReferenceKind.Read
+         reference 0x06UL 0x24UL ReferenceKind.Write
+         reference 0x0cUL 0x28UL ReferenceKind.Read
+         reference 0x0cUL 0x28UL ReferenceKind.Write |]
+    let fn = BinaryBrew(hdl).Functions[0UL]
+    CollectionAssert.AreEqual(expected, fn.References)
+
+  (* The cases of pick join its CFG only after the recovery has read the table
+     of pick, and its references cover them all the same. *)
+  [<TestMethod>]
+  member _.``BinaryBrew records the globals that a case of a switch reads``() =
+    let fn = pickWithTable "8b05da000000" (* mov eax,[rip+0xda] *) "cccccccc"
+    let expected =
+      [| { Instruction = 0x201320UL
+           Target = 0x201400UL
+           Kind = ReferenceKind.Read } |]
+    CollectionAssert.AreEqual(expected, fn.References)
