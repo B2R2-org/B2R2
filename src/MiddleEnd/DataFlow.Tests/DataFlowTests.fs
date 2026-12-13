@@ -128,13 +128,13 @@ type DataFlowTests() =
 
   let cmp vp c = vp, c
 
-  /// Computes constant propagation on sample 7 without the block at 0x1d, then
-  /// adds the block back and computes again, as CFG recovery would.
-  let computeWithLateBlock () =
-    let brew = Binaries.loadOne Binaries.sample7
+  /// Computes constant propagation on the function at zero of the given brew
+  /// without the block at the given address, then adds the block back and
+  /// computes again, as CFG recovery would.
+  let computeWithLateVertex (brew: MiddleEnd.BinaryBrew<_, _>) addr =
     let cfg = brew.Functions[0UL].CFG
     let late =
-      cfg.FindVertexBy(fun b -> b.VData.Internals.PPoint.Address = 0x1DUL)
+      cfg.FindVertexBy(fun b -> b.VData.Internals.PPoint.Address = addr)
     let preds, succs = cfg.GetPredEdges late, cfg.GetSuccEdges late
     cfg.RemoveVertex late
     let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
@@ -147,6 +147,11 @@ type DataFlowTests() =
     for e in succs do cp.State.MarkVertexAsPending e.Second
     dfa.Compute cfg |> ignore
     cp.State
+
+  /// Computes constant propagation on sample 7 without the block at 0x1d, then
+  /// adds the block back and computes again, as CFG recovery would.
+  let computeWithLateBlock () =
+    computeWithLateVertex (Binaries.loadOne Binaries.sample7) 0x1DUL
 
   /// Computes constant propagation on the function at zero of the given brew
   /// without the edge from the block at program point `src` to the one at
@@ -1254,6 +1259,26 @@ type DataFlowTests() =
        before it has changed, yet the read there must take the phi. *)
     let rcx = Regular(Register.toRegID Register.RCX)
     let ecx = state.GetAbsValueOfUse(ProgramPoint(0x20UL, 1), rcx)
+    Assert.AreEqual<ConstantDomain.Lattice>(ConstantDomain.NotAConst, ecx)
+
+  [<TestMethod>]
+  member _.``Sparse Data Flow places the phis of a register read late``() =
+    let brew =
+      [ "31c9" (* 00: xor ecx, ecx *)
+        "85d2" (* 02: test edx, edx *)
+        "7409" (* 04: je 0xf *)
+        "b905000000" (* 06: mov ecx, 5 *)
+        "ffca" (* 0b: dec edx *)
+        "ebf3" (* 0d: jmp 0x2 *)
+        "89c8" (* 0f: mov eax, ecx *)
+        "c3" (* 11: ret *) ]
+      |> String.concat ""
+      |> Binaries.loadX64
+    let state = computeWithLateVertex brew 0xFUL
+    (* Nothing reads ecx until the block at 0xf shows up, so the loop at 0x2
+       has had no phi for it, which the read now needs. *)
+    let rcx = Regular(Register.toRegID Register.RCX)
+    let ecx = state.GetAbsValueOfUse(ProgramPoint(0xFUL, 1), rcx)
     Assert.AreEqual<ConstantDomain.Lattice>(ConstantDomain.NotAConst, ecx)
 
   [<TestMethod>]

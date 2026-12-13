@@ -980,19 +980,61 @@ module internal AnalysisCore = begin
     changed
 
   /// Notes the variable kinds that the pending vertices read, along with the
-  /// stack slots among them. Every vertex is marked pending at least once,
-  /// when it is first added, so folding only the currently pending ones into
-  /// the persistent sets (rather than rescanning the whole graph every time)
-  /// still accounts for every vertex exactly once over the state's lifetime.
+  /// stack slots among them, and returns those that nothing read before. Every
+  /// vertex is marked pending at least once, when it is first added, so
+  /// folding only the currently pending ones into the persistent sets (rather
+  /// than rescanning the whole graph every time) still accounts for every
+  /// vertex exactly once over the state's lifetime.
   let noteUsedVarKinds (state: State<_>) =
+    let newlyUsed = HashSet()
     for v in state.PendingVertices do
       for varKind in getUsedVarKinds state.UsedVarKindsMemo state v do
         if state.EverUsedVarKinds.Add varKind then
+          newlyUsed.Add varKind |> ignore
           match varKind with
           | StackLocal off -> state.UsedStackOffsets.Add off |> ignore
           | _ -> ()
         else
           ()
+    newlyUsed
+
+  /// Maps each of the given variable kinds to the vertices that define it.
+  let collectDefSites g state memo (varKinds: HashSet<_>) =
+    let defSites = Dictionary<VarKind, ResizeArray<_>>()
+    for v in (g: IDiGraph<_, _>).Vertices do
+      for varKind in getDefinedVarKinds memo state v do
+        if varKinds.Contains varKind then
+          match defSites.TryGetValue varKind with
+          | true, sites -> sites.Add v
+          | false, _ -> defSites[varKind] <- ResizeArray [ v ]
+        else
+          ()
+    defSites
+
+  /// Places the phi nodes of the given variable kind at the iterated dominance
+  /// frontier of the given vertices that define it, marking pending each vertex
+  /// that gains one.
+  let placePhisAtIDF state (dom: IForwardDominance<_>) varKind sites =
+    let worklist = Queue<IVertex<LowUIRBasicBlock>>(sites: ResizeArray<_>)
+    let seen = HashSet sites
+    while worklist.Count > 0 do
+      for w in dom.DominanceFrontier(worklist.Dequeue()) do
+        if isInnerScopeVarKind w varKind then
+          ()
+        else
+          if placePhi state w varKind then state.MarkVertexAsPending w
+          else ()
+          if seen.Add w then worklist.Enqueue w else ()
+
+  /// Places the phi nodes of the variable kinds that have just been read for
+  /// the first time over the whole graph, since the placement has skipped them
+  /// so far, as it skips any kind that nothing reads.
+  let placePhisOfNewlyUsed g state dom memo (newlyUsed: HashSet<_>) =
+    if newlyUsed.Count = 0 then
+      ()
+    else
+      for KeyValue(varKind, sites) in collectDefSites g state memo newlyUsed do
+        placePhisAtIDF state dom varKind sites
 
   /// Maps each vertex to the insertion points whose inverse dominance frontier
   /// it belongs to, so that a newly placed phi node only wakes up the insertion
@@ -1026,10 +1068,14 @@ module internal AnalysisCore = begin
   /// has gained a phi node, and taking in as an insertion point any vertex in
   /// the dominance frontier of such a vertex. A vertex that gains a phi node
   /// becomes pending, as the uses that it dominates now read the phi node.
-  let placePhis g state (dom: IForwardDominance<_>) =
+  /// The given variable kinds have been read for the first time since the
+  /// last placement, besides those that the pending vertices read first.
+  let placePhis g state (dom: IForwardDominance<_>) newlyUsed =
     let memo = Dictionary()
     let buf = ResizeArray()
-    noteUsedVarKinds state
+    let newlyUsed = HashSet(newlyUsed: HashSet<VarKind>)
+    newlyUsed.UnionWith(noteUsedVarKinds state)
+    placePhisOfNewlyUsed g state dom memo newlyUsed
     let everUsed = state.EverUsedVarKinds
     let candidates = collectPhiInsertionCandidates g state
     let invDFs, dependents = buildInverseDFIndex g dom candidates
@@ -1347,10 +1393,10 @@ module internal AnalysisCore = begin
   /// worst-case time complexity as the original algorithm, but it is more
   /// efficient for incremental changes in practice since its search space is
   /// reduced to the affected vertices that are possibly updated.
-  let calculateChains g state dom =
+  let calculateChains g state dom newlyUsed =
     let visited = HashSet<IVertex<LowUIRBasicBlock>>()
     let blk = BlockDefs()
-    placePhis g state dom
+    placePhis g state dom newlyUsed
     (* A vertex that two roots of the graph share has no dominator, so the
        walk starts from it as well. *)
     for root in dom.DominatorTree.Roots do
@@ -1717,9 +1763,10 @@ module internal AnalysisCore = begin
   /// propagation has found the slots whose addresses the function puts in
   /// registers. A call whose slots change defines new ones, so it is pending
   /// again, as a new vertex would be, and writes its slots again if it has
-  /// run.
+  /// run. Returns the variable kinds that it has found read for the first
+  /// time.
   let updateCallClobbers g (state: State<_>) =
-    noteUsedVarKinds state
+    let newlyUsed = noteUsedVarKinds state
     let saves = SortedSet(state.RegisterSaves.Values)
     for v in (g: IDiGraph<LowUIRBasicBlock, _>).Vertices do
       if v.VData.Internals.IsAbstract then
@@ -1736,6 +1783,7 @@ module internal AnalysisCore = begin
           |> Option.iter (fst >> state.DomainSubState.DefSiteQueue.Enqueue)
       else
         ()
+    newlyUsed
 
 end (* end of AnalysisCore *)
 
@@ -1745,14 +1793,15 @@ let compute g (state: State<_>) =
   let df = Dominance.CooperDominanceFrontier()
   let dom = Dominance.LengauerTarjanDominance.create g df
   removeInvalidChains state
-  calculateChains g state dom
+  calculateChains g state dom (HashSet())
   propagateStackPointer g state
   (* Stack pointer propagation lets us recognize stack slot reads that the
      first pass could not, so the memoized used variable kinds are stale. *)
   state.UsedVarKindsMemo.Clear()
-  if state.TracksCallClobbers then updateCallClobbers g state
-  else ()
-  calculateChains g state dom
+  let newlyUsed =
+    if state.TracksCallClobbers then updateCallClobbers g state
+    else HashSet()
+  calculateChains g state dom newlyUsed
   propagateDomain g state
   state.ClearPendingVertices()
   state
