@@ -124,6 +124,9 @@ type TaskManager<'FnCtx, 'GlCtx>
     createBuilders knownEntries targetAddrs
     builders.CloseEntries()
     startBuildingCFGs targetAddrs
+    (* The scheduler stops the workers while handling a builder's result,
+       and with nothing to build no builder ever reports one. *)
+    if Array.isEmpty targetAddrs then scheduler.Terminate() else ()
     waitForWorkers ()
     stopScheduler ()
     raiseIfAborted ()
