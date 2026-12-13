@@ -26,10 +26,14 @@
 module internal B2R2.FrontEnd.BinFile.PE.BaseRelocationTable
 
 open B2R2.FrontEnd.BinLifter
+open B2R2.FrontEnd.BinFile
 open B2R2.FrontEnd.BinFile.PE.PEUtils
 
 let private buildRelocBlock (bytes: byte[]) (reader: IBinReader) headerOffset =
   let blockSize = reader.ReadInt32(bytes, headerOffset + 4)
+  (* The header of a block alone takes 8 bytes; a smaller size would leave
+     parseRelocDirectory on the same block forever. *)
+  if blockSize < 8 then raise InvalidFileFormatException else ()
   let upperBound = headerOffset + blockSize
   let rec parseBlock offset entries =
     if offset < upperBound then
