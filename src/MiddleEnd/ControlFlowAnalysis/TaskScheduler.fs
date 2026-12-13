@@ -853,18 +853,37 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     else
       KnownTailCallee status
 
+  /// Starts building the function at the given address, unless its builder is
+  /// being built or done with, or no builder is there to build, as when an
+  /// external function sits at the address.
+  let startBuilding entryPoint =
+    match builders.TryGetOrCreateBuilder(msgbox, entryPoint) with
+    | Some builder when not (isBusyOrDone builder) ->
+      builder.Context.IsGuessedEntry <- guessedEntries.Contains entryPoint
+      workingSet.Add entryPoint |> ignore
+      strategy.OnCreate builder.Context
+      assignCFGBuildingTaskNow builder
+    | _ ->
+      ()
+
+  /// Starts building the functions that the recovery targets from the outset.
+  /// If none of them starts anything, no builder will ever report a result to
+  /// end the recovery on, so this goes on as when every builder is done: the
+  /// identification and the strategy may still find more to build.
+  let startRecovery targets =
+    try
+      Array.iter startBuilding targets
+      if workingSet.Count = 0 then terminateIfAllDone () else ()
+    with e ->
+      abort e
+
   let rec schedule (inbox: IAgentMessageReceivable<_>) =
     while not inbox.IsCancelled do
       match inbox.Receive() with
       | StartBuilding entryPoint ->
-        match builders.TryGetOrCreateBuilder(msgbox, entryPoint) with
-        | Some builder when not (isBusyOrDone builder) ->
-          builder.Context.IsGuessedEntry <- guessedEntries.Contains entryPoint
-          workingSet.Add entryPoint |> ignore
-          strategy.OnCreate builder.Context
-          assignCFGBuildingTaskNow builder
-        | _ ->
-          ()
+        startBuilding entryPoint
+      | StartRecovery targets ->
+        startRecovery targets
       | NoteEntryMode(addr, mode) ->
         builders.NoteEntryMode(addr, mode)
       | AddDependency(caller, callee, ch) ->
@@ -929,9 +948,9 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   /// Terminates the scheduler.
   member _.Terminate() = terminateWorkers ()
 
-  /// Posts a `StartBuilding` message to the msgbox to start building this
-  /// function.
-  member _.StartBuilding entryPoint = scheduleCFGBuilding entryPoint
+  /// Posts a `StartRecovery` message to the msgbox to start building the
+  /// functions that the recovery targets from the outset.
+  member _.StartRecovery targets = StartRecovery targets |> msgbox.Post
 
   /// Posts a command to the msgbox.
   member _.PostCommand cmd = msgbox.Post cmd
