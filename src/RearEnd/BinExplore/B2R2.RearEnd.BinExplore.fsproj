@@ -149,9 +149,9 @@
   <ItemGroup>
     <AvaloniaResource Include="Assets\**" />
     <PackageReference Include="B2R2.FsReadLine" Version="1.0.0" />
-    <PackageReference Include="Avalonia.Desktop" Version="12.1.6" />
-    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.6" />
-    <PackageReference Include="Svg.Controls.Skia.Avalonia" Version="12.0.0.17" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.2.1" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.1" />
+    <PackageReference Include="Svg.Controls.Skia.Avalonia" Version="12.2.0.1" />
   </ItemGroup>
   <!-- A publish ships the license of B2R2 and the notices of the third-party
        components that BinExplore incorporates, whose list a test keeps in
