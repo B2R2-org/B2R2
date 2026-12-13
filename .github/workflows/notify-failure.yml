@@ -1,9 +1,10 @@
 name: notify-failure
 
 # Sends the warning card to the same Google Chat room the push notification
-# goes to. Called by the workflows that gate a push -- lint, build-test and
-# assembly-test -- as a job that runs only once one of their jobs has failed,
-# so a broken commit is announced the way a pushed one is.
+# goes to. Called by the workflows that gate a push -- lint, build-test,
+# assembly-test, jumptable-test and aot-test -- as a job that runs only once
+# one of their jobs has failed, so a broken commit is announced the way a
+# pushed one is.
 
 on:
   workflow_call:

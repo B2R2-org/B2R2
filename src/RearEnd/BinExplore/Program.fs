@@ -72,7 +72,7 @@ let private startServerAndUI files (opts: BinExploreOpts) loader =
   let deferred =
     files |> Seq.choose (openOrDefer arbiter opts.UseGUI) |> List.ofSeq
   if opts.UseGUI then
-    GUI.start arbiter opts.UseDarkTheme deferred
+    GUI.Launcher.start arbiter opts.UseDarkTheme deferred
     |> ignore
   else
     let cmdStore = CLI.spec |> CmdStore
@@ -115,7 +115,6 @@ let private runWithBrewLoader files (opts: BinExploreOpts) =
     |> startServerAndUI files opts
 
 let private explore files opts =
-  CmdOpts.sanitizeRestArgs files
   runWithBrewLoader files opts
 
 [<EntryPoint; System.STAThread>]

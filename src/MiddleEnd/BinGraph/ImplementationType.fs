@@ -34,3 +34,8 @@ type ImplementationType =
   /// A graph that keeps its state in an immutable value, which it shares with
   /// every graph a modification of it returns.
   | Persistent
+
+  override this.ToString() =
+    match this with
+    | Mutable -> "Mutable"
+    | Persistent -> "Persistent"

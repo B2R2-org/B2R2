@@ -649,7 +649,7 @@ module internal RegisterHelper = begin
     | R.MM5 -> [ R.ST5A ]
     | R.MM6 -> [ R.ST6A ]
     | R.MM7 -> [ R.ST7A ]
-    | e -> failwithf "Unhandled register: %A" e
+    | e -> failwith $"Unhandled register: {e}"
 
   let pseudoRegToReg = function
     | R.ZMM0A
@@ -916,7 +916,7 @@ module internal RegisterHelper = begin
     | R.ST5A | R.ST5B -> R.ST5
     | R.ST6A | R.ST6B -> R.ST6
     | R.ST7A | R.ST7B -> R.ST7
-    | e -> failwithf "Unhandled register: %A" e
+    | e -> failwith $"Unhandled register: {e}"
 end
 
 /// This module defines sets of registers that are frequently grouped by Intel.

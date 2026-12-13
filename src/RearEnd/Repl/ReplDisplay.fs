@@ -26,36 +26,35 @@ module B2R2.RearEnd.Repl.Display
 
 open System
 
-let private cprintf c fmt =
-  Printf.kprintf (fun s ->
-    let old = Console.ForegroundColor
-    try
-      Console.ForegroundColor <- c;
-      Console.Write s
-    finally
-      Console.ForegroundColor <- old) fmt
+let private cprint color (str: string) =
+  let old = Console.ForegroundColor
+  try
+    Console.ForegroundColor <- color
+    Console.Write str
+  finally
+    Console.ForegroundColor <- old
 
-let printRed str = cprintf ConsoleColor.Red str
+let printRed str = cprint ConsoleColor.Red str
 
-let printBlue str = cprintf ConsoleColor.Blue str
+let printBlue str = cprint ConsoleColor.Blue str
 
-let printCyan str = cprintf ConsoleColor.Cyan str
+let printCyan str = cprint ConsoleColor.Cyan str
 
-let printGray str = cprintf ConsoleColor.Gray str
+let printGray str = cprint ConsoleColor.Gray str
 
 /// Prints all the registers and their statuses to the console.
 let private printRegStatusString (state: ReplState) delta =
   state.GetAllRegValString delta
   |> List.iteri (fun idx (s, changed) ->
     let p = if changed then printRed else printGray
-    if idx % 3 = 2 then p "%-34s\n" s else p "%-34s" s)
+    if idx % 3 = 2 then p $"{s,-34}\n" else p $"{s,-34}")
 
 /// Prints all the temporary registers and their statuses to the console.
 let private printTRegStatusString (state: ReplState) delta =
   state.GetAllTempValString delta
   |> List.iteri (fun idx (s, changed) ->
     let p = if changed then printRed else printGray
-    if idx % 3 = 2 then p "%-34s\n" s else p "%-34s" s)
+    if idx % 3 = 2 then p $"{s,-34}\n" else p $"{s,-34}")
 
 /// Used to print all available registers to the console.
 let printRegisters showTemporary state regdelta =

@@ -200,7 +200,7 @@ with
     | _ ->
       (* The entry itself parsed; only the name for it is missing, which is no
          reason to fail the whole file. *)
-      $"RELOC_0x%x{relocValue}"
+      $"RELOC_0x{relocValue:x}"
 
   /// Returns what the given relocation computes, or ValueNone when the kind is
   /// not one that resolves to an address.

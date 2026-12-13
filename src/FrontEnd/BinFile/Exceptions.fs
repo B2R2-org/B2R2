@@ -53,4 +53,4 @@ exception InvalidAddrWriteException
 
 /// Raised when an edit is one that writing the file back out cannot carry out,
 /// which the message names.
-exception UnsupportedEditException of string
+exception UnsupportedEditException of Message: string

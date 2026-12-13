@@ -62,7 +62,7 @@ let private zero case =
 
 let private parseAddr (s: string) =
   if s.StartsWith "0x" then Convert.ToUInt64(s.Substring 2, 16)
-  else failwithf "address must be written as 0x...: %s" s
+  else failwith $"address must be written as 0x...: {s}"
 
 let private readTable (e: JsonElement) =
   { InsAddr = parseAddr (e.GetProperty("insAddr").GetString())
@@ -129,15 +129,15 @@ let private isaOf arch =
 let private load case binPath arch =
   match isaOf arch with
   | None ->
-    eprintfn "skipping %s: %s is not scored yet" case arch
+    eprintsn $"skipping {case}: {arch} is not scored yet"
     None
   | Some(expected, wordSize) ->
     let hdl = BinHandle.LoadFile(binPath: string)
     if hdl.ISA.Arch = expected && hdl.ISA.WordSize = wordSize then
       Some hdl
     else
-      eprintfn "skipping %s: ground truth says %s, binary is %A"
-        case arch hdl.ISA
+      let says = $"ground truth says {arch}, binary is {hdl.ISA}"
+      eprintsn $"skipping {case}: {says}"
       None
 
 /// Recovers CFGs and reports every jump table B2R2 found, once for each
@@ -207,13 +207,13 @@ let private errorsOf (score: Score) =
 
 let private report (score: Score) =
   let verdict = if errorsOf score = 0 then "ok" else "FAIL"
-  let tables = sprintf "%d/%d/%d" score.TableTP score.TableFP score.TableFN
-  let targets = sprintf "%d/%d/%d" score.TargetTP score.TargetFP score.TargetFN
-  printfn "%-4s %-34s tables %s  targets %s  skipped %d"
-    verdict score.Case tables targets score.Skipped
+  let tables = $"{score.TableTP}/{score.TableFP}/{score.TableFN}"
+  let targets = $"{score.TargetTP}/{score.TargetFP}/{score.TargetFN}"
+  let counts = $"tables {tables}  targets {targets}  skipped {score.Skipped}"
+  printsn $"{verdict,-4} {score.Case,-34} {counts}"
 
 let private hexes (addrs: Set<Addr>) =
-  addrs |> Seq.map (sprintf "0x%x") |> String.concat " "
+  addrs |> Seq.map (fun addr -> $"0x{addr:x}") |> String.concat " "
 
 let private listAddrs label addrs =
   if Set.isEmpty addrs then [] else [ label + " " + hexes addrs ]
@@ -247,7 +247,7 @@ let private explain (hdl: BinHandle) expected actual =
     diagnose expected actual addr
     |> Option.iter (fun problem ->
       let ins = lu.ParseInstruction(addr: Addr).Disasm()
-      printfn "  0x%x %s: %s" addr ins problem)
+      printsn $"  0x{addr:x} {ins}: {problem}")
 
 /// Scores one binary against one ground truth file and reports the result.
 let private scoreFile case binPath jsonPath =
@@ -266,7 +266,7 @@ let private runCase binDir jsonPath =
   let case = Path.GetFileNameWithoutExtension(jsonPath: string)
   let binPath = Path.Combine(binDir, case)
   if not (File.Exists binPath) then
-    eprintfn "no binary for %s at %s" case binPath
+    eprintsn $"no binary for {case} at {binPath}"
     None
   else
     scoreFile case binPath jsonPath
@@ -275,18 +275,19 @@ let private summarize scores =
   let sum f = scores |> List.sumBy f
   let tTP, tFP, tFN = sum (_.TableTP), sum (_.TableFP), sum (_.TableFN)
   let gTP, gFP, gFN = sum (_.TargetTP), sum (_.TargetFP), sum (_.TargetFN)
-  printfn ""
-  printfn "%d cases scored" (List.length scores)
-  printfn "tables   tp %d  fp %d  fn %d  f1 %.4f" tTP tFP tFN (f1 tTP tFP tFN)
-  printfn "targets  tp %d  fp %d  fn %d  f1 %.4f" gTP gFP gFN (f1 gTP gFP gFN)
-  printfn "skipped  %d" (sum (_.Skipped))
+  let tF1, gF1 = f1 tTP tFP tFN, f1 gTP gFP gFN
+  printsn ""
+  printsn $"{List.length scores} cases scored"
+  printsn $"tables   tp {tTP}  fp {tFP}  fn {tFN}  f1 {tF1:F4}"
+  printsn $"targets  tp {gTP}  fp {gFP}  fn {gFN}  f1 {gF1:F4}"
+  printsn $"skipped  {sum (_.Skipped)}"
   tFP + tFN + gFP + gFN
 
 /// Scores every case the ground truth directory holds and prints the totals.
 let private runDirs binDir jsonDir =
   let files = Directory.GetFiles(jsonDir, "*.json") |> Array.sort
   if Array.isEmpty files then
-    eprintfn "no ground truth in %s" jsonDir
+    eprintsn $"no ground truth in {jsonDir}"
     2
   else
     let scores = files |> Array.toList |> List.choose (runCase binDir)
@@ -306,9 +307,10 @@ let private complain paths =
   let exists p = File.Exists p || Directory.Exists p
   match List.filter (exists >> not) paths with
   | [] ->
-    eprintfn "expected two directories or two files, not one of each"
+    eprintsn "expected two directories or two files, not one of each"
   | missing ->
-    eprintfn "no such file or directory: %s" (String.concat ", " missing)
+    let names = String.concat ", " missing
+    eprintsn $"no such file or directory: {names}"
 
 [<EntryPoint>]
 let main (argv: string[]) =

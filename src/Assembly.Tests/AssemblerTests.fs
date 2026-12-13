@@ -47,3 +47,10 @@ type AssemblerTests() =
     for wordSize in [ WordSize.Bit32; WordSize.Bit64 ] do
       let bytes = lowerRISCV wordSize "addi a0, a0, 1"
       CollectionAssert.AreEqual([| 0x13uy; 0x05uy; 0x15uy; 0x00uy |], bytes)
+
+  /// Under --reflectionfree, F# builds no message from the data an exception
+  /// carries, so the message named only the type of the exception.
+  [<TestMethod>]
+  member _.``An encoding failure says why``() =
+    let e = BinLowerer.EncodingFailureException "Undefined label 'L1'"
+    Assert.AreEqual<string>("Undefined label 'L1'", e.Message)

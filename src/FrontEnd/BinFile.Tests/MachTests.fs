@@ -979,6 +979,21 @@ type MachTests() =
     Assert.AreEqual<bool>(true, ptr.IsNull)
 
   [<TestMethod>]
+  member _.``[Mach] X64 thread-local zero-fill is uninitialized test``() =
+    (* A __thread_bss is both thread-local and zero-fill. A reader of the kind
+       needs to know that it has no file bytes, so zero-fill decides. The
+       __common of the fixture, retyped as S_THREAD_LOCAL_ZEROFILL in the
+       section flags at 0xf8, stands in for a __thread_bss. *)
+    let name = "mach_x64_reloc"
+    let bytes = ZIPReader.readBytes MachBinary (name + ".zip") name
+    bytes[0xf8] <- 0x12uy
+    let isa = ISA(Architecture.Intel, Endian.Little, WordSize.Bit64)
+    let file = MachBinFile(name, bytes, isa, None, None) :> IBinFile
+    let sections = file.Structure.Value.Sections
+    let sec = sections |> Seq.find (fun s -> s.Name = "__common")
+    Assert.AreEqual(UninitializedDataSection, sec.Kind)
+
+  [<TestMethod>]
   member _.``[Mach] X64 LC_UNIXTHREAD entry point test``() =
     (* The thread state spells out an unslid address, not an offset. *)
     let entry = (x64UnixThreadFile :> IBinFile).EntryPoint

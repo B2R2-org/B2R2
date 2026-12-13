@@ -46,7 +46,7 @@ type ParserTests() =
   let p = Parser(ISA Architecture.Intel, regNameAccessor, regVarAccessor)
   let size1Num = BitVector.T
   let size64Num = BitVector.Cast(size1Num, 64<rt>)
-  let get = function Ok v -> v | Error e -> printfn "%s" e; failwith "Bad value"
+  let get = function Ok v -> v | Error e -> printsn e; failwith "Bad value"
 
   [<TestMethod>]
   member _.``[LowUIRParser] Test Register Assignment ``() =

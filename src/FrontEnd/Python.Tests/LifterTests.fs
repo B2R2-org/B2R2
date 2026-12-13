@@ -83,7 +83,7 @@ type LifterTests() =
           ()
         else
           try check (mkIns version b opcode)
-          with e -> Assert.Fail $"{version} {opcode} (0x%02x{b}): {e.Message}"
+          with e -> Assert.Fail $"{version} {opcode} (0x{b:x2}): {e.Message}"
 
   [<TestMethod>]
   member _.``[Python] every decodable opcode lifts``() =

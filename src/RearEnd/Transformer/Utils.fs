@@ -36,12 +36,12 @@ let makeSpanSummary (bs: ByteSpan) =
   if bs.Length > MaxByteShow then
     let s =
       bs.Slice(0, MaxByteShow).ToArray()
-      |> Array.map (sprintf "%02x")
+      |> Array.map (fun b -> $"{b:x2}")
       |> String.concat " "
     s + " ..."
   else
     bs.ToArray()
-    |> Array.map (sprintf "%02x")
+    |> Array.map (fun b -> $"{b:x2}")
     |> String.concat " "
 
 let makeByteArraySummary (bs: byte[]) = makeSpanSummary (ReadOnlySpan bs)

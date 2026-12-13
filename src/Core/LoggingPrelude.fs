@@ -29,18 +29,6 @@ namespace B2R2
 module LoggingPrelude =
   open B2R2.Logging
 
-  /// Logs an error message.
-  let inline eprintf fmt =
-    Printf.kprintf (fun message ->
-      Log.Out.PrintError message
-    ) fmt
-
-  /// Logs an error message with a newline.
-  let inline eprintfn fmt =
-    Printf.kprintf (fun message ->
-      Log.Out.PrintErrorLine message
-    ) fmt
-
   /// Logs a colored error string without formatting.
   let inline eprintc (cs: ColoredString) = Log.Out.PrintError cs
 
@@ -59,36 +47,12 @@ module LoggingPrelude =
   /// Logs an error string with a newline without formatting.
   let inline eprintsn (str: string) = Log.Out.PrintErrorLine str
 
-  /// Logs a warning message. Warnings go to the same channel as errors, but are
-  /// suppressed at L1.
-  let inline wprintf fmt =
-    Printf.kprintf (fun message ->
-      Log.Out.PrintWarn message
-    ) fmt
-
-  /// Logs a warning message with a newline.
-  let inline wprintfn fmt =
-    Printf.kprintf (fun message ->
-      Log.Out.PrintWarnLine message
-    ) fmt
-
-  /// Logs a warning string without formatting.
+  /// Logs a warning string without formatting. Warnings go to the same channel
+  /// as errors, but are suppressed at L1.
   let inline wprints (str: string) = Log.Out.PrintWarn str
 
   /// Logs a warning string with a newline without formatting.
   let inline wprintsn (str: string) = Log.Out.PrintWarnLine str
-
-  /// Logs a normal message.
-  let inline printf fmt =
-    Printf.kprintf (fun message ->
-      Log.Out.Print(message, LogLevel.L2)
-    ) fmt
-
-  /// Logs a normal message with a newline.
-  let inline printfn fmt =
-    Printf.kprintf (fun message ->
-      Log.Out.PrintLine(message, LogLevel.L2)
-    ) fmt
 
   /// Logs a normal colored string without formatting.
   let inline printc (cs: ColoredString) = Log.Out.Print(cs, LogLevel.L2)
@@ -117,18 +81,6 @@ module LoggingPrelude =
   /// Logs a normal array of strings as a table row.
   let inline printsr (strs: string[]) = Log.Out.PrintRow(strs)
 
-  /// Logs an informational message.
-  let inline iprintf fmt =
-    Printf.kprintf (fun message ->
-      Log.Out.Print(message, LogLevel.L3)
-    ) fmt
-
-  /// Logs an informational message with a newline.
-  let inline iprintfn fmt =
-    Printf.kprintf (fun message ->
-      Log.Out.PrintLine(message, LogLevel.L3)
-    ) fmt
-
   /// Logs an informational colored string without formatting.
   let inline iprintc (cs: ColoredString) = Log.Out.Print(cs, LogLevel.L3)
 
@@ -146,18 +98,6 @@ module LoggingPrelude =
 
   /// Logs an informational string with a newline without formatting.
   let inline iprintsn (str: string) = Log.Out.PrintLine(str, LogLevel.L3)
-
-  /// Logs a debug message.
-  let inline dprintf fmt =
-    Printf.kprintf (fun message ->
-      Log.Out.Print(message, LogLevel.L4)
-    ) fmt
-
-  /// Logs a debug message with a newline.
-  let inline dprintfn fmt =
-    Printf.kprintf (fun message ->
-      Log.Out.PrintLine(message, LogLevel.L4)
-    ) fmt
 
   /// Logs a colored debug string without formatting.
   let inline dprintc (cs: ColoredString) = Log.Out.Print(cs, LogLevel.L4)

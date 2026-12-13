@@ -12,6 +12,7 @@
     <Compile Include="ContextParsing.fs" />
     <Compile Include="ExecutionBuffer.fs" />
     <Compile Include="IAction.fs" />
+    <Compile Include="PluginSupport.fs" />
     <Compile Include="PluginLoader.fs" />
     <Compile Include="Repl\ActionMetadata.fs" />
     <Compile Include="Repl\ReplHelp.fs" />
@@ -45,6 +46,7 @@
     <Compile Include="StringsAction.fs" />
     <Compile Include="WinnowingAction.fs" />
     <Compile Include="WriteAction.fs" />
+    <Compile Include="BuiltinActions.fs" />
     <Compile Include="Repl\ReplState.fs" />
     <Compile Include="Repl\ActionArgumentValidation.fs" />
     <Compile Include="Repl\ReplInspection.fs" />
@@ -88,8 +90,16 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="FParsec" Version="1.1.1" />
+    <PackageReference Include="B2R2.FParsec" Version="2.0.0" />
     <PackageReference Include="System.IO.Hashing" Version="11.0.0" />
+  </ItemGroup>
+
+  <!-- A Native AOT build cannot load plugins, so its publish turns them off,
+       and the compiler leaves out the code that loads them. -->
+  <ItemGroup Condition="'$(PublishAot)' == 'true'">
+    <RuntimeHostConfigurationOption
+      Include="B2R2.RearEnd.Transformer.Plugins.IsSupported"
+      Value="false" Trim="true" />
   </ItemGroup>
 
 </Project>

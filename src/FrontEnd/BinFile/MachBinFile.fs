@@ -275,10 +275,10 @@ type MachBinFile private(path, bytes: byte[], toolBox, regFactoryOpt) =
   let secKind (sec: Section) =
     if sec.SecAttrib.HasFlag SectionAttribute.S_ATTR_DEBUG then
       DebugSection
-    elif isTLSSection sec then
-      ThreadLocalStorageSection
     elif isZeroFillSection sec then
       UninitializedDataSection
+    elif isTLSSection sec then
+      ThreadLocalStorageSection
     elif isDynamicLinkageSection sec then
       DynamicLinkageSection
     elif sec.SecAttrib.HasFlag SectionAttribute.S_ATTR_PURE_INSTRUCTIONS then

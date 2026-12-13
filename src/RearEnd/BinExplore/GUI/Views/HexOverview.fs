@@ -29,12 +29,11 @@ open System
 open System.Collections.Generic
 open Avalonia
 open Avalonia.Controls
-open Avalonia.FuncUI.Builder
 open Avalonia.Input
 open Avalonia.Layout
 open Avalonia.Media
-open Avalonia.FuncUI.DSL
-open Avalonia.FuncUI.Types
+open B2R2.RearEnd.BinExplore.GUI.MVU
+open B2R2.RearEnd.BinExplore.GUI.MVU.DSL
 
 let private brushOfColor =
   let cache = Dictionary<string, IBrush>()
@@ -439,7 +438,7 @@ type private HexOverviewLayer() =
 [<RequireQualifiedAccess>]
 module private HexOverviewLayer =
   let create (attrs: IAttr<HexOverviewLayer> list) =
-    View.createGeneric<HexOverviewLayer> attrs
+    View.createGeneric HexOverviewLayer attrs
 
 let private overviewBodyView (model: Model) dispatch =
   HexOverviewLayer.create [

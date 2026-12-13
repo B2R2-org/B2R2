@@ -53,6 +53,14 @@ type private Header =
     IndexOffset: uint32
     IndexCount: uint32 }
 
+  override this.ToString() =
+    let common = $"0x{this.CommonEncodingsOffset:x}"
+    let personality = $"0x{this.PersonalityOffset:x}"
+    let index = $"0x{this.IndexOffset:x}"
+    $"encodings {common} ({this.CommonEncodingsCount}), "
+    + $"personalities {personality} ({this.PersonalityCount}), "
+    + $"index {index} ({this.IndexCount})"
+
 /// First-level index entry: the function offset it starts at, the section
 /// offset of its second-level page, and the section offset of its LSDA index
 /// array. The last entry is a sentinel whose function offset marks the end of
@@ -63,6 +71,10 @@ type private IndexEntry =
     PageOffset: uint32
     LSDAOffset: uint32 }
 
+  override this.ToString() =
+    let page = $"page 0x{this.PageOffset:x}, LSDA 0x{this.LSDAOffset:x}"
+    $"function 0x{this.FuncOffset:x}, {page}"
+
 /// Second-level page entry, pairing a function with its compact encoding. The
 /// field is named apart from IndexEntry.FuncOffset, as an untyped record field
 /// otherwise resolves to whichever type declares it last.
@@ -72,6 +84,9 @@ type private Entry =
     Start: uint32
     /// Compact encoding that describes how to unwind the function.
     Encoding: uint32 }
+
+  override this.ToString() =
+    $"function 0x{this.Start:x}, encoding 0x{this.Encoding:x8}"
 
 let private readHeader (span: ByteSpan) (reader: IBinReader) =
   { CommonEncodingsOffset = reader.ReadUInt32(span, 4)

@@ -171,13 +171,14 @@ type MSDemangler() =
       pEncodedNum
       pEncodedNum
       pEncodedNum
-      (sprintf "'RTTI Base Class Descriptor at (%d,%d,%d,%d)'") |>> Name
+      (fun a b c d -> $"'RTTI Base Class Descriptor at ({a},{b},{c},{d})'")
+    |>> Name
   let pRTTIrest = pstring "?_R" >>. digit |>> getRTTI |>> Name
   /// RTTI codes that come as name fragments.
   let pRTTICode = pRTTI0 <|> pRTTI1 <|> pRTTIrest
 
   /// Numbered name spaces.
-  let numName = pchar '?' >>. pEncodedNum |>> (sprintf "`%d'") |>> Name
+  let numName = pchar '?' >>. pEncodedNum |>> (fun n -> $"`{n}'") |>> Name
 
   /// Constructor/Deconstructor names.
   let constName =
@@ -393,22 +394,23 @@ type MSDemangler() =
   (*---------------Unique Template Argument types---------------------*)
   let ignored = pchar '$' >>. (pchar 'Z' <|> pchar 'V') >>% IgnoredType
   let anonymousParam =
-    pchar '?' >>. pEncodedNum |>> (sprintf "'template-parameter-%d'") |>> Name
+    pchar '?' >>. pEncodedNum
+    |>> (fun n -> $"'template-parameter-{n}'") |>> Name
   let numTempParam = pchar '0' >>. pEncodedNum |>> string |>> Name
   let ptrToMangledSymbol = pstring "1?" >>. pFunc |>> MangledSymbolPtr
   let expNumberParam =
     pchar '2' >>. pEncodedNum .>>. pEncodedNum
     |>> (fun (baseN, expN) ->
-      let baseStr = (string baseN).ToCharArray()
-      sprintf "%c.%se%d"
-        (Seq.head baseStr) (String.Concat(Seq.tail baseStr)) expN |> Name)
+      let digits = string baseN
+      Name $"{digits[0]}.{digits[1..]}e{expN}")
   let twoTuple =
-    pipe2 (pchar 'F' >>. pEncodedNum) pEncodedNum (sprintf "{%d,%d}") |>> Name
+    pipe2 (pchar 'F' >>. pEncodedNum) pEncodedNum (fun a b -> $"{{{a},{b}}}")
+    |>> Name
   let threeTuple =
     pipe3 (pchar 'G' >>. pEncodedNum)
       pEncodedNum
       pEncodedNum
-      (sprintf "{%d,%d,%d}")
+      (fun a b c -> $"{{{a},{b},{c}}}")
     |>> Name
   let emptyPack = pchar 'S' >>% Name ""
   let specialTemplateParams =
@@ -443,7 +445,7 @@ type MSDemangler() =
   /// Parses thunk adjustor function.
   let pThunkFuncAdj =
     functionFullName .>> pchar '@' .>>. (anyOf "WXGHOP" |>> CallScope.fromChar)
-    .>>. (pEncodedNum |>> sprintf "`adjustor{%d}'" |>> Name)
+    .>>. (pEncodedNum |>> (fun n -> $"`adjustor{{{n}}}'") |>> Name)
     .>>. normalcvModifier .>>. pCallConv .>>. (opt returnTmodifier)
     .>>. (possibleType <|> emptyReturn) .>>. many smartParseType |>>
     (fun ((((((((name, scope), adjustor), mods), cc), rtMod), rt), pts)) ->
@@ -454,7 +456,7 @@ type MSDemangler() =
     functionFullName .>> pstring "@$" .>> pchar 'B' .>>. pEncodedNum
     .>> pchar 'A' .>>. (upper |>> CallConvention.fromChar)
     |>> (fun ((name, n), callT) ->
-           let typeInfo = sprintf "{%d,{flat}}' }'" n
+           let typeInfo = $"{{{n},{{flat}}}}' }}'"
            ThunkF(callT, name, Name typeInfo, SimpleBuiltInType EmptyReturn))
 
   /// Parses Local static destructor helper function.
@@ -475,7 +477,7 @@ type MSDemangler() =
     .>>. pEncodedNum .>>. normalcvModifier .>>. pCallConv .>>.
     (possibleType .>>. pFuncParameters |>> (fun (x, lst) -> x :: lst))
     |>> (fun ((((((name, callS), num1), num2), cvMods), cc), typs) ->
-           let addedName = Name(sprintf "`vtordisp{%d,%d}'" num1 num2)
+           let addedName = Name $"`vtordisp{{{num1},{num2}}}'"
            let newName = ConcatT [ name; addedName ]
            FunctionT(CallScope.fromChar callS,
                      cvMods,

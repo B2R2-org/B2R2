@@ -39,6 +39,9 @@ type RegisterElement =
     /// Field offset in the context.
     Offset: int }
 
+  override this.ToString() =
+    $"{this.RID}: {this.RType} at {this.Offset}, {this.Size} bytes"
+
 /// Register context.
 type LLVMContext =
   { /// Register context.

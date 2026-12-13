@@ -230,7 +230,7 @@ let private targetKind (ins: Instruction) =
   | Opcode.JUMP_IF_TRUE_OR_POP ->
     if ins.Minor = 11 then FromZero else FromCodeObject
   | op ->
-    failwithf "Invalid opcode for branch target: %A" op
+    failwith $"Invalid opcode for branch target: {op}"
 
 /// Where a branch lands, given the fall-through address and the raw argument.
 /// Up to 3.9 the argument counts bytes; 3.10 made it count instructions, so

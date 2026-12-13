@@ -33,8 +33,8 @@ open Avalonia.Controls.Primitives
 open Avalonia.Layout
 open Avalonia.Media
 open Avalonia.Input
-open Avalonia.FuncUI.DSL
-open Avalonia.FuncUI.Types
+open B2R2.RearEnd.BinExplore.GUI.MVU
+open B2R2.RearEnd.BinExplore.GUI.MVU.DSL
 
 let [<Literal>] private TabMaxWidth = 260.0
 
@@ -97,7 +97,7 @@ let private tabContextMenu paneID (pane: PaneState) dispatch (tab: Tab) =
     let move _ = dispatch (MoveTabRelative(placement, tab.ID))
     MenuItem.create [
       MenuItem.header header
-      MenuItem.onClick (move, OnChangeOf(placement, tab.ID))
+      MenuItem.onClick move
     ]
   let pinMenu =
     match tab.Content with
@@ -105,7 +105,7 @@ let private tabContextMenu paneID (pane: PaneState) dispatch (tab: Tab) =
       let pin _ = dispatch (TabMsg(tab.ID, PinCFGTab func))
       [ MenuItem.create [
           MenuItem.header "Pin this tab"
-          MenuItem.onClick (pin, OnChangeOf func)
+          MenuItem.onClick pin
         ] :> IView
         Separator.create [] ]
     | _ ->
@@ -237,7 +237,7 @@ let private tabButtonView paneID model dispatch tab =
     Button.borderThickness 0.0
     Button.padding (5.0, 0.0, 5.0, 0.0)
     Button.fontSize model.Theme.Font.Scale.Large
-    Button.onClick (close, OnChangeOf(paneID, tab.ID))
+    Button.onClick close
   ]
 
 let private tabContentView paneID pane model dispatch (tab: Tab) =
@@ -274,12 +274,11 @@ let private tabStripView paneID pane model dispatch =
   StackPanel.create [
     Control.allowDrop true
     Control.onDragOver onPaneDragOver
-    Control.onDrop (onPaneDrop paneID dispatch, OnChangeOf paneID)
+    Control.onDrop (onPaneDrop paneID dispatch)
     StackPanel.orientation Orientation.Horizontal
     StackPanel.children (
       getVisibleTabs pane
       |> List.map (fun tab ->
-        let patch = OnChangeOf(paneID, tab.ID)
         Border.create [
           Border.background (getTabBackground model pane tab)
           Border.maxWidth TabMaxWidth
@@ -288,10 +287,10 @@ let private tabStripView paneID pane model dispatch =
           Border.padding (10.0, 5.0, 5.0, 5.0)
           Control.contextMenu (tabContextMenu paneID pane dispatch tab)
           Control.allowDrop true
-          Tunnel.OnPointerPressed(onTabClick paneID tab.ID dispatch, patch)
+          Tunnel.OnPointerPressed(onTabClick paneID tab.ID dispatch)
           Tunnel.OnPointerReleased(fun _ -> dispatch EndTabDrag)
-          Control.onDragOver (onTabDrag paneID tab.ID dispatch, patch)
-          Control.onDrop (onTabDrop paneID dispatch, OnChangeOf paneID)
+          Control.onDragOver (onTabDrag paneID tab.ID dispatch)
+          Control.onDrop (onTabDrop paneID dispatch)
           Border.child (tabContentView paneID pane model dispatch tab)
         ] :> IView
       )
@@ -309,7 +308,7 @@ let view paneID model dispatch =
         ScrollViewer.create [
           Control.allowDrop true
           Control.onDragOver onPaneDragOver
-          Control.onDrop (onPaneDrop paneID dispatch, OnChangeOf paneID)
+          Control.onDrop (onPaneDrop paneID dispatch)
           ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Auto
           ScrollViewer.verticalScrollBarVisibility ScrollBarVisibility.Disabled
           Tunnel.OnPointerReleased(fun _ -> dispatch EndTabDrag)

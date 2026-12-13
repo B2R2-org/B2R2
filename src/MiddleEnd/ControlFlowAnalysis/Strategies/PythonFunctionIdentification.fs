@@ -40,14 +40,14 @@ type PythonFunctionIdentification(binFile: PythonBinFile) =
       let objects =
         match codeObj.Consts with
         | Python.PyTuple(objs) -> objs
-        | obj -> failwithf "Unexpected object: %A" obj
+        | obj -> failwith $"Unexpected object: {obj}"
       let nestedCodeObjs =
         objects
         |> Array.filter (fun obj -> obj.IsPyCode)
         |> Array.toList
       collectEntryPoints acc (nestedCodeObjs @ rest)
     | obj ->
-      failwithf "Unexpected object: %A" obj
+      failwith $"Unexpected object: {obj}"
 
   interface IFunctionIdentifiable with
     member _.Identify() = collectEntryPoints [] [ binFile.CodeObj ]

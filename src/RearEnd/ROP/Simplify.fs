@@ -32,13 +32,7 @@ let inline negNum x = BitVector.Neg x |> AST.num
 
 let inline zeroNum ty = BitVector.Zero ty |> AST.num
 
-let inline maxNum ty =
-  match ty with
-  | 8<rt> -> BitVector.MaxUInt8 |> AST.num
-  | 16<rt> -> BitVector.MaxUInt16 |> AST.num
-  | 32<rt> -> BitVector.MaxUInt32 |> AST.num
-  | 64<rt> -> BitVector.MaxUInt64 |> AST.num
-  | _ -> failwith "maxNum fail"
+let inline maxNum ty = BitVector.UnsignedMax ty |> AST.num
 
 let inline isZero e =
   match e with

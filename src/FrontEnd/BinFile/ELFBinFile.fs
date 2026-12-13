@@ -254,10 +254,10 @@ type ELFBinFile(path, bytes: byte[], baseAddrOpt, rfOpt) =
       DynamicLinkageSection
     elif sec.SecFlags.HasFlag SectionFlags.SHF_EXECINSTR then
       CodeSection
-    elif sec.SecFlags.HasFlag SectionFlags.SHF_TLS then
-      ThreadLocalStorageSection
     elif sec.SecType = SectionType.SHT_NOBITS then
       UninitializedDataSection
+    elif sec.SecFlags.HasFlag SectionFlags.SHF_TLS then
+      ThreadLocalStorageSection
     elif isDebugSection sec then
       DebugSection
     else

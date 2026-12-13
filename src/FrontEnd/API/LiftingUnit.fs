@@ -563,6 +563,10 @@ and [<Struct>] BBlockParseResult =
     /// parsed before parsing stopped, which may be empty.
     Instructions: IInstruction[] }
 
+  override this.ToString() =
+    let ending = if this.IsTerminated then "terminated" else "cut short"
+    $"{this.Instructions.Length} instructions, {ending}"
+
 /// <summary>
 /// Represents the result of lifting a basic block. The block is parsed first,
 /// so this carries the same distinction as <see
@@ -577,3 +581,7 @@ and [<Struct>] BBlockLiftResult =
     /// from the instructions parsed before parsing stopped. Grouped by
     /// instruction, and possibly empty.
     Statements: Stmt[][] }
+
+  override this.ToString() =
+    let ending = if this.IsTerminated then "terminated" else "cut short"
+    $"{this.Statements.Length} instructions lifted, {ending}"

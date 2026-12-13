@@ -22,25 +22,37 @@
   SOFTWARE.
 *)
 
-[<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]
-module B2R2.RearEnd.BinExplore.GUI
+namespace B2R2.RearEnd.BinExplore.GUI.MVU.DSL
 
-open System
-open Avalonia
+open Avalonia.Controls
+open B2R2.RearEnd.BinExplore.GUI.MVU
 
-/// Starts the GUI over the given arbiter, opening the given files once it is
-/// shown, which is how a universal binary named on the command line gets the
-/// slice of it to open asked about.
-let start arbiter useDarkTheme pending =
-  let builder =
-    AppBuilder
-      .Configure<GUI.App<_, _>>(fun () ->
-        GUI.App(arbiter, useDarkTheme, pending))
-      .UsePlatformDetect()
-      .UseSkia()
-  let builder =
-    if OperatingSystem.IsMacOS() then
-      builder.With(AvaloniaNativePlatformOptions(OverlayPopups = true))
-    else
-      builder
-  builder.StartWithClassicDesktopLifetime([||])
+/// Provides the views of stack panels and their attributes.
+[<RequireQualifiedAccess>]
+module StackPanel =
+  /// Makes a view of a stack panel.
+  let create attrs = View.createGeneric StackPanel attrs
+
+  /// Sets the children.
+  let children views = Panel.children views
+
+  /// Sets the orientation.
+  let orientation value = Attr.property StackPanel.OrientationProperty value
+
+  /// Sets the space between the children.
+  let spacing (value: float) = Attr.property StackPanel.SpacingProperty value
+
+  /// Sets the margin.
+  let inline margin value = Layoutable.margin value
+
+  /// Sets the horizontal alignment.
+  let horizontalAlignment value = Layoutable.horizontalAlignment value
+
+  /// Sets the vertical alignment.
+  let verticalAlignment value = Layoutable.verticalAlignment value
+
+  /// Docks the stack panel in its dock panel.
+  let dock value = DockPanel.dock value
+
+  /// Sets the background.
+  let inline background value = Panel.background value

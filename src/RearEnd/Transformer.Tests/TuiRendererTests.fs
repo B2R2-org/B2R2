@@ -29,7 +29,7 @@ open B2R2.RearEnd.Transformer
 
 [<TestClass>]
 type TuiRendererTests() =
-  let registry = lazy(ActionRegistry.create None)
+  let registry = lazy(ActionRegistry.create (BuiltinActions.all ()) None)
 
   let itemsCompletion =
     { Items =

@@ -313,9 +313,9 @@ type IntelRoundTripTests() =
         | Preserved ->
           None
         | Altered(_, actual) ->
-          Some $"%A{wordSize} '{probe.Text}' encoded as '{actual}'"
+          Some $"{wordSize} '{probe.Text}' encoded as '{actual}'"
         | Unsupported ->
-          Some $"%A{wordSize} '{probe.Text}' is not encodable")
+          Some $"{wordSize} '{probe.Text}' is not encodable")
       |> List.distinct
       |> List.sort
     Assert.AreEqual<string>(
@@ -365,7 +365,8 @@ type IntelRoundTripTests() =
           | Ok encoded ->
             encoded
             |> List.choose (fun (_, bytes) ->
-              let hex = bytes |> Array.map (sprintf "%02x") |> String.concat ""
+              let hex =
+                bytes |> Array.map (fun b -> $"{b:x2}") |> String.concat ""
               match decodedLength wordSize bytes with
               | None ->
                 Some $"{hex} does not decode"

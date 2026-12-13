@@ -52,7 +52,8 @@ and BinSectionKind =
   | CodeSection
   /// The section contains initialized data.
   | DataSection
-  /// The section occupies memory but has no file-backed contents.
+  /// The section occupies memory but has no file-backed contents. A
+  /// thread-local one, such as ELF .tbss, is of this kind too.
   | UninitializedDataSection
   /// The section contains thread-local storage data.
   | ThreadLocalStorageSection

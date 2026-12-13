@@ -32,8 +32,39 @@ open B2R2.RearEnd.ROP.Simplify
 
 type Reg = string
 
+(* The soft-float arithmetic of x87, as in fmul, builds expressions of about a
+   million nodes, which no chain can use and which grow past what memory holds
+   once another instruction reads them. *)
+module private ExprSize =
+  let [<Literal>] Limit = 10000
+
+  /// Returns how many of the given number of nodes are left after counting the
+  /// nodes of the given expression, stopping once none are.
+  let rec remaining budget e =
+    if budget <= 0 then
+      budget
+    else
+      match e with
+      | UnOp(Operand = e1)
+      | Load(Addr = e1)
+      | Cast(Operand = e1)
+      | Extract(Operand = e1) ->
+        remaining (budget - 1) e1
+      | BinOp(Left = e1; Right = e2)
+      | RelOp(Left = e1; Right = e2)
+      | RoundCtrl(Mode = e1; Body = e2) ->
+        remaining (remaining (budget - 1) e1) e2
+      | Ite(Cond = e1; TrueExpr = e2; FalseExpr = e3) ->
+        remaining (remaining (remaining (budget - 1) e1) e2) e3
+      | _ ->
+        budget - 1
+
 type Value(expr) =
-  let expr = simplify expr
+  let expr =
+    if ExprSize.remaining ExprSize.Limit expr <= 0 then
+      raise UnsummarizableGadgetException
+    else
+      simplify expr
   override _.GetHashCode() = expr.GetHashCode()
   override _.Equals x =
     match x with
@@ -95,7 +126,7 @@ module State =
   let private getTempReg state name =
     match Map.tryFind name state.TempRegs with
     | Some v -> v
-    | None -> failwithf "get T_%d fail" name
+    | None -> failwith $"get T_{name} fail"
 
   let rec evalExpr state e =
     match e with
@@ -117,6 +148,8 @@ module State =
               (getEvalExpr state fExpr) |> Value
     | Cast(Kind = kind; Type = ty; Operand = expr) ->
       AST.cast kind ty <| getEvalExpr state expr |> Value
+    | Extract(Operand = expr; Type = ty; StartPos = pos) ->
+      AST.extract (getEvalExpr state expr) ty pos |> Value
     | RoundCtrl(Mode = mode; Body = body) ->
       AST.roundCtrl (getEvalExpr state mode) (getEvalExpr state body) |> Value
     | _ ->
@@ -151,19 +184,10 @@ module State =
     let value = evalExpr state value
     { state with Mems = updateMems addr value state.Mems }
 
-  let private evalCJmp state condE trueE falseE =
-    let trueE = getEvalExpr state trueE
-    let falseE = getEvalExpr state falseE
-    match getEvalExpr state condE with
-    | e when e = AST.b1 -> trueE
-    | e when e = AST.b0 -> falseE
-    | e -> AST.ite e trueE falseE
-    |> evalPutVar state "EIP" (* FIXME: Do not assume EIP *)
-
   let private evalSideEff (state: State) = function
     | SysCall | Interrupt 0x80 ->
       let nEAX =
-        AST.undef 32<rt> (List.length state.SysCall |> sprintf "EAX%d")
+        AST.undef 32<rt> $"EAX{List.length state.SysCall}"
         |> Value
       { state with SysCall = state :: state.SysCall
                    SideEff = true
@@ -181,11 +205,11 @@ module State =
       evalPutTemp state reg value
     | Store(Endian = endian; Addr = addr; Value = value) ->
       evalStore state endian addr value
-    | CJmp(Cond = condE; TrueTarget = trueE; FalseTarget = falseE) ->
-      evalCJmp state condE trueE falseE
     | InterJmp(Target = value) ->
       evalPutVar state "EIP" value
     | SideEffect(Effect = eff) ->
       evalSideEff state eff
-    | e ->
-      failwithf "evalStmt fail %A" e
+    | _ ->
+      (* A jump within an instruction, as fcos makes, splits the rest of it
+         into paths, which one state cannot follow. *)
+      raise UnsummarizableGadgetException

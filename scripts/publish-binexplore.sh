@@ -18,17 +18,15 @@ CONFIGURATION="${CONFIGURATION:-Release}"
 BUNDLE_ID="${BUNDLE_ID:-org.b2r2.binexplore}"
 NO_RESTORE="${NO_RESTORE:-false}"
 PUBLISH_ARCHIVES="${PUBLISH_ARCHIVES:-true}"
+SYSROOT="${SYSROOT:-}"
 ARCHIVE_ROOT="$REPO_ROOT/artifacts"
 OUTPUT_ROOT="$REPO_ROOT/artifacts/binexplore"
-SUPPORTED_RIDS=(
-  osx-arm64
-  osx-x64
-  linux-x64
-  linux-arm64
-  win-x64
-  win-arm64
+NOTICE_FILES=(
+  LICENSE.md
+  THIRD-PARTY-NOTICES.txt
+  third-party-notices
 )
-ALL_RIDS=(
+SUPPORTED_RIDS=(
   osx-arm64
   osx-x64
   linux-x64
@@ -39,12 +37,16 @@ ALL_RIDS=(
 
 usage() {
   cat <<EOF >&2
-Usage: $(basename "$0") [all|RID...]
+Usage: $(basename "$0") [RID...]
+
+With no RID, it publishes for the machine it runs on. Native AOT compiles
+only for the OS it runs on, so every RID must be one of that OS.
 
 Examples:
-  $(basename "$0") all
-  $(basename "$0") osx-arm64 linux-x64 win-x64
-  NO_RESTORE=true $(basename "$0")
+  $(basename "$0")
+  $(basename "$0") osx-arm64 osx-x64
+  SYSROOT=/crossrootfs/arm64 $(basename "$0") linux-arm64
+  NO_RESTORE=true $(basename "$0") linux-x64
 EOF
 }
 
@@ -78,6 +80,34 @@ read_version() {
   fi
 }
 
+host_os() {
+  case "$(uname -s)" in
+    Linux)
+      echo linux
+      ;;
+    Darwin)
+      echo osx
+      ;;
+    MINGW* | MSYS* | CYGWIN*)
+      echo win
+      ;;
+    *)
+      echo unknown
+      ;;
+  esac
+}
+
+host_rid() {
+  case "$(uname -m)" in
+    arm64 | aarch64)
+      echo "$(host_os)-arm64"
+      ;;
+    *)
+      echo "$(host_os)-x64"
+      ;;
+  esac
+}
+
 publish_project() {
   local rid="$1"
   local publish_dir="$OUTPUT_ROOT/publish/$rid"
@@ -85,16 +115,58 @@ publish_project() {
     "$PROJECT_PATH"
     -c "$CONFIGURATION"
     -r "$rid"
-    -p:UseAppHost=true
-    --self-contained false
+    -p:PublishAot=true
     -o "$publish_dir"
   )
+
+  # Linked against the sysroot of an older Linux rather than the libraries of
+  # the machine, the executable runs on distributions as old as the sysroot.
+  if [[ -n "$SYSROOT" ]]; then
+    publish_args+=(-p:SysRoot="$SYSROOT" -p:LinkerFlavor=lld)
+  fi
 
   if [[ "$NO_RESTORE" == "true" ]]; then
     publish_args+=(--no-restore)
   fi
 
+  rm -rf "$publish_dir"
   dotnet publish "${publish_args[@]}"
+  require_file "$publish_dir/THIRD-PARTY-NOTICES.txt"
+}
+
+# Moves the debug symbols of the executable out of the publish directory, to
+# be archived on their own, and drops the symbols and docs of the managed
+# assemblies, which the native executable has no use for.
+split_symbols() {
+  local rid="$1"
+  local publish_dir="$OUTPUT_ROOT/publish/$rid"
+  local symbols_dir="$OUTPUT_ROOT/symbols/$rid/$APP_NAME-symbols"
+  local name
+
+  rm -rf "$OUTPUT_ROOT/symbols/$rid"
+  mkdir -p "$symbols_dir"
+  for name in "$EXECUTABLE_NAME.dbg" "$EXECUTABLE_NAME.dSYM" \
+              "$EXECUTABLE_NAME.pdb"; do
+    if [[ -e "$publish_dir/$name" ]]; then
+      mv "$publish_dir/$name" "$symbols_dir/"
+    fi
+  done
+  rm -f "$publish_dir"/*.pdb "$publish_dir"/*.xml
+}
+
+# Zips the named directory under the given root. The Git Bash of Windows has
+# no zip, so 7-Zip, which Windows runners have, stands in for it there.
+zip_dir() {
+  local root="$1"
+  local name="$2"
+  local archive_path="$3"
+
+  rm -f "$archive_path"
+  if command -v zip >/dev/null 2>&1; then
+    (cd "$root" && zip -qr "$archive_path" "$name")
+  else
+    (cd "$root" && 7z a -tzip -bso0 -bsp0 "$archive_path" "$name")
+  fi
 }
 
 write_macos_plist() {
@@ -117,6 +189,7 @@ package_macos() {
   local macos_dir="$contents_dir/MacOS"
   local resources_dir="$contents_dir/Resources"
   local archive_path="$ARCHIVE_ROOT/$APP_NAME-$rid.zip"
+  local name
 
   if [[ ! -f "$publish_dir/$EXECUTABLE_NAME" ]]; then
     echo "Published executable not found: $publish_dir/$EXECUTABLE_NAME" >&2
@@ -127,6 +200,10 @@ package_macos() {
   mkdir -p "$macos_dir" "$resources_dir"
 
   cp -R "$publish_dir"/. "$macos_dir"/
+  # Contents/MacOS holds code; the license and notices go with the resources.
+  for name in "${NOTICE_FILES[@]}"; do
+    mv "$macos_dir/$name" "$resources_dir/"
+  done
   cp "$ICON_PATH" "$resources_dir/$ICON_FILE"
   write_macos_plist "$contents_dir/Info.plist"
   chmod +x "$macos_dir/$EXECUTABLE_NAME"
@@ -192,11 +269,7 @@ package_windows() {
 
   if [[ "$PUBLISH_ARCHIVES" == "true" ]]; then
     mkdir -p "$ARCHIVE_ROOT"
-    rm -f "$archive_path"
-    (
-      cd "$package_root"
-      zip -qr "$archive_path" "$APP_NAME"
-    )
+    zip_dir "$package_root" "$APP_NAME" "$archive_path"
   fi
 
   echo "Created $dist_dir"
@@ -221,6 +294,24 @@ package_rid() {
   esac
 }
 
+archive_symbols() {
+  local rid="$1"
+  local symbols_root="$OUTPUT_ROOT/symbols/$rid"
+  local name="$APP_NAME-symbols"
+  local archive_base="$ARCHIVE_ROOT/$APP_NAME-$rid-symbols"
+
+  mkdir -p "$ARCHIVE_ROOT"
+  case "$rid" in
+    linux-*)
+      rm -f "$archive_base.tar.gz"
+      tar -C "$symbols_root" -czf "$archive_base.tar.gz" "$name"
+      ;;
+    *)
+      zip_dir "$symbols_root" "$name" "$archive_base.zip"
+      ;;
+  esac
+}
+
 require_file "$PROJECT_PATH"
 require_file "$VERSION_PATH"
 require_file "$TEMPLATE_PATH"
@@ -230,14 +321,10 @@ APP_VERSION="$(read_version)"
 
 target_rids=()
 if [[ $# -eq 0 ]]; then
-  target_rids=("${ALL_RIDS[@]}")
+  target_rids=("$(host_rid)")
 else
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      all)
-        target_rids=("${ALL_RIDS[@]}")
-        shift
-        ;;
       -*)
         usage
         exit 1
@@ -256,6 +343,18 @@ else
 fi
 
 for rid in "${target_rids[@]}"; do
+  if [[ "${rid%%-*}" != "$(host_os)" ]]; then
+    echo "Native AOT cannot compile for $rid on this OS." >&2
+    usage
+    exit 1
+  fi
+done
+
+for rid in "${target_rids[@]}"; do
   publish_project "$rid"
+  split_symbols "$rid"
   package_rid "$rid"
+  if [[ "$PUBLISH_ARCHIVES" == "true" ]]; then
+    archive_symbols "$rid"
+  fi
 done

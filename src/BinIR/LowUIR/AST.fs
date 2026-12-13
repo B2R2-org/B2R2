@@ -1166,7 +1166,7 @@ let private assignForExtractDst e1 e2 =
                           src)
   | e ->
 #if DEBUG
-    eprintfn $"{e.ToString()}"
+    eprintsn (e.ToString())
 #endif
     raise InvalidAssignmentException
 

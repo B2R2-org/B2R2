@@ -124,13 +124,13 @@ type Operands =
     | 0 ->
       "NoOperand"
     | 1 ->
-      sprintf "OneOperand (%O)" this.O1
+      $"OneOperand ({this.O1})"
     | 2 ->
-      sprintf "TwoOperands (%O, %O)" this.O1 this.O2
+      $"TwoOperands ({this.O1}, {this.O2})"
     | 3 ->
-      sprintf "ThreeOperands (%O, %O, %O)" this.O1 this.O2 this.O3
+      $"ThreeOperands ({this.O1}, {this.O2}, {this.O3})"
     | _ ->
-      sprintf "FourOperands (%O, %O, %O, %O)" this.O1 this.O2 this.O3 this.O4
+      $"FourOperands ({this.O1}, {this.O2}, {this.O3}, {this.O4})"
 
   interface IEquatable<Operands> with
     member this.Equals(o: Operands) = this.Equals o
@@ -290,22 +290,20 @@ and [<Struct; CustomEquality; NoComparison>] Operand =
     | OperandKind.Reg ->
       "OprReg " + this.Register.ToString()
     | OperandKind.Mem ->
-      let si = sprintf "(%s, %A)" (this.Index.ToString()) this.Scale
-      sprintf "OprMem (%s, %s, %s, %d<rt>)"
-        (opt this.HasBase (this.Register.ToString()))
-        (opt this.HasIndex si)
-        (opt this.HasDisp (sprintf "%dL" this.Value))
-        (int this.Bits)
+      let baseReg = opt this.HasBase (this.Register.ToString())
+      let index = opt this.HasIndex $"({this.Index}, {this.Scale})"
+      let disp = opt this.HasDisp $"{this.Value}L"
+      $"OprMem ({baseReg}, {index}, {disp}, {this.Bits}<rt>)"
     | OperandKind.Imm ->
-      sprintf "OprImm (%dL, %d<rt>)" this.Value (int this.Bits)
+      $"OprImm ({this.Value}L, {this.Bits}<rt>)"
     | OperandKind.Relative ->
-      sprintf "OprDirAddr (Relative %dL)" this.Value
+      $"OprDirAddr (Relative {this.Value}L)"
     | OperandKind.Absolute ->
-      sprintf "OprDirAddr (Absolute (%ds, %dUL, %d<rt>))"
-        this.Selector (uint64 this.Value) (int this.Bits)
+      let addr = uint64 this.Value
+      $"OprDirAddr (Absolute ({this.Selector}s, {addr}UL, {this.Bits}<rt>))"
     | _ ->
-      sprintf "Label (%s, %d<rt>)" (LabelNames.name (int this.Value))
-        (int this.Bits)
+      let label = LabelNames.name (int this.Value)
+      $"Label ({label}, {this.Bits}<rt>)"
 
   interface IEquatable<Operand> with
     member this.Equals(o: Operand) = this.Equals o
@@ -329,6 +327,13 @@ and OperandKind =
 and [<Struct>] JumpTarget =
   | Absolute of selector: SegmentSelector * address: Addr * size: OperandSize
   | Relative of offset: Offset
+
+  override this.ToString() =
+    match this with
+    | Absolute(selector, addr, size) ->
+      $"Absolute ({selector}s, {addr}UL, {size}<rt>)"
+    | Relative offset ->
+      $"Relative {offset}L"
 
 /// Represents an offset value used for relative jump instructions.
 and Offset = int64

@@ -239,7 +239,7 @@ type LiftingUnitTests() =
       let thrown =
         Assert.ThrowsExactly<NotImplementedIRException>(fun () ->
           unit.LiftInstruction(ins = ins) |> ignore)
-      Assert.AreEqual<string>(mnemonic, thrown.Data0)
+      Assert.AreEqual<string>(mnemonic, thrown.Message)
 
   (* IsTerminator decides where a block ends, and it is read outside the guard
      that converts parse failures, so an architecture leaving it unimplemented

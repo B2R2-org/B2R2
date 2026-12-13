@@ -1792,8 +1792,9 @@ type X87LifterTests() =
     let physical =
       "((FTW << " + topTwice + ") | (FTW >> (0x10:I16 - " + topTwice + ")))"
     let notEmpty p =
-      let mask = sprintf "0x%x:I16" (3 <<< (2 * p))
-      sprintf "(zext:I8(((%s & %s) != %s)) << 0x%x:I8)" physical mask mask p
+      let bits = 3 <<< (2 * p)
+      let mask = $"0x{bits:x}:I16"
+      $"(zext:I8((({physical} & {mask}) != {mask})) << 0x{p:x}:I8)"
     let abridged =
       [ for p in 0 .. 7 -> notEmpty p ]
       |> List.reduce (fun acc t -> "(" + acc + " | " + t + ")")
@@ -1809,8 +1810,8 @@ type X87LifterTests() =
   [<TestMethod>]
   member _.``[X64] FXRSTOR expands the abridged tag byte (1)``() =
     let tagOf p =
-      sprintf "(zext:I16((~ ([(RAX + 0x4:I64)]:I8[%d:%d]))) * 0x%x:I16)"
-        p p (3 <<< (2 * p))
+      let bits = 3 <<< (2 * p)
+      $"(zext:I16((~ ([(RAX + 0x4:I64)]:I8[{p}:{p}]))) * 0x{bits:x}:I16)"
     let tags =
       [ for p in 0 .. 7 -> tagOf p ]
       |> List.reduce (fun acc t -> "(" + acc + " | " + t + ")")

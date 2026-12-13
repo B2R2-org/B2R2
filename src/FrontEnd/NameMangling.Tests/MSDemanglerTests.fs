@@ -404,4 +404,14 @@ type MSDemanglerTests() =
     `vtordisp{4294967292,0}'(unsigned int)"
     Assert.Correct(mangled, result, MSDemangler())
 
-
+  [<TestMethod>]
+  member _.`` MSDemangler: Template argument literals check``() =
+    let demangler = MSDemangler()
+    let pair = "void __cdecl f<{-1,2}>(void)"
+    let triple = "void __cdecl f<{1,2,3}>(void)"
+    let float = "void __cdecl f<1.e1>(void)"
+    let anonymous = "void __cdecl f<'template-parameter-1'>(void)"
+    Assert.Correct("??$f@$F?01@@YAXXZ", pair, demangler)
+    Assert.Correct("??$f@$G012@@YAXXZ", triple, demangler)
+    Assert.Correct("??$f@$2B@0@@YAXXZ", float, demangler)
+    Assert.Correct("??$f@?0@@YAXXZ", anonymous, demangler)

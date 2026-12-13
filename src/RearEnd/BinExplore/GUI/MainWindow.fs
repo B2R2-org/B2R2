@@ -25,8 +25,6 @@
 namespace B2R2.RearEnd.BinExplore.GUI
 
 open System
-open Avalonia.FuncUI
-open Avalonia.FuncUI.Hosts
 open Avalonia.Controls
 open Avalonia.Platform
 open B2R2
@@ -34,32 +32,16 @@ open B2R2.BinIR
 open B2R2.FrontEnd.BinFile
 open B2R2.MiddleEnd.ControlFlowAnalysis
 open B2R2.RearEnd.BinExplore
+open B2R2.RearEnd.BinExplore.GUI.MVU
 
 type MainWindow<'FnCtx, 'GlCtx>
   public(arbiter: Arbiter<'FnCtx, 'GlCtx>, theme, recent, pending) as this =
-  inherit HostWindow()
+  inherit Window()
+
+  let host = HostControl()
 
   let init () =
-    let themeMode = Builtin theme
-    let customThemes = Map.empty
-    let rootPane = Pane.createLeaf ()
-    { Binaries = Map.empty
-      BinaryOrder = []
-      BinaryListExpanded = true
-      BinaryListHeight = None
-      SelectedBinaryID = None
-      BinaryLoads = []
-      RecentBinaries = recent
-      RootPane = rootPane
-      FocusedPaneID = Some rootPane.ID
-      DraggingTab = None
-      CustomThemes = customThemes
-      ThemeMode = themeMode
-      Theme = Theme.resolve themeMode customThemes
-      CFGIsPanning = false
-      CFGPressedPointer = None
-      CFGPanPointer = None
-      StatusMessage = None }
+    Model.create theme recent
     |> Update.initializeSession arbiter
     |> Update.openOnStart pending
 
@@ -141,6 +123,16 @@ type MainWindow<'FnCtx, 'GlCtx>
       Update.updateFunctionFilter model text
     | SelectWorkspacePanel panel ->
       Update.selectWorkspacePanel model panel
+    | ToggleSection address ->
+      Update.toggleSection model address
+    | SetSearchText(context, text) ->
+      Update.setSearchText model context text
+    | SelectSearchResult index ->
+      Update.selectSearchResult model index
+    | CloseSearch ->
+      Update.closeSearch model
+    | ClearSearch ->
+      Update.clearSearch model
     | SetSyncEnabled enabled ->
       Update.setSyncEnabled arbiter model enabled
     | UpdateStatusMsg msg ->
@@ -151,7 +143,7 @@ type MainWindow<'FnCtx, 'GlCtx>
       Update.updateStatusOffsetCtx model sOff eOff sects
     | ExitApplication ->
       this.Close()
-      model, Elmish.Cmd.none
+      model, Cmd.none
 
   let tokenContextProvider (binaryID: BinaryID) =
     { new ITokenContextProvider with
@@ -219,6 +211,7 @@ type MainWindow<'FnCtx, 'GlCtx>
       base.WindowStartupLocation <- WindowStartupLocation.CenterScreen
     else
       ()
-    Elmish.Program.mkProgram init update (MainView.view tokenContextProvider)
-    |> Elmish.Program.withHost this
-    |> Elmish.Program.run
+    base.Content <- host
+    Program.mkProgram init update (MainView.view tokenContextProvider)
+    |> Program.withHost host
+    |> Program.run

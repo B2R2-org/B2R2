@@ -24,11 +24,11 @@
 
 module B2R2.RearEnd.BinExplore.GUI.MenuBar
 
-open Avalonia.FuncUI.DSL
 open Avalonia.Controls
 open Avalonia.Controls.Primitives
 open Avalonia.Platform.Storage
 open B2R2.RearEnd.BinExplore
+open B2R2.RearEnd.BinExplore.GUI.MVU.DSL
 
 let private tryGetHostTopLevel (source: obj) =
   match source with

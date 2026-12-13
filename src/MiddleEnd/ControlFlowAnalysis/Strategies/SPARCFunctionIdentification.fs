@@ -42,7 +42,13 @@ open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies.FunctionIdentificationCommon
 /// whether it moves with the binary as the loader places it, as a value that
 /// the code computes from the PC does.
 [<Struct>]
-type private ComputedValue = { Value: uint64; IsPlaced: bool }
+type private ComputedValue =
+  { Value: uint64
+    IsPlaced: bool }
+
+  override this.ToString() =
+    if this.IsPlaced then $"0x{this.Value:x} (placed)"
+    else $"0x{this.Value:x}"
 
 /// Represents the function identification for SPARC. It takes what the binary
 /// tells, as FunctionIdentification does, and then finds the functions that

@@ -48,6 +48,11 @@ and [<Struct>] private Key =
   | Reg of reg: RegisterID
   | Tmp of tmp: int
 
+  override this.ToString() =
+    match this with
+    | Reg reg -> $"Reg {reg}"
+    | Tmp tmp -> $"Tmp {tmp}"
+
 let private keyOf expr =
   match expr with
   | Var(RegisterID = r) -> ValueSome(Reg r)

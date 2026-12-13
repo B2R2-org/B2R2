@@ -34,7 +34,7 @@ open B2R2.RearEnd.Transformer
 
 [<TestClass>]
 type ReplParserTests() =
-  let registry = lazy(ActionRegistry.create None)
+  let registry = lazy(ActionRegistry.create (BuiltinActions.all ()) None)
 
   let collectionValue kind =
     { Kind = ReplValueKind.List kind

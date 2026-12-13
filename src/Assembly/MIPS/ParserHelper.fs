@@ -152,11 +152,10 @@ let opcodes =
   |> Seq.distinctBy fst
   |> Map.ofSeq
 
-/// Every name of a member of the given enumeration, lowercased, which is how
+/// Maps the given enumeration members by their lowercased names, which is how
 /// the disassembler writes the condition and the format suffixes alike.
-let private suffixNames<'T when 'T: comparison> () =
-  Enum.GetValues typeof<'T>
-  |> Seq.cast<'T>
+let private suffixNames (values: 'T[]) =
+  values
   |> Seq.map (fun value -> (string value).ToLowerInvariant(), value)
   |> Seq.distinctBy fst
   |> Map.ofSeq
@@ -164,7 +163,9 @@ let private suffixNames<'T when 'T: comparison> () =
 /// Every condition C.cond.fmt tests, which is the sixteen its four bits can
 /// name; the six above them are Release 6's, and CMP.cond.fmt's alone.
 let conditions =
-  suffixNames<Condition> () |> Map.filter (fun _ c -> int c < 16)
+  Enum.GetValues<Condition>()
+  |> suffixNames
+  |> Map.filter (fun _ c -> int c < 16)
 
 /// <summary>
 /// The same conditions under the names Release 6 writes them by.
@@ -204,7 +205,7 @@ let conditionsFor opcode =
   if opcode = Opcode.CMP then r6Conditions else conditions
 
 /// Every format the operands of a floating-point instruction are read in.
-let formats = suffixNames<FPRFormat> ()
+let formats = Enum.GetValues<FPRFormat>() |> suffixNames
 
 /// The condition and the format a mnemonic hangs off its name, which is at
 /// most one of each and in that order.

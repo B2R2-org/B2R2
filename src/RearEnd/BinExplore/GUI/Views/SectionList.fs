@@ -28,11 +28,10 @@ module B2R2.RearEnd.BinExplore.GUI.SectionList
 open Avalonia.Controls
 open Avalonia.Layout
 open Avalonia.Media
-open Avalonia.FuncUI
-open Avalonia.FuncUI.DSL
-open Avalonia.FuncUI.Types
 open B2R2
 open B2R2.FrontEnd.BinFile
+open B2R2.RearEnd.BinExplore.GUI.MVU
+open B2R2.RearEnd.BinExplore.GUI.MVU.DSL
 
 let private panelHeaderView model =
   Border.create [
@@ -94,7 +93,7 @@ let private sectionItemHeaderText model (section: SectionItem) =
     ]
   ]
 
-let private sectionItemHeaderView model section (isExpanded: IWritable<bool>) =
+let private sectionItemHeaderView model dispatch section isExpanded =
   Button.create [
     Button.background model.Theme.Common.Transparent
     Button.foreground model.Theme.Text.Primary
@@ -106,7 +105,7 @@ let private sectionItemHeaderView model section (isExpanded: IWritable<bool>) =
         Grid.columnDefinitions "Auto,*,Auto"
         Grid.children [
           TextBlock.create [
-            TextBlock.text (if isExpanded.Current then "▼" else "▶")
+            TextBlock.text (if isExpanded then "▼" else "▶")
             TextBlock.margin (0.0, 0.0, 8.0, 0.0)
             TextBlock.foreground model.Theme.Text.Muted
             TextBlock.fontSize model.Theme.Font.Scale.XSmall
@@ -119,7 +118,7 @@ let private sectionItemHeaderView model section (isExpanded: IWritable<bool>) =
         ]
       ]
     )
-    Button.onClick (fun _ -> isExpanded.Set(not isExpanded.Current))
+    Button.onClick (fun _ -> dispatch (ToggleSection section.Address))
   ]
 
 let private detailRow model label value =
@@ -175,25 +174,25 @@ let private sectionItemDetailView (model: Model) (section: SectionItem) =
     )
   ]
 
-let private sectionItemView (model: Model) (section: SectionItem) =
-  Component.create ($"section-item-{section.Address:X}", fun ctx ->
-    let isExpanded = ctx.useState false
-    Border.create [
-      Border.borderThickness (0.0, 0.0, 0.0, 1.0)
-      Border.borderBrush model.Theme.Panel.Border
-      Border.padding (4.0, 0.0)
-      Border.child (
-        StackPanel.create [
-          StackPanel.children [
-            sectionItemHeaderView model section isExpanded
-            if isExpanded.Current then sectionItemDetailView model section
-            else ()
-          ]
+let private sectionItemView (model: Model) dispatch (section: SectionItem) =
+  let isExpanded = Set.contains section.Address model.ExpandedSections
+  Border.create [
+    Border.borderThickness (0.0, 0.0, 0.0, 1.0)
+    Border.borderBrush model.Theme.Panel.Border
+    Border.padding (4.0, 0.0)
+    Border.child (
+      StackPanel.create [
+        StackPanel.children [
+          sectionItemHeaderView model dispatch section isExpanded
+          if isExpanded then sectionItemDetailView model section
+          else ()
         ]
-      )
-    ])
+      ]
+    )
+  ]
+  |> View.withKey $"section-item-{section.Address:X}"
 
-let private listBodyView (model: Model) =
+let private listBodyView (model: Model) dispatch =
   ScrollViewer.create [
     ScrollViewer.content (
       if List.isEmpty model.Sections then
@@ -203,13 +202,13 @@ let private listBodyView (model: Model) =
           StackPanel.children (
             model.Sections
             |> List.map (fun section ->
-              sectionItemView model section)
+              sectionItemView model dispatch section :> IView)
           )
         ]
     )
   ]
 
-let view model _dispatch =
+let view model dispatch =
   Border.create [
     Border.background model.Theme.Panel.Background
     Border.borderThickness 1.0
@@ -218,7 +217,7 @@ let view model _dispatch =
       DockPanel.create [
         DockPanel.children [
           panelHeaderView model
-          listBodyView model
+          listBodyView model dispatch
         ]
       ]
     )

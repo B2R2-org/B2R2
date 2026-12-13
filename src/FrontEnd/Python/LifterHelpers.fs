@@ -412,7 +412,7 @@ let codeObjectBase (binFile: PythonBinFile) (addr: Addr) =
     | Some(ar, _) ->
       ar.Min
     | None ->
-      failwithf "Cannot find the code object containing address 0x%x" addr
+      failwith $"Cannot find the code object containing address 0x{addr:x}"
 
 let jumpAbsolute (binFile: PythonBinFile) (ins: Instruction) bld =
   lift bld ins {
@@ -1221,7 +1221,7 @@ let private binaryOpName addr = function
   | 24 -> "IDIV"
   | 25 -> "IBITXOR"
   | 26 -> "BINARY_SUBSCR"
-  | n -> failwithf "Invalid BINARY_OP arg %d at %A" n addr
+  | n -> failwith $"Invalid BINARY_OP arg {n} at 0x{addr:x}"
 
 (* BINARY_OP: pop right (TOS) and left (TOS1), apply operator, push result.
    arg directly indexes the operation; inplace variants (arg >= 13) share

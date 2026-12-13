@@ -452,3 +452,10 @@ type EvaluatorTests() =
     match SafeEvaluator.evalInstr st stmts with
     | Ok() -> Assert.AreEqual<Addr>(4UL, st.PC)
     | Error e -> Assert.Fail $"Failed to evaluate: {e}"
+
+  /// Under --reflectionfree, F# builds no message from the data an exception
+  /// carries, so the message named only the type of the exception.
+  [<TestMethod>]
+  member _.``An unbacked load names its address``() =
+    let e = InvalidMemoryReadException 0xdeadbeefUL
+    Assert.AreEqual<string>("Invalid memory read at deadbeef.", e.Message)

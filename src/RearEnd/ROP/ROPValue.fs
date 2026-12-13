@@ -50,13 +50,14 @@ module ROPExpr =
   let subNum32 expr (num: uint32) =
     match expr with
     | Num n -> BitVector.Sub(n, BitVector(num, 32<rt>)) |> Num
-    | _ -> Add(expr, ofUInt32 num)
+    | _ -> Sub(expr, ofUInt32 num)
 
   let rec toString = function
     | Num vec ->
-      sprintf "[ %08x ]" (vec.ToUInt32()) + Environment.NewLine
+      let n = vec.ToUInt32()
+      $"[ {n:x8} ]" + Environment.NewLine
     | expr -> // XXX FIXME
-      sprintf "[ %A ]" expr + Environment.NewLine
+      $"[ {expr} ]" + Environment.NewLine
 
 type ROPValue =
   | Expr of ROPExpr
@@ -81,6 +82,7 @@ module ROPValue =
     | Expr expr ->
       ROPExpr.toString expr
     | Gadget gadget ->
-      let s = sprintf "[ %08X ]" ((uint32 gadget.Offset) + binBase)
+      let offset = uint32 gadget.Offset + binBase
+      let s = $"[ {offset:X8} ]"
       let s = s + Environment.NewLine
       gadget.Instrs |> List.fold (strFolder liftingUnit) s

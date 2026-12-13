@@ -24,6 +24,7 @@
 
 namespace B2R2.RearEnd.BinExplore.Commands
 
+open System
 open B2R2
 open B2R2.RearEnd.ROP
 open B2R2.RearEnd.BinExplore
@@ -64,27 +65,40 @@ type ROP() =
 
   let [<Literal>] Desc = "Compile a ROP chain."
 
+  (* Numbers are read in hex, as other commands read addresses. *)
+  let tryParseNum (s: string) =
+    try Convert.ToUInt32(s, 16) |> ROPExpr.ofUInt32 |> Some
+    with _ -> None
+
   member private _.ShowResult hdl = function
     | Some payload -> [| ROPPayload.toString hdl 0u payload |]
     | None -> [| "Cannot find gadgets." |]
+
+  member private this.HandleNumCmd(rop, cmd, nums) =
+    match cmd, nums with
+    | "func", target :: args ->
+      ROPHandle.funCall rop target (Array.ofList args)
+      |> this.ShowResult rop.LiftingUnit
+    | "write", target :: vals ->
+      ROPHandle.write32s rop target (Array.ofList vals)
+      |> this.ShowResult rop.LiftingUnit
+    | "pivot", [ esp ] ->
+      ROPHandle.stackPivot rop esp
+      |> this.ShowResult rop.LiftingUnit
+    | _ ->
+      [| "[*] Unknown ROP cmd." |]
 
   member private this.HandleSubCmd(rop, args) =
     match args with
     | "exec" :: _ ->
       ROPHandle.execShell rop
       |> this.ShowResult rop.LiftingUnit
-    | "func" :: target :: args ->
-      let args = Array.ofList args |> Array.map ROPExpr.ofUInt32
-      ROPHandle.funCall rop (ROPExpr.ofUInt32 target) args
-      |> this.ShowResult rop.LiftingUnit
-    | "write" :: target :: vals ->
-      let vals = Array.ofList vals |> Array.map ROPExpr.ofUInt32
-      ROPHandle.write32s rop (ROPExpr.ofUInt32 target) vals
-      |> this.ShowResult rop.LiftingUnit
-    | "pivot" :: [ esp ] ->
-      ROPHandle.stackPivot rop (ROPExpr.ofUInt32 esp)
-      |> this.ShowResult rop.LiftingUnit
-    | _ ->
+    | cmd :: args ->
+      let nums = List.map tryParseNum args
+      match List.tryFindIndex Option.isNone nums with
+      | Some i -> [| $"[*] Invalid number: {args[i]}" |]
+      | None -> this.HandleNumCmd(rop, cmd, List.choose id nums)
+    | [] ->
       [| "[*] Unknown ROP cmd." |]
 
   interface ICmd with
@@ -100,7 +114,8 @@ type ROP() =
         "- exec: a ROP payload for invoking a shell (execve)\n\
          - func: a ROP payload for calling a function at a specific target.\n\
          - write: a ROP payload for writing a value to a target memory.\n\
-         - pivot: a ROP payload for stack pivoting."
+         - pivot: a ROP payload for stack pivoting.\n\n\
+         Addresses and values are in hex."
       ColoredString()
         .Append(NoColor, "Usage: ")
         .Append(DarkCyan, $"{CmdName}")

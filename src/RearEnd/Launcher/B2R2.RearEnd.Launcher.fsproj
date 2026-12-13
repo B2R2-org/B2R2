@@ -22,4 +22,12 @@
     <ProjectReference Include="..\Transformer\B2R2.RearEnd.Transformer.fsproj" />
   </ItemGroup>
 
+  <!-- A Native AOT build cannot load Transformer plugins, so its publish turns
+       them off, and the compiler leaves out the code that loads them. -->
+  <ItemGroup Condition="'$(PublishAot)' == 'true'">
+    <RuntimeHostConfigurationOption
+      Include="B2R2.RearEnd.Transformer.Plugins.IsSupported"
+      Value="false" Trim="true" />
+  </ItemGroup>
+
 </Project>

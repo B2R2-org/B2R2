@@ -40,6 +40,13 @@ open type UntouchedValueDomain.UntouchedTag
 
 [<AutoOpen>]
 module private CondAwareNoretAnalysisHelper =
+  /// Represents the untouched value data flow of the IR, computed only once a
+  /// judgment needs it. Typed as Lazy<_>, a parameter of this type let F#
+  /// generalize its function over the subtypes of the state, and the generic
+  /// closures that followed crashed the Native AOT compiler.
+  type LazyIRState =
+    Lazy<LowUIRSparseDataFlow.State<UntouchedValueDomain.Lattice>>
+
   let hasNonZeroInRegister st rid =
     match (st: ConcState).TryGetReg rid with
     | Def bv -> not bv.IsZero
@@ -375,7 +382,7 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
     lazy ((uva :> IDataFlowComputable<_, _, _>).Compute g |> ignore
           uva.State)
 
-  let connectArgumentsInIRCFG ctx (state: Lazy<_>) =
+  let connectArgumentsInIRCFG ctx (state: LazyIRState) =
     let hdl = (ctx: CFGBuildingContext<_, _>).BinHandle
     connectArguments ctx (fun _ absV loc ->
       tryGetConnectedArgumentFromIRCFG hdl state.Value absV loc)
@@ -695,7 +702,7 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
   /// path through. The data flow, which tells what the guard compares with
   /// zero and whether that is one, is computed only once the guard may compare
   /// something with zero.
-  let tryGetZeroOnGuard hdl (state: Lazy<_>) ((stmts, cond), outcome) =
+  let tryGetZeroOnGuard hdl (state: LazyIRState) ((stmts, cond), outcome) =
     let isZero pp e = isKnownZero state.Value pp e
     match tryFindZeroTest isZero stmts (Array.length stmts - 1) cond with
     | Some test ->
