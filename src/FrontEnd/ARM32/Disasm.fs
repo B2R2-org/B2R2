@@ -24,6 +24,7 @@
 
 module internal B2R2.FrontEnd.ARM32.Disasm
 
+open System.Globalization
 open System.Text
 open B2R2
 open B2R2.FrontEnd.BinLifter
@@ -728,7 +729,8 @@ let immToString imm sign (builder: IDisasmBuilder) =
 
 let fpImmToString (fp: float) (builder: IDisasmBuilder) =
   builder.Accumulate(AsmWordKind.String, "#")
-  builder.Accumulate(AsmWordKind.Value, fp.ToString "N8")
+  let text = fp.ToString("N8", CultureInfo.InvariantCulture)
+  builder.Accumulate(AsmWordKind.Value, text)
 
 let optionToString opt (builder: IDisasmBuilder) =
   builder.Accumulate(AsmWordKind.Value, HexString.ofInt64 opt)

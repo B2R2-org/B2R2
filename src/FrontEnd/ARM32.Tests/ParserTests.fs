@@ -24,6 +24,7 @@
 
 namespace B2R2.FrontEnd.ARM32.Tests
 
+open System.Globalization
 open Microsoft.VisualStudio.TestTools.UnitTesting
 open B2R2
 open B2R2.FrontEnd.BinLifter
@@ -4874,3 +4875,15 @@ type ParserTests() =
   [<TestMethod>]
   member _.``F6.1.99 VJCVT``() =
     testDisasm "eeb90bc1" "vjcvt.s32.f64 s0, d1"
+
+  (* Nothing the decoder reads holds a floating-point immediate, so this writes
+     one directly. It was written in the current culture, so one writing a
+     decimal comma wrote it into the disassembly as well. *)
+  [<TestMethod>]
+  member _.``Floating-point immediate in any culture``() =
+    let builder = StringDisasmBuilder(false, null, WordSize.Bit32)
+    let saved = CultureInfo.CurrentCulture
+    CultureInfo.CurrentCulture <- CultureInfo "de-DE"
+    try Disasm.fpImmToString 1.0 builder
+    finally CultureInfo.CurrentCulture <- saved
+    Assert.AreEqual<string>("#1.00000000", builder.ToString())
