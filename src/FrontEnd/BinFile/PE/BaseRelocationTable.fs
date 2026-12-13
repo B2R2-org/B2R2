@@ -26,26 +26,37 @@
 module internal B2R2.FrontEnd.BinFile.PE.BaseRelocationTable
 
 open B2R2.FrontEnd.BinLifter
-open B2R2.FrontEnd.BinFile
 open B2R2.FrontEnd.BinFile.PE.PEUtils
 
-let private buildRelocBlock (bytes: byte[]) (reader: IBinReader) headerOffset =
-  let blockSize = reader.ReadInt32(bytes, headerOffset + 4)
-  (* The header of a block alone takes 8 bytes; a smaller size would leave
-     parseRelocDirectory on the same block forever. *)
-  if blockSize < 8 then raise InvalidFileFormatException else ()
-  let upperBound = headerOffset + blockSize
-  let rec parseBlock offset entries =
-    if offset < upperBound then
-      let buffer = reader.ReadUInt16(bytes, offset)
+/// Reads the size that the relocation block at the given offset declares, if
+/// the block can be read at all: it has to hold its own 8-byte header and to
+/// end within the file. Past one that cannot, such as a block of size zero,
+/// nothing tells where the next block starts, so the table ends there.
+let private tryReadBlockSize (bytes: byte[]) (reader: IBinReader) offset =
+  if bytes.Length - offset < 8 then
+    None
+  else
+    let blockSize = reader.ReadInt32(bytes, offset + 4)
+    if blockSize < 8 || blockSize > bytes.Length - offset then
+      None
+    else
+      Some blockSize
+
+/// Reads the relocation block of the given size at the given offset. An entry
+/// takes 2 bytes, so the odd byte that ends a block of odd size is no entry.
+let private buildRelocBlock (bytes: byte[]) (reader: IBinReader) offset size =
+  let upperBound = offset + size
+  let rec parseBlock pos entries =
+    if pos + 2 <= upperBound then
+      let buffer = reader.ReadUInt16(bytes, pos)
       { Type = buffer >>> 12 |> int32 |> LanguagePrimitives.EnumOfValue
         Offset = buffer &&& 0xFFFus } :: entries
-      |> parseBlock (offset + 2)
+      |> parseBlock (pos + 2)
     else
       entries |> List.toArray
-  { PageRVA = reader.ReadUInt32(bytes, headerOffset)
-    BlockSize = blockSize
-    Entries = parseBlock (headerOffset + 8) List.empty }
+  { PageRVA = reader.ReadUInt32(bytes, offset)
+    BlockSize = size
+    Entries = parseBlock (offset + 8) List.empty }
 
 let parse bytes (reader: IBinReader) (hdr: OptionalHeader) secs =
   let dir = hdr.Directory DirectoryKind.BaseRelocationTable
@@ -57,8 +68,12 @@ let parse bytes (reader: IBinReader) (hdr: OptionalHeader) secs =
     let upperBound = hdrOffset + dir.Size
     let rec parseRelocDirectory offset blks =
       if offset < upperBound then
-        let relocBlk = buildRelocBlock bytes reader offset
-        parseRelocDirectory (offset + relocBlk.BlockSize) (relocBlk :: blks)
+        match tryReadBlockSize bytes reader offset with
+        | Some size ->
+          let relocBlk = buildRelocBlock bytes reader offset size
+          parseRelocDirectory (offset + size) (relocBlk :: blks)
+        | None ->
+          blks
       else
         blks
     parseRelocDirectory hdrOffset List.empty
