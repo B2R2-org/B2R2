@@ -7,6 +7,11 @@
   <ItemGroup>
     <Compile Include="ProtobufWriter.fs" />
     <Compile Include="BinExport2.fs" />
+    <Compile Include="OperandTable.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\FrontEnd\API\B2R2.FrontEnd.API.fsproj" />
   </ItemGroup>
 
 </Project>
