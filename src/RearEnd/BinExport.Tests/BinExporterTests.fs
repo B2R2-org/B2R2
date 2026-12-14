@@ -116,3 +116,14 @@ type BinExporterTests() =
            EntryBasicBlockIndex = 3
            Edges = [||] } |]
     CollectionAssert.AreEqual(expected, (exportOf loopAndCall).FlowGraphs)
+
+  [<TestMethod>]
+  member _.``BinExporter writes the call graph and the targets of a call``() =
+    let export = exportOf loopAndCall
+    let targets =
+      export.Instructions
+      |> Array.choose (fun ins ->
+        if Array.isEmpty ins.CallTargets then None else Some ins.CallTargets)
+    CollectionAssert.AreEqual([| [| 0x12UL |] |], targets)
+    let edges = [| { SourceVertex = 0; TargetVertex = 1 } |]
+    CollectionAssert.AreEqual(edges, export.CallGraph.Edges)

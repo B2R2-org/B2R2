@@ -10,10 +10,12 @@
     <Compile Include="OperandTable.fs" />
     <Compile Include="Instructions.fs" />
     <Compile Include="FlowGraphs.fs" />
+    <Compile Include="Calls.fs" />
     <Compile Include="BinExporter.fs" />
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\FrontEnd\NameMangling\B2R2.FrontEnd.NameMangling.fsproj" />
     <ProjectReference Include="..\..\MiddleEnd\API\B2R2.MiddleEnd.API.fsproj" />
   </ItemGroup>
 

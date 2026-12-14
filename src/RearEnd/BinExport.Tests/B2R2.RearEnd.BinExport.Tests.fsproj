@@ -8,6 +8,7 @@
     <Compile Include="ProtobufWriterTests.fs" />
     <Compile Include="BinExport2Tests.fs" />
     <Compile Include="OperandTableTests.fs" />
+    <Compile Include="CallsTests.fs" />
     <Compile Include="BinExporterTests.fs" />
   </ItemGroup>
 

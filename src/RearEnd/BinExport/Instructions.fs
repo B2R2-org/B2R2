@@ -77,17 +77,23 @@ let private hasAddress (entries: HashSet<Addr>) (inss: IInstruction[]) idx =
   let addr = inss[idx].Address
   idx = 0 || not (endsAt addr inss[idx - 1]) || entries.Contains addr
 
-let private toInstruction hdl operands mnemonic hasAddr ins =
+let private toInstruction (hdl: BinHandle) (operands: OperandTable) ins =
   let ins: IInstruction = ins
-  { Address = if hasAddr then Some ins.Address else None
+  { Address = None
     CallTargets = [||]
-    MnemonicIndex = mnemonic
-    OperandIndices = (operands: OperandTable).AddOperands ins
-    RawBytes = (hdl: BinHandle).ReadBytes(ins.Address, int ins.Length) }
+    MnemonicIndex = 0
+    OperandIndices = operands.AddOperands ins
+    RawBytes = hdl.ReadBytes(ins.Address, int ins.Length) }
+
+let private targetsAt (callTargets: Dictionary<Addr, Addr[]>) addr =
+  match callTargets.TryGetValue addr with
+  | true, targets -> targets
+  | false, _ -> [||]
 
 /// Builds the table of the given instructions, which may repeat, of a binary
-/// whose functions start at the given addresses.
-let build (hdl: BinHandle) inss entries =
+/// whose functions start at the given addresses, and whose instructions at
+/// the given addresses call the given functions.
+let build (hdl: BinHandle) inss entries callTargets =
   let inss =
     inss
     |> Array.distinctBy (fun (ins: IInstruction) -> ins.Address)
@@ -100,7 +106,10 @@ let build (hdl: BinHandle) inss entries =
     inss
     |> Array.mapi (fun idx ins ->
       let hasAddr = hasAddress entries inss idx
-      toInstruction hdl operands ranks[names[idx]] hasAddr ins)
+      { toInstruction hdl operands ins with
+          Address = if hasAddr then Some ins.Address else None
+          CallTargets = targetsAt callTargets ins.Address
+          MnemonicIndex = ranks[names[idx]] })
   let indices = Dictionary()
   inss |> Array.iteri (fun idx ins -> indices[ins.Address] <- idx)
   { Instructions = instructions

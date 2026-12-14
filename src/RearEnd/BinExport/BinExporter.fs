@@ -54,7 +54,9 @@ let build (brew: BinaryBrew<_, _>) meta =
   let cfgs = collectCFGs brew
   let entries = HashSet(cfgs |> Array.map fst)
   let inss = cfgs |> Array.collect instructionsOf
-  let table = Instructions.build brew.BinHandle inss entries
+  let calls = brew.Functions.Sequence |> Seq.toArray |> Calls.build
+  let table =
+    Instructions.build brew.BinHandle inss entries calls.CallTargets
   let graphs = FlowGraphs.build table.Indices cfgs
   { BinExport2.empty meta with
       Expressions = table.Expressions
@@ -62,4 +64,5 @@ let build (brew: BinaryBrew<_, _>) meta =
       Mnemonics = table.Mnemonics
       Instructions = table.Instructions
       BasicBlocks = graphs.BasicBlocks
-      FlowGraphs = graphs.FlowGraphs }
+      FlowGraphs = graphs.FlowGraphs
+      CallGraph = calls.CallGraph }
