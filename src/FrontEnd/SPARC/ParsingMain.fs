@@ -3433,9 +3433,9 @@ let parseTwoBits bin =
   | 0b11u -> parse11 bin
   | _ -> raise ParsingFailureException
 
-let parse lifter (span: ByteSpan) (reader: IBinReader) addr =
+let parse lifter (span: ByteSpan) (reader: IBinReader) wordSize addr =
   let bin = reader.ReadInt32(span, 0)
   let struct (op, operands) = uint32 bin |> parseTwoBits
-  Instruction(addr, 4u, op, operands, lifter)
+  Instruction(addr, 4u, op, operands, wordSize, lifter)
 
 // vim: set tw=80 sts=2 sw=2:

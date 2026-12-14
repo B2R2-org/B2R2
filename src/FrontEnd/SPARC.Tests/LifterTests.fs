@@ -400,6 +400,19 @@ type LifterTests() =
     |> test
 
   [<TestMethod>]
+  member _.``[SPARC] SPARC32 ADD uses 32-bit operands and result``() =
+    let isa = ISA("sparc32")
+    let factory = RegisterFactory isa :> IRegisterFactory
+    let builder = LowUIRBuilder(isa, factory, LowUIRStream())
+    let parser = Parser(BinReader.Init isa.Endian) :> IInstructionParsable
+    let ins = parser.Parse(ByteArray.ofHexString "82006001", 0x1d4UL)
+    let g1 = factory.GetRegVar(Register.toRegID Register.G1)
+    let one = AST.num1 32<rt>
+    let tmp = AST.tmpvar 32<rt> 1
+    let expected = [| tmp := g1 .+ one; g1 := tmp |]
+    CollectionAssert.AreEqual(expected, unwrapStmts (ins.Translate builder))
+
+  [<TestMethod>]
   member _.``[SPARC] ADD (with carry) lift Test``() =
     "0d80429e"
     ++ [| t64 1 := !.O2 .+ !.O5 .+ AST.zext 64<rt> (AST.extract !.CCC 1<rt> 31)
