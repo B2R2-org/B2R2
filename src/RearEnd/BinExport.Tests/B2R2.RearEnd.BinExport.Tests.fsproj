@@ -6,6 +6,7 @@
 
   <ItemGroup>
     <Compile Include="ProtobufWriterTests.fs" />
+    <Compile Include="BinExport2Tests.fs" />
   </ItemGroup>
 
   <ItemGroup>
