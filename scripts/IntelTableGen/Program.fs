@@ -118,20 +118,20 @@ type OpcodeEntry =
 let private allowKeys (e: JsonElement) (allowed: string list) (what: string) =
   for p in e.EnumerateObject() do
     if p.Name <> "note" && not (List.contains p.Name allowed) then
-      failwithf "%s: unknown field '%s'" what p.Name
+      failwith $"{what}: unknown field '{p.Name}'"
     else
       ()
 
 let private str (e: JsonElement) (name: string) =
   match e.TryGetProperty name with
   | true, v -> v.GetString()
-  | _ -> failwithf "missing field '%s'" name
+  | _ -> failwith $"missing field '{name}'"
 
 let private num (e: JsonElement) (name: string) =
   match e.TryGetProperty name with
   | true, v when v.ValueKind = JsonValueKind.Number -> v.GetInt32()
   | true, v -> Int32.Parse(v.GetString(), CultureInfo.InvariantCulture)
-  | _ -> failwithf "missing field '%s'" name
+  | _ -> failwith $"missing field '{name}'"
 
 let private parseOpr (e: JsonElement) =
   let kind = str e "kind"
@@ -228,7 +228,7 @@ let private parseOpr (e: JsonElement) =
     chk []
     NoOpr
   | k ->
-    failwithf "unknown operand kind '%s'" k
+    failwith $"unknown operand kind '{k}'"
 
 let private parseModRM (e: JsonElement) =
   let kind = str e "kind"
@@ -250,7 +250,7 @@ let private parseModRM (e: JsonElement) =
     chk [ "oprType" ]
     ModRMOp(int k[7] - int '0', str e "oprType")
   | k ->
-    failwithf "unknown ModRM kind '%s'" k
+    failwith $"unknown ModRM kind '{k}'"
 
 let private rowFields =
   [ "OpcodeByte"
@@ -528,8 +528,9 @@ let private reportUnemitted (rows: Row list) =
     if maps |> List.exists (fun (c, m, _) -> c = cls && m = map) then
       ()
     else
-      let what = sprintf "%s %s" cls map
-      printfn "[Error] %d %s entries have no table and are dropped." n what
+      let what = $"{cls} {map}"
+      Console.WriteLine
+        $"[Error] {n} {what} entries have no table and are dropped."
 
 let private hasSz16 = function
   | RM 16 | Reg(16, _) | Rel 16 | RegSae 16 ->
@@ -552,11 +553,10 @@ let private sanitizeSlot (slot: Row[]) =
     if anySz16 () then
       ()
     else
-      printfn
-        "[Error] All %d entries are same except Operands: %s(0x%X)"
-        slot.Length
-        slot[0].Opcode
-        slot[0].OpcodeByte
+      let first = slot[0]
+      Console.WriteLine(
+        $"[Error] All {slot.Length} entries are same except Operands: "
+        + $"{first.Opcode}(0x{first.OpcodeByte:X})")
   else
     ()
 
@@ -599,7 +599,7 @@ let private intern (values: 'T seq) =
 /// Every width leaves room for the table to grow.
 let private fit name width value =
   if value >= (1 <<< width) then
-    failwithf "%s no longer fits in %d bits: %d" name width value
+    failwith $"{name} no longer fits in {width} bits: {value}"
   else
     int64 value
 
@@ -611,7 +611,7 @@ let private regFields = [| "RegBit"; "RMBit"; "VVVV"; "IS4"; "OpRd"; "Unused" |]
 let private regField f =
   match Array.tryFindIndex ((=) f) regFields with
   | Some i -> i
-  | None -> failwithf "unknown register field '%s'" f
+  | None -> failwith $"unknown register field '{f}'"
 
 /// One operand descriptor as its integer: the tag in bits 55:48 and up to
 /// three values in the three 16-bit fields below it, as decodeOpr reads it.
@@ -660,7 +660,7 @@ let private bitNeed (name: string) (v: string) =
   | "0" -> 0
   | "1" -> 1
   | "0/1" -> 2
-  | v -> failwithf "unknown %s '%s'" name v
+  | v -> failwith $"unknown {name} '{v}'"
 
 /// The APX bits of a row, packed above its operand list index: a presence
 /// bit, ND and NF in two bits apiece, and the source condition code plus one
@@ -697,7 +697,7 @@ let private packAttrs pref rex vl opEn mode64 compat tuple szCond =
 let private enumIndex (name: string) (values: string[]) (v: string) =
   match Array.tryFindIndex ((=) v) values with
   | Some i -> i
-  | None -> failwithf "unknown %s '%s'" name v
+  | None -> failwith $"unknown {name} '{v}'"
 
 let private rexTypes =
   [| "NOREX"; "WIG"; "W0"; "W1"; "REX"; "REXW"; "REX2"; "REX2W" |]
@@ -960,12 +960,9 @@ let private pack (rows: Row list) =
   let oprLists, oprIndex = intern (rows |> Seq.map (fun r -> r.Operands))
   let modRMs, modRMIndex = intern (rows |> Seq.map (fun r -> r.ModRM))
   let prefixes, prefixIndex = intern (rows |> Seq.map (fun r -> r.Prefix))
-  printfn
-    "[intern] %d rows -> %d operand lists, %d ModRM forms, %d prefixes"
-    rows.Length
-    oprLists.Length
-    modRMs.Length
-    prefixes.Length
+  Console.WriteLine(
+    $"[intern] {rows.Length} rows -> {oprLists.Length} operand lists, "
+    + $"{modRMs.Length} ModRM forms, {prefixes.Length} prefixes")
   let fixedRegs, oprCodes, oprListStart = packOperandLists oprLists
   { Rows = rows
     OprIndex = oprIndex
@@ -981,7 +978,7 @@ let private pack (rows: Row list) =
 let private opcodeIdOf (ids: Dictionary<string, int>) (name: string) =
   match ids.TryGetValue name with
   | true, i -> i
-  | _ -> failwithf "row names an opcode Intel.json does not list: %s" name
+  | _ -> failwith $"row names an opcode Intel.json does not list: {name}"
 
 let private rowMainLit (p: Packed) opcodeId (r: Row) =
   let opcode = opcodeId r.Opcode
@@ -1058,15 +1055,16 @@ let private writeTableFile path (opcodeIds: Dictionary<string, int>) rows =
 [<EntryPoint>]
 let main argv =
   if argv.Length <> 2 then
-    eprintfn "usage: IntelTableGen <Intel.json> <output directory>"
+    Console.Error.WriteLine
+      "usage: IntelTableGen <Intel.json> <output directory>"
     1
   else
     let opcodes, rows = readJson argv[0]
     let _, _, _, ids, _ = numberOpcodes opcodes
     let opcodePath = Path.Combine(argv[1], "Opcode.fs")
     writeOpcodeFile opcodePath opcodes
-    printfn "wrote %s: %d opcodes" opcodePath ids.Count
+    Console.WriteLine $"wrote {opcodePath}: {ids.Count} opcodes"
     let tablePath = Path.Combine(argv[1], "InstructionArrays.fs")
     writeTableFile tablePath ids rows
-    printfn "wrote %s: %d rows" tablePath rows.Length
+    Console.WriteLine $"wrote {tablePath}: {rows.Length} rows"
     0

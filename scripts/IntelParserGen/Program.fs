@@ -213,13 +213,13 @@ let private rows (head: Row) =
 let private ident (r: Row) =
   System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode r.OprSpecs
 
-let private rt (sz: RegType) = sprintf "%d<rt>" (int sz)
+let private rt (sz: RegType) = $"{int sz}<rt>"
 
 /// The enum's own name for an opcode. Enum.ToString picks any of the names
 /// an alias group shares, and which one moves as names are added, so the
 /// representative Opcode.toString answers with is uppercased instead.
 let private opc (o: Opcode) =
-  sprintf "Opcode.%s" ((Opcode.toString o).ToUpperInvariant())
+  $"Opcode.{(Opcode.toString o).ToUpperInvariant()}"
 
 let private pfx (p: Prefix) =
   if p = Prefix.None then
@@ -232,11 +232,11 @@ let private pfx (p: Prefix) =
     if names.Length = 1 then names.Head
     else "(" + String.Join(" ||| ", names) + ")"
 
-let private szc (c: SzCond) = sprintf "SzCond.%s" (c.ToString())
+let private szc (c: SzCond) = $"SzCond.{c.ToString()}"
 
-let private tt (t: TupleType) = sprintf "TupleType.%s" (t.ToString())
+let private tt (t: TupleType) = $"TupleType.{t.ToString()}"
 
-let private regv (v: int) = sprintf "(regv %d)" v
+let private regv (v: int) = $"(regv {v})"
 
 let private rcDecor (r: Row) =
   match r.RCDecor with
@@ -265,7 +265,8 @@ let private modRMCond (r: Row) hasDigitSwitch =
         if mask = 0xC0 && value &&& 0xC0 = 0xC0 then
           yield "isReg m"
         else
-          yield sprintf "(m &&& 0x%02Xuy) = 0x%02Xuy" mask (value &&& mask)
+          let bits = value &&& mask
+          yield $"(m &&& 0x{mask:X2}uy) = 0x{bits:X2}uy"
       else
         ()
       if notReg then yield "isMem m" else () ]
@@ -275,18 +276,18 @@ let private e3Cond (r: Row) =
   | "JCXZ" -> [ "st.AddrSz = 16<rt>" ]
   | "JECXZ" -> [ "st.AddrSz = 32<rt>" ]
   | "JRCXZ" -> [ "st.AddrSz = 64<rt>" ]
-  | o -> failwithf "unexpected E3 opcode %s" o
+  | o -> failwith $"unexpected E3 opcode {o}"
 
 /// The vector-length constraint, as Parser.matchVectorLength reads it: with
 /// EVEX.b on a register form in a slot that offers a rounding decoration,
 /// L'L is spent on the rounding mode and only a row offering one answers.
 let private vlCond (r: Row) =
-  let plain = vlOf r |> Option.map (sprintf "st.VL = %d<rt>")
+  let plain = vlOf r |> Option.map (fun vl -> $"st.VL = {vl}<rt>")
   if r.SlotDeclaresRC then
     let rc = if r.RCDecor <> NoRounding then "true" else "false"
     let vl = defaultArg (vlOf r) 0
     if vl = 0 && rc = "true" then []
-    else [ sprintf "vlOk &st m %s %d<rt>" rc vl ]
+    else [ $"vlOk &st m {rc} {vl}<rt>" ]
   else
     Option.toList plain
 
@@ -322,7 +323,7 @@ let private apxCond (r: Row) =
     | BitNeed.Set -> yield "st.ND"
     | _ -> ()
     if r.SCC >= 0 then
-      yield sprintf "scc &st = %d" r.SCC
+      yield $"scc &st = {r.SCC}"
     else
       yield "(st.AAA &&& 3) = 0"
       match r.NF with
@@ -397,22 +398,22 @@ let private operand (em: Emitter) (r: Row) (o: OprSpec) =
   let rmk e rsz msz bcst = { mk e with RM = Some(rsz, msz); Bcst = bcst }
   let t = tt r.TupleType
   let memOf sz bcst =
-    if em.Vex then sprintf "memV span &st m %s %s %s" (rt sz) t (rt bcst)
-    else sprintf "mem span &st m %s" (rt sz)
+    if em.Vex then $"memV span &st m {rt sz} {t} {rt bcst}"
+    else $"mem span &st m {rt sz}"
   let rmOf rsz msz bcst =
     if em.Vex then
-      sprintf "rmOprV span &st m %s %s %s %s" (rt rsz) (rt msz) t (rt bcst)
+      $"rmOprV span &st m {rt rsz} {rt msz} {t} {rt bcst}"
     elif rsz = msz then
-      sprintf "rmOpr span &st m %s" (rt rsz)
+      $"rmOpr span &st m {rt rsz}"
     else
-      sprintf "(if isReg m then Operands.oprReg (rmReg &st m %s) else %s)"
-        (rt rsz) (sprintf "mem span &st m %s" (rt msz))
+      $"(if isReg m then Operands.oprReg (rmReg &st m {rt rsz}) "
+      + $"else mem span &st m {rt msz})"
   let regReg sz =
-    if em.Vex then sprintf "regRegV &st m %s" (rt sz)
-    else sprintf "regReg &st m %s" (rt sz)
+    if em.Vex then $"regRegV &st m {rt sz}"
+    else $"regReg &st m {rt sz}"
   let rmReg sz =
-    if em.Vex then sprintf "rmRegV &st m %s" (rt sz)
-    else sprintf "rmReg &st m %s" (rt sz)
+    if em.Vex then $"rmRegV &st m {rt sz}"
+    else $"rmReg &st m {rt sz}"
   match o.Kind with
   | OprKind.RM ->
     rmk (rmOf o.Size o.Size 0<rt>) o.Size o.Size 0<rt>
@@ -421,7 +422,7 @@ let private operand (em: Emitter) (r: Row) (o: OprSpec) =
   | OprKind.RMBroadcast ->
     rmk (rmOf o.Size o.MemSize o.BcstSize) o.Size o.MemSize o.BcstSize
   | OprKind.MemVSIB ->
-    nonReg (sprintf "memVSIB span &st m %s %s" (rt o.Size) t)
+    nonReg $"memVSIB span &st m {rt o.Size} {t}"
   | OprKind.SibMem ->
     nonReg "memSib span &st m"
   | OprKind.Reg ->
@@ -431,26 +432,27 @@ let private operand (em: Emitter) (r: Row) (o: OprSpec) =
     | OprRegType.RMBit ->
       reg (rmReg o.Size)
     | OprRegType.OpRd ->
-      reg (sprintf "opReg &st %d %s" (int r.OpcodeByte &&& 7) (rt o.Size))
+      let rd = int r.OpcodeByte &&& 7
+      reg $"opReg &st {rd} {rt o.Size}"
     | OprRegType.VVVV ->
-      reg (sprintf "vvvvReg &st %s" (rt o.Size))
+      reg $"vvvvReg &st {rt o.Size}"
     | OprRegType.IS4 ->
-      { reg (sprintf "is4Reg span &st %s" (rt o.Size)) with IsIS4 = true }
+      { reg $"is4Reg span &st {rt o.Size}" with IsIS4 = true }
     | f ->
-      failwithf "unsupported reg field %A in row %A" f r.Opcode
+      failwith $"unsupported reg field {f} in row {r.Opcode}"
   | OprKind.Mem ->
     nonReg (memOf o.Size 0<rt>)
   | OprKind.MemFromPrefixes ->
     if em.Vex then
-      let sz = sprintf "(effOprSz &st %s)" (szc r.SzCond)
-      nonReg (sprintf "memV span &st m %s %s 0<rt>" sz t)
+      let sz = $"(effOprSz &st {szc r.SzCond})"
+      nonReg $"memV span &st m {sz} {t} 0<rt>"
     else
-      nonReg (sprintf "mem span &st m (effOprSz &st %s)" (szc r.SzCond))
+      nonReg $"mem span &st m (effOprSz &st {szc r.SzCond})"
   | OprKind.Imm ->
-    if r.SignExtendsImm then nonReg (sprintf "simm span &st %s" (rt o.Size))
-    else nonReg (sprintf "uimm span &st %s" (rt o.Size))
+    if r.SignExtendsImm then nonReg $"simm span &st {rt o.Size}"
+    else nonReg $"uimm span &st {rt o.Size}"
   | OprKind.Rel ->
-    nonReg (sprintf "rel span &st %s" (rt o.Size))
+    nonReg $"rel span &st {rt o.Size}"
   | OprKind.FixedReg | OprKind.FixedRegModeWidth ->
     reg (regv o.Value)
   | OprKind.STRegRM ->
@@ -459,7 +461,7 @@ let private operand (em: Emitter) (r: Row) (o: OprSpec) =
     reg (regv o.Value)
   | OprKind.BM ->
     let bnd = "OperandParsers.parseBoundRegister (rm m)"
-    mk (sprintf "(if isReg m then %s else %s)" bnd (memOf o.Size 0<rt>))
+    mk $"(if isReg m then {bnd} else {memOf o.Size 0<rt>})"
   | OprKind.BndReg ->
     mk "OperandParsers.parseBoundRegister (reg m)"
   | OprKind.OpMaskReg ->
@@ -468,24 +470,24 @@ let private operand (em: Emitter) (r: Row) (o: OprSpec) =
       | OprRegType.RegBit -> "reg m", "true"
       | OprRegType.RMBit -> "rm m", "false"
       | OprRegType.VVVV -> "st.VVVV", "false"
-      | f -> failwithf "unsupported opmask field %A" f
-    mk (sprintf "opmaskReg &st (%s) %s" idx isRegField)
+      | f -> failwith $"unsupported opmask field {f}"
+    mk $"opmaskReg &st ({idx}) {isRegField}"
   | OprKind.KM ->
-    mk (sprintf "(if isReg m then OperandParsers.parseOpMaskReg (rm m) else %s)"
-          (memOf o.Size 0<rt>))
+    let mem = memOf o.Size 0<rt>
+    mk $"(if isReg m then OperandParsers.parseOpMaskReg (rm m) else {mem})"
   | OprKind.MMXReg ->
     match o.Field with
     | OprRegType.RegBit -> mk "OperandParsers.parseMMXReg (reg m)"
     | OprRegType.RMBit -> mk "OperandParsers.parseMMXReg (rm m)"
     | OprRegType.VVVV -> mk "OperandParsers.parseMMXReg st.VVVV"
-    | f -> failwithf "unsupported mmx field %A" f
+    | f -> failwith $"unsupported mmx field {f}"
   | OprKind.MM ->
-    mk (sprintf "(if isReg m then OperandParsers.parseMMXReg (rm m) else %s)"
-          (memOf o.Size 0<rt>))
+    let mem = memOf o.Size 0<rt>
+    mk $"(if isReg m then OperandParsers.parseMMXReg (rm m) else {mem})"
   | OprKind.FixedImm ->
-    nonReg (sprintf "Operands.oprImm %dL %s" o.Value (rt r.FixedImmSize))
+    nonReg $"Operands.oprImm {o.Value}L {rt r.FixedImmSize}"
   | OprKind.Moffs ->
-    nonReg (sprintf "moffs span &st %s" (rt o.Size))
+    nonReg $"moffs span &st {rt o.Size}"
   | OprKind.CtrlReg ->
     mk "OperandParsers.parseControlReg (OperandParsers.sysRegIndex m st.REX)"
   | OprKind.DebugReg ->
@@ -499,29 +501,29 @@ let private operand (em: Emitter) (r: Row) (o: OprSpec) =
     (* m16:16, m16:32 or m16:64: the memory operand is the whole pointer, the
        selector included, as Parser.parseFarOperand sizes it. *)
     if r.HasModRM then nonReg (memOf (o.Size + 16<rt>) 0<rt>)
-    else nonReg (sprintf "farPtr span &st %s" (rt o.Size))
+    else nonReg $"farPtr span &st {rt o.Size}"
   | k ->
-    failwithf "unsupported operand kind %A in row %A" k r.Opcode
+    failwith $"unsupported operand kind {k} in row {r.Opcode}"
 
 let private opSize (r: Row) =
   match r.OpWidthKind with
   | OpWidthKind.Fixed ->
     rt r.OpWidth
   | OpWidthKind.ByModRMForm ->
-    sprintf "(if isReg m then %s else %s)" (rt r.OpWidth) (rt r.OpWidthMem)
+    $"(if isReg m then {rt r.OpWidth} else {rt r.OpWidthMem})"
   | OpWidthKind.FixedRegister ->
-    sprintf "regTypeOf &st %s" (regv (int r.OpWidthReg))
+    $"regTypeOf &st {regv (int r.OpWidthReg)}"
   | OpWidthKind.EffectiveAddress ->
     "st.AddrSz"
   | _ ->
-    sprintf "effOprSz &st %s" (szc r.EffSzCond)
+    $"effOprSz &st {szc r.EffSzCond}"
 
 /// The prefix the instruction records as its own: a NOP or a PAUSE carrying
 /// REPZ records that, and every other row the prefixes its slot selects on.
 let private selectorOf (r: Row) =
   if r.IsNopOrPause then
-    sprintf "(if Prefix.hasREPZ st.Pref then Prefix.REPZ else %s)"
-      (pfx r.SelectorPrefixes)
+    $"(if Prefix.hasREPZ st.Pref then Prefix.REPZ "
+    + $"else {pfx r.SelectorPrefixes})"
   else
     pfx r.SelectorPrefixes
 
@@ -532,34 +534,33 @@ let private finishCall (em: Emitter) (r: Row) (oprs: string) bcstExpr =
   if em.Vex && r.IsAPX then
     let nf = if r.NF = BitNeed.Either then "(st.AAA &&& 4 <> 0)" else "false"
     let hasScc = if r.SCC >= 0 then "true" else "false"
-    sprintf "finishA &st %s (%s) (%s) %s %s"
-      (opc r.Opcode) oprs (opSize r) nf hasScc
+    $"finishA &st {opc r.Opcode} ({oprs}) ({opSize r}) {nf} {hasScc}"
   elif em.Vex then
     let regForm = if r.HasModRM then "isReg m" else "false"
-    sprintf "finishV &st %s (%s) (%s) %s %s (%s)"
-      (opc r.Opcode) oprs (opSize r) bcstExpr (rcDecor r) regForm
+    $"finishV &st {opc r.Opcode} ({oprs}) ({opSize r}) {bcstExpr} "
+    + $"{rcDecor r} ({regForm})"
   else
     let hasFar = r.OprSpecs |> Array.exists (fun o -> o.Kind = OprKind.Far)
     let isFar = if r.IsFarRet || hasFar then "true" else "false"
-    sprintf "finish &st %s (%s) (%s) %s %s"
-      (opc r.Opcode) oprs (opSize r) isFar (selectorOf r)
+    $"finish &st {opc r.Opcode} ({oprs}) ({opSize r}) {isFar} "
+    + $"{selectorOf r}"
 
 /// Adds the finishing call; where it would not fit the width, the operands
 /// and the broadcast width are bound to names first.
-let private addFinish em add (ind: string) r oprs bcst =
+let private addFinish em add (ind: string) r oprs (bcst: string) =
   let call = finishCall em r oprs bcst
   if ind.Length + call.Length <= 80 then
     add call
   else
     let oprs =
       if oprs.Contains " " then
-        add (sprintf "let oprs = %s" oprs)
+        add $"let oprs = {oprs}"
         "oprs"
       else
         oprs
     let bcst =
       if bcst.Contains " " then
-        add (sprintf "let bcst = %s" bcst)
+        add $"let bcst = {bcst}"
         "bcst"
       else
         bcst
@@ -569,9 +570,9 @@ let private addFinish em add (ind: string) r oprs bcst =
 /// at the binding, so that the finishing call names it plainly.
 let private bindOpr (add: string -> unit) (o: Opr) (name: string) =
   if o.IsRegStatic then
-    add (sprintf "let %s = Operands.oprReg (%s)" name o.Expr)
+    add $"let {name} = Operands.oprReg ({o.Expr})"
   else
-    add (sprintf "let %s = %s" name o.Expr)
+    add $"let {name} = {o.Expr}"
 
 /// The body reading a row's operands and finishing the instruction.
 let private body (em: Emitter) (ind: string) (r: Row) =
@@ -585,7 +586,7 @@ let private body (em: Emitter) (ind: string) (r: Row) =
     r.OprSpecs |> Array.truncate r.OperandCount |> Array.map (operand em r)
   let bcstOf (o: Opr) =
     if o.Bcst <> 0<rt> then
-      sprintf "(if isMem m then %s else 0<rt>)" (rt o.Bcst)
+      $"(if isMem m then {rt o.Bcst} else 0<rt>)"
     else
       "0<rt>"
   let bcst =
@@ -598,16 +599,16 @@ let private body (em: Emitter) (ind: string) (r: Row) =
     else
       let opsz =
         if r.IsByteString then "8<rt>"
-        else sprintf "effOprSz &st %s" (szc r.EffSzCond)
+        else $"effOprSz &st {szc r.EffSzCond}"
       let isFar = if r.IsFarRet then "true" else "false"
       let call =
-        sprintf "finish &st %s (NoOperand) (%s) %s %s"
-          (opc r.Opcode) opsz isFar (selectorOf r)
+        $"finish &st {opc r.Opcode} (NoOperand) ({opsz}) {isFar} "
+        + $"{selectorOf r}"
       add call
   else
     match ops with
     | [| a |] ->
-      add (sprintf "let o1 = %s" a.Expr)
+      add $"let o1 = {a.Expr}"
       let oprs =
         if a.IsRegStatic then "Operands.oneReg o1"
         elif a.NotReg then "OneOperand o1"
@@ -616,38 +617,38 @@ let private body (em: Emitter) (ind: string) (r: Row) =
     | [| a; b |] when a.RM.IsSome && b.IsRegStatic ->
       let rsz, msz = a.RM.Value
       let rmReg = if em.Vex then "rmRegV" else "rmReg"
-      add (sprintf "let o2 = %s" b.Expr)
+      add $"let o2 = {b.Expr}"
       add "if isReg m then"
-      add (sprintf "  let o1 = %s &st m %s" rmReg (rt rsz))
+      add $"  let o1 = {rmReg} &st m {rt rsz}"
       addFinish em addIn indIn r "Operands.twoRegs o1 o2" "0<rt>"
       add "else"
       let memE =
         if em.Vex then
-          sprintf "memV span &st m %s %s %s" (rt msz) t (rt a.Bcst)
+          $"memV span &st m {rt msz} {t} {rt a.Bcst}"
         else
-          sprintf "mem span &st m %s" (rt msz)
-      add (sprintf "  let o1 = %s" memE)
+          $"mem span &st m {rt msz}"
+      add $"  let o1 = {memE}"
       let bcst = if a.Bcst <> 0<rt> then rt a.Bcst else "0<rt>"
       addFinish em addIn indIn r "TwoOperands(o1, Operands.oprReg o2)" bcst
     | [| a; b |] when a.IsRegStatic && b.RM.IsSome ->
       let rsz, msz = b.RM.Value
       let rmReg = if em.Vex then "rmRegV" else "rmReg"
-      add (sprintf "let o1 = %s" a.Expr)
+      add $"let o1 = {a.Expr}"
       add "if isReg m then"
-      add (sprintf "  let o2 = %s &st m %s" rmReg (rt rsz))
+      add $"  let o2 = {rmReg} &st m {rt rsz}"
       addFinish em addIn indIn r "Operands.twoRegs o1 o2" "0<rt>"
       add "else"
       let memE =
         if em.Vex then
-          sprintf "memV span &st m %s %s %s" (rt msz) t (rt b.Bcst)
+          $"memV span &st m {rt msz} {t} {rt b.Bcst}"
         else
-          sprintf "mem span &st m %s" (rt msz)
-      add (sprintf "  let o2 = %s" memE)
+          $"mem span &st m {rt msz}"
+      add $"  let o2 = {memE}"
       let bcst = if b.Bcst <> 0<rt> then rt b.Bcst else "0<rt>"
       addFinish em addIn indIn r "TwoOperands(Operands.oprReg o1, o2)" bcst
     | [| a; b |] when a.IsRegStatic && b.IsRegStatic ->
-      add (sprintf "let o1 = %s" a.Expr)
-      add (sprintf "let o2 = %s" b.Expr)
+      add $"let o1 = {a.Expr}"
+      add $"let o2 = {b.Expr}"
       addFinish em add ind r "Operands.twoRegs o1 o2" bcst
     | [| a; b |] ->
       bindOpr add a "o1"
@@ -662,12 +663,12 @@ let private body (em: Emitter) (ind: string) (r: Row) =
          names: VPCMOV's and VPPERM's W1 forms. *)
       let indexed = Array.indexed ops
       let is4, rest = indexed |> Array.partition (fun (_, o) -> o.IsIS4)
-      for i, o in Array.append rest is4 do bindOpr add o (sprintf "o%d" (i + 1))
-      let es = ops |> Array.mapi (fun i _ -> sprintf "o%d" (i + 1))
+      for i, o in Array.append rest is4 do bindOpr add o $"o{i + 1}"
+      let es = ops |> Array.mapi (fun i _ -> $"o{i + 1}")
       let es = String.Join(", ", es)
       let oprs =
-        if ops.Length = 3 then sprintf "ThreeOperands(%s)" es
-        else sprintf "FourOperands(%s)" es
+        if ops.Length = 3 then $"ThreeOperands({es})"
+        else $"FourOperands({es})"
       addFinish em add ind r oprs bcst
   lines
 
@@ -682,7 +683,7 @@ let private candidates (em: Emitter) (ind: string) cands hasDigitSwitch =
     | (r: Row) :: rest ->
       let c = rowCond em r hasDigitSwitch
       let kw = if first then "if" else "elif"
-      lines.Add(sprintf "%s%s %s then" ind kw c)
+      lines.Add $"{ind}{kw} {c} then"
       lines.AddRange(body em (ind + "  ") r)
       go false rest
   go true cands
@@ -725,7 +726,8 @@ let private digitBody (em: Emitter) ind chain32 chain64 hasDigitSwitch =
     lines.Add(ind + "match st.Ctx with")
     for key in order do
       let cs, cands = groups[key]
-      lines.Add(sprintf "%s| %s ->" ind (String.Join(" | ", cs)))
+      let ctxs = String.Join(" | ", cs)
+      lines.Add $"{ind}| {ctxs} ->"
       lines.AddRange(candidates em (ind + "  ") cands hasDigitSwitch)
     lines.Add(ind + "| _ ->")
     lines.Add(ind + "  raise ParsingFailureException")
@@ -733,7 +735,7 @@ let private digitBody (em: Emitter) ind chain32 chain64 hasDigitSwitch =
 
 /// Emits one ModRM.reg digit's case of a slot that switches on the digit.
 let private digitCase (em: Emitter) d chain32 chain64 =
-  em.Line(sprintf "  | %d ->" d)
+  em.Line $"  | {d} ->"
   for l in digitBody em "    " chain32 chain64 true do em.Line l
 
 let private slot (em: Emitter) name (heads32: Row[]) (heads64: Row[]) map b =
@@ -748,7 +750,7 @@ let private slot (em: Emitter) name (heads32: Row[]) (heads64: Row[]) map b =
     let all = Seq.append (Seq.concat chains32) (Seq.concat chains64)
     let needsM = (not sameHead) || needsModRM all
     let st = "(st: byref<ParsingState>)"
-    em.Line(sprintf "let private %s (span: ByteSpan) %s =" name st)
+    em.Line $"let private {name} (span: ByteSpan) {st} ="
     if needsM then em.Line "  let m = peek span &st" else ()
     if sameHead then
       for l in digitBody em "  " chains32[0] chains64[0] false do em.Line l
@@ -790,10 +792,10 @@ let private license = """(*
 let private header (em: Emitter) (moduleName: string) (what: string) =
   for l in license.Split '\n' do em.Line(l.TrimEnd '\r')
   em.Line ""
-  em.Line(sprintf "/// The Intel %s as straight-line code, one" what)
+  em.Line $"/// The Intel {what} as straight-line code, one"
   em.Line "/// function per opcode byte, generated by IntelParserGen from"
   em.Line "/// InstructionTable. Do not edit."
-  em.Line(sprintf "module internal B2R2.FrontEnd.Intel.%s" moduleName)
+  em.Line $"module internal B2R2.FrontEnd.Intel.{moduleName}"
   em.Line ""
   em.Line "open B2R2"
   em.Line "open B2R2.FrontEnd.BinLifter"
@@ -810,28 +812,29 @@ let private emitMaps (em: Emitter) prefix (heads32: Row[]) (heads64: Row[]) =
   let st = "(st: byref<ParsingState>)"
   for map in 0 .. mapCount - 1 do
     for b in 0 .. 255 do
-      let name = sprintf "%s%dx%02x" prefix map b
+      let name = $"{prefix}{map}x{b:x2}"
       names[map][b] <- slot em name heads32 heads64 map b
   for map in 0 .. mapCount - 1 do
-    em.Line(sprintf "let private map%d (span: ByteSpan) %s (b: int) =" map st)
+    em.Line $"let private map{map} (span: ByteSpan) {st} (b: int) ="
     em.Line "  match b with"
     for b in 0 .. 255 do
       match names[map][b] with
-      | Some n -> em.Line(sprintf "  | 0x%02X -> %s span &st" b n)
+      | Some n -> em.Line $"  | 0x{b:X2} -> {n} span &st"
       | None -> ()
     em.Line "  | _ -> raise ParsingFailureException"
     em.Line ""
   em.Line "/// Parses the instruction whose opcode byte is b in the given map."
-  em.Line(sprintf "let parse (span: ByteSpan) %s (map: int) (b: int) =" st)
+  em.Line $"let parse (span: ByteSpan) {st} (map: int) (b: int) ="
   em.Line "  match map with"
   for map in 0 .. mapCount - 2 do
-    em.Line(sprintf "  | %d -> map%d span &st b" map map)
-  em.Line(sprintf "  | _ -> map%d span &st b" (mapCount - 1))
+    em.Line $"  | {map} -> map{map} span &st b"
+  em.Line $"  | _ -> map{mapCount - 1} span &st b"
   names |> Array.sumBy (Array.filter Option.isSome >> Array.length)
 
 let private write (path: string) (em: Emitter) slots =
   File.WriteAllText(path, em.Text)
-  printfn "wrote %s: %d slots, %d lines" path slots (em.Text.Split('\n').Length)
+  let lineCount = em.Text.Split('\n').Length
+  Console.WriteLine $"wrote {path}: {slots} slots, {lineCount} lines"
 
 [<EntryPoint>]
 let main argv =
