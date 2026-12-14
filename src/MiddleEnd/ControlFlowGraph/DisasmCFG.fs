@@ -141,14 +141,16 @@ module DisasmCFG =
     (* We should check this to handle self-loops with intra-jumps. *)
     && not <| hasIntraBackEdge g srcTmpV.IRVertex
 
+  (* Returns the regular vertices that the given one leads to through the
+     vertices of callees, which is the vertex itself when it is regular. A
+     callee leads to none when it does not return, and to more than one when
+     it returns along several edges, as a call that an exception filter guards
+     does. *)
   let rec private skipAbsVertices (g: LowUIRCFG) v =
     if not (v: IVertex<LowUIRBasicBlock>).VData.Internals.IsAbstract then
-      v
+      [| v |]
     else
-      match g.GetSuccs(v) with
-      | [||] -> v
-      | [| succ |] -> skipAbsVertices g succ
-      | _ -> Terminator.impossible ()
+      g.GetSuccs(v) |> Array.collect (skipAbsVertices g) |> Array.distinct
 
   let private connectOrMerge tempVMap g src dst e =
     let srcTmpV = getTempVertex tempVMap src
@@ -160,6 +162,13 @@ module DisasmCFG =
       merge tempVMap dst srcTmpV
     else (* Otherwise, connect them. *)
       connect tempVMap srcTmpV dst e
+
+  (* Connects a call to every place that its callee returns to, merging with
+     none of them: the call cuts its block, so an edge leaving from the end of
+     a merged block would not be where the call is. *)
+  let private connectAll tempVMap src dsts e =
+    let srcTmpV = getTempVertex tempVMap src
+    for dst in dsts do connect tempVMap srcTmpV dst e
 
   (* Expands a vertex only the first time it is reached, so that each edge is
      pushed exactly once. The edges go on in reverse so that they come off in
@@ -175,10 +184,12 @@ module DisasmCFG =
     while stack.Count > 0 do
       let edge = stack.Pop()
       let s, d, e = edge.First, edge.Second, edge.Label
-      if not <| isAbsVertex s then
-        connectOrMerge tempVMap g s (skipAbsVertices g d) e
-      else
+      if isAbsVertex s then
         ()
+      else
+        match skipAbsVertices g d with
+        | [| dst |] -> connectOrMerge tempVMap g s dst e
+        | dsts -> connectAll tempVMap s dsts e
       pushSuccEdges stack visited g d
 
   /// Prepares DisasmCFG information while doing the following
