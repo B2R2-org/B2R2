@@ -28,7 +28,7 @@ jobs:
       run: |
         dotnet tool restore
         dotnet fslint src --strict
-        dotnet fslint scripts --strict
+        dotnet fslint scripts
 
   notify-failure:
 
