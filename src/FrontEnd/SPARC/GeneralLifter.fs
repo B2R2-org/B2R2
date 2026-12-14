@@ -199,15 +199,19 @@ let inline lift bld (ins: Instruction) =
 let inline liftTransfer bld (ins: Instruction) =
   LiftBuilder(bld, ins.Address, ins.Length, true)
 
-let inline numI32PC (n: int) = BitVector(n, 64<rt>) |> AST.num
+let inline private wordType (bld: ILowUIRBuilder) = bld.RegType
+
+let private wordResult bld value =
+  let size = wordType bld
+  if Expr.typeOf value = size then value else AST.xtlo size value
 
 let inline getCCVar (bld: ILowUIRBuilder) name =
   ConditionCode.toRegID name |> bld.GetRegVar
 
 let transOpr ins bld = function
   | OprReg reg -> regVar bld reg
-  | OprImm imm -> numI32 imm 64<rt>
-  | OprAddr addr -> numI32PC addr
+  | OprImm imm -> numI32 imm (wordType bld)
+  | OprAddr addr -> numI32 addr (wordType bld)
   | OprCC cc -> getCCVar bld cc
   | OprPriReg prireg -> regVar bld prireg
   | _ -> Terminator.impossible ()
@@ -322,25 +326,33 @@ let putCC bld (struct (res, overflow, carry)) =
   append bld {
     regVar bld Register.CCN := res
     regVar bld Register.CCZI := AST.xtlo 32<rt> res
-    regVar bld Register.CCZX := res
+    if wordType bld = 64<rt> then
+      regVar bld Register.CCZX := res
+    else
+      ()
     regVar bld Register.CCV := overflow
     regVar bld Register.CCC := carry
   }
 
 /// A word whose bits 63 and 31 are the flags given, of xcc and of icc.
-let private pairOf xcc icc =
-  let at pos flag = AST.zext 64<rt> flag << numI32 pos 64<rt>
-  at 63 xcc .| at 31 icc
+let private pairOf size xcc icc =
+  let at pos flag = AST.zext size flag << numI32 pos size
+  if size = 64<rt> then at 63 xcc .| at 31 icc
+  else at 31 icc
 
 /// Puts the eight condition-code flags given one by one -- icc's C, V, Z and
 /// N, then xcc's -- as putCC keeps them.
 let putCCBits bld (flags: Expr[]) =
   append bld {
-    regVar bld Register.CCN := pairOf flags[7] flags[3]
+    let size = wordType bld
+    regVar bld Register.CCN := pairOf size flags[7] flags[3]
     regVar bld Register.CCZI := AST.zext 32<rt> (AST.not flags[2])
-    regVar bld Register.CCZX := AST.zext 64<rt> (AST.not flags[6])
-    regVar bld Register.CCV := pairOf flags[5] flags[1]
-    regVar bld Register.CCC := pairOf flags[4] flags[0]
+    if size = 64<rt> then
+      regVar bld Register.CCZX := AST.zext 64<rt> (AST.not flags[6])
+    else
+      ()
+    regVar bld Register.CCV := pairOf size flags[5] flags[1]
+    regVar bld Register.CCC := pairOf size flags[4] flags[0]
   }
 
 /// Condition-code flag n -- icc's C, V, Z and N at 0 to 3, xcc's at 4 to 7,
@@ -352,6 +364,7 @@ let ccFlag bld n =
   | 1 -> bit Register.CCV 31
   | 2 -> regVar bld Register.CCZI == AST.num0 32<rt>
   | 3 -> bit Register.CCN 31
+  | 4 | 5 | 6 | 7 when wordType bld = 32<rt> -> AST.undef 1<rt> "xcc"
   | 4 -> bit Register.CCC 63
   | 5 -> bit Register.CCV 63
   | 6 -> regVar bld Register.CCZX == AST.num0 64<rt>
@@ -360,7 +373,9 @@ let ccFlag bld n =
 
 /// CCR as a byte of the eight flags, as RDCCR reads it.
 let ccByte bld =
-  Array.init 8 (fun n -> AST.zext 64<rt> (ccFlag bld n) << numI32 n 64<rt>)
+  let size = wordType bld
+  let count = if size = 64<rt> then 8 else 4
+  Array.init count (fun n -> AST.zext size (ccFlag bld n) << numI32 n size)
   |> Array.reduce (.|)
 
 /// The condition codes of an addition, with or without a carry in: V where
@@ -382,7 +397,8 @@ let getConditionCodeSub res src src1 =
 /// The condition codes of a logical operation: N and Z of the result, V and C
 /// clear.
 let getConditionCodeLog res (_: Expr) (_: Expr) =
-  struct (res, AST.num0 64<rt>, AST.num0 64<rt>)
+  let zero = AST.num0 (Expr.typeOf res)
+  struct (res, zero, zero)
 
 /// The condition codes of a multiplication, which are a logical operation's.
 let getConditionCodeMul res src src1 = getConditionCodeLog res src src1
@@ -401,7 +417,8 @@ let getConditionCodeMulscc res src src1 =
     (AST.not sign32 .& AST.not sign321 .& ressign32))
   let iccc = (sign32 .& sign321) .| ((AST.not ressign32)
     .& (sign32 .| sign321))
-  [| iccc; iccv; iccz; iccn; AST.b0; AST.b0; res == AST.num0 64<rt>; AST.b0 |]
+  let xccz = res == AST.num0 (Expr.typeOf res)
+  [| iccc; iccv; iccz; iccn; AST.b0; AST.b0; xccz; AST.b0 |]
 
 let getNextReg bld reg =
   if reg = regVar bld Register.G0 then Register.G1
@@ -713,16 +730,17 @@ let alignaddr ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
     let gsr = regVar bld Register.GSR
-    let sum = tmpVar bld 64<rt>
-    let off = tmpVar bld 64<rt>
+    let size = wordType bld
+    let sum = tmpVar bld size
+    let off = tmpVar bld size
     sum := src .+ src1
     match ins.Opcode with
     | Opcode.ALIGNADDRL ->
-      append bld { off := (AST.neg sum) .& numI64 7L 64<rt> }
+      append bld { off := (AST.neg sum) .& numI64 7L size }
     | _ ->
-      append bld { off := sum .& numI64 7L 64<rt> }
-    dst := sum .& numI64 -8L 64<rt>
-    gsr := (gsr .& numI64 -8L 64<rt>) .| off
+      append bld { off := sum .& numI64 7L size }
+    dst := sum .& numI64 -8L size
+    gsr := (gsr .& numI64 -8L size) .| off
   }
 
 /// VIS faligndata: concatenate the two double sources (fs1 high, fs2 low) and
@@ -739,7 +757,7 @@ let faligndata ins bld =
     let res = tmpVar bld 64<rt>
     getDFloatOp bld src op1
     getDFloatOp bld src1 op2
-    shl := (gsr .& numI64 7L 64<rt>) .* numI64 8L 64<rt>
+    shl := (AST.zext 64<rt> gsr .& numI64 7L 64<rt>) .* numI64 8L 64<rt>
     res := (op1 << shl) .| (op2 >> (numI64 64L 64<rt> .- shl))
     setDFloatOp bld dst res
   }
@@ -859,8 +877,9 @@ let fccPosition bld cc =
 /// whether icc's V is set: N and Z come from the value, and xcc's V and both
 /// C are clear.
 let setDivCC bld result iccV =
-  let overflow = AST.zext 64<rt> iccV << numI32 31 64<rt>
-  putCC bld (struct (result, overflow, AST.num0 64<rt>))
+  let size = wordType bld
+  let overflow = AST.zext size iccV << numI32 31 size
+  putCC bld (struct (result, overflow, AST.num0 size))
 
 /// Whether a signed quotient fits 32 bits, and what it saturates to when it
 /// does not: INT32_MIN or INT32_MAX by its sign. Overflow (V) is that case.
@@ -891,21 +910,26 @@ let fccMovePosition bld cc =
   elif cc = getCCVar bld ConditionCode.Fcc3 then 36
   else raise InvalidRegisterException
 
+let private hasFccField fsr pos = pos + 2 <= int (Expr.typeOf fsr)
+
+let private readFcc fsr pos =
+  if hasFccField fsr pos then AST.extract fsr 2<rt> pos
+  else AST.undef 2<rt> "fcc"
+
 /// The four verdicts held in the FSR field at `pos`: equal, less, greater and
 /// unordered.
 let fccFlags bld pos =
-  let fsr = regVar bld Register.FSR
-  let fsr0 = AST.extract fsr 1<rt> pos
-  let fsr1 = AST.extract fsr 1<rt> (pos + 1)
+  let field = readFcc (regVar bld Register.FSR) pos
+  let fsr0 = AST.extract field 1<rt> 0
+  let fsr1 = AST.extract field 1<rt> 1
   let e = (fsr1 == AST.b0) .& (fsr0 == AST.b0)
   let l = (fsr1 == AST.b0) .& (fsr0 == AST.b1)
   let g = (fsr1 == AST.b1) .& (fsr0 == AST.b0)
   let u = (fsr1 == AST.b1) .& (fsr0 == AST.b1)
   struct (e, l, g, u)
 
-let compareFloatsInto bld pos op op1 =
+let private compareFloatField bld field op op1 =
   append bld {
-    let fsr = regVar bld Register.FSR
     let lblL0 = label bld "L0"
     let lblL1 = label bld "L1"
     let lblL2 = label bld "L2"
@@ -918,22 +942,29 @@ let compareFloatsInto bld pos op op1 =
     let cond2 = AST.fgt op op1 == AST.b1
     AST.cjmp cond0 (AST.jmpDest lblL0) (AST.jmpDest lblL1)
     AST.lmark lblL0
-    AST.extract fsr 2<rt> pos := numI32 0 2<rt>
+    field := numI32 0 2<rt>
     AST.jmp (AST.jmpDest lblEnd)
     AST.lmark lblL1
     AST.cjmp cond1 (AST.jmpDest lblL2) (AST.jmpDest lblL3)
     AST.lmark lblL2
-    AST.extract fsr 2<rt> pos := numI32 1 2<rt>
+    field := numI32 1 2<rt>
     AST.jmp (AST.jmpDest lblEnd)
     AST.lmark lblL3
     AST.cjmp cond2 (AST.jmpDest lblL4) (AST.jmpDest lblL5)
     AST.lmark lblL4
-    AST.extract fsr 2<rt> pos := numI32 2 2<rt>
+    field := numI32 2 2<rt>
     AST.jmp (AST.jmpDest lblEnd)
     AST.lmark lblL5
-    AST.extract fsr 2<rt> pos := numI32 3 2<rt>
+    field := numI32 3 2<rt>
     AST.lmark lblEnd
   }
+
+let compareFloatsInto bld pos op op1 =
+  let fsr = regVar bld Register.FSR
+  if hasFccField fsr pos then
+    compareFloatField bld (AST.extract fsr 2<rt> pos) op op1
+  else
+    append bld { AST.sideEffect UnsupportedInstruction }
 
 let liftQFloatBinOp ins bld fop =
   lift bld ins {
@@ -962,23 +993,21 @@ let liftQFloatBinOp ins bld fop =
 let add ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     let res = tmpVar bld oprSize
     res := src .+ src1
-    if dst = regVar bld Register.G0 then append bld { dst := AST.num0 64<rt> }
-    else append bld { dst := res }
+    dst := res
   }
 
 let addcc ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     let res = tmpVar bld oprSize
     res := src .+ src1
     (* flags before dst: rd may alias an operand the V/C formula reads. *)
     putCC bld (getConditionCodeAdd res src src1)
-    if (dst = regVar bld Register.G0) then append bld { dst := AST.num0 64<rt> }
-    else append bld { dst := res }
+    dst := res
   }
 
 /// taddcc/tsubcc: as addcc/subcc, except that a nonzero tag (the low two
@@ -986,14 +1015,14 @@ let addcc ins bld =
 let private taggedcc ins bld fnOp ccOf =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
-    let res = tmpVar bld 64<rt>
+    let size = wordType bld
+    let res = tmpVar bld size
     let tagged r = AST.extract r 2<rt> 0 != AST.num0 2<rt>
     res := fnOp src src1
     let struct (res, overflow, carry) = ccOf res src src1
-    let tag = AST.zext 64<rt> (tagged src .| tagged src1) << numI32 31 64<rt>
+    let tag = AST.zext size (tagged src .| tagged src1) << numI32 31 size
     putCC bld (struct (res, overflow .| tag, carry))
-    if (dst = regVar bld Register.G0) then append bld { dst := AST.num0 64<rt> }
-    else append bld { dst := res }
+    dst := res
   }
 
 let taddcc ins bld = taggedcc ins bld (.+) getConditionCodeAdd
@@ -1003,64 +1032,58 @@ let tsubcc ins bld = taggedcc ins bld (.-) getConditionCodeSub
 let addC ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     let res = tmpVar bld oprSize
-    res := src .+ src1 .+ AST.zext 64<rt> (ccFlag bld 0)
-    if dst = regVar bld Register.G0 then append bld { dst := AST.num0 64<rt> }
-    else append bld { dst := res }
+    res := src .+ src1 .+ AST.zext oprSize (ccFlag bld 0)
+    dst := res
   }
 
 let addCcc ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     let res = tmpVar bld oprSize
-    res := src .+ src1 .+ AST.zext 64<rt> (ccFlag bld 0)
+    res := src .+ src1 .+ AST.zext oprSize (ccFlag bld 0)
     (* flags before dst: rd may alias an operand the V/C formula reads. *)
     putCC bld (getConditionCodeAdd res src src1)
-    if dst = regVar bld Register.G0 then append bld { dst := AST.num0 64<rt> }
-    else append bld { dst := res }
+    dst := res
   }
 
 let ``and`` ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     let res = tmpVar bld oprSize
     res := src .& src1
-    if dst = regVar bld Register.G0 then append bld { dst := AST.num0 64<rt> }
-    else append bld { dst := res }
+    dst := res
   }
 
 let andcc ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     let res = tmpVar bld oprSize
     res := src .& src1
-    if dst = regVar bld Register.G0 then append bld { dst := AST.num0 64<rt> }
-    else append bld { dst := res }
+    dst := res
     putCC bld (getConditionCodeLog res src src1)
   }
 
 let andn ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     let res = tmpVar bld oprSize
     res := src .& (AST.not src1)
-    if dst = regVar bld Register.G0 then append bld { dst := AST.num0 64<rt> }
-    else append bld { dst := res }
+    dst := res
   }
 
 let andncc ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     let res = tmpVar bld oprSize
     res := src .& (AST.not src1)
-    if dst = regVar bld Register.G0 then append bld { dst := AST.num0 64<rt> }
-    else append bld { dst := res }
+    dst := res
     putCC bld (getConditionCodeLog res src src1)
   }
 
@@ -1104,13 +1127,14 @@ let private runDelaySlotOn ins (bld: ILowUIRBuilder) leaf =
 /// slot, which ran all the same unless the branch annulled it. The address is
 /// a number, as is every address a transfer names, which is how the CFG
 /// follows a jump.
-let private pastSlot (ins: Instruction) = numU64 (ins.Address + 8UL) 64<rt>
+let private pastSlot (ins: Instruction) bld =
+  numU64 ins.FallThroughAddress (wordType bld)
 
 /// The address that a branch or CALL names by its offset from itself.
-let private targetOf (ins: Instruction) offset =
-  match offset with
-  | Num(Value = bv) -> numU64 (ins.Address + bv.ToUInt64()) 64<rt>
-  | _ -> Terminator.impossible ()
+let private targetOf (ins: Instruction) bld =
+  match ins.RelativeTarget with
+  | ValueSome target -> numU64 target (wordType bld)
+  | ValueNone -> Terminator.impossible ()
 
 /// A transfer that always goes where it goes, once its delay slot has run.
 let private jumpAfterSlot ins bld target =
@@ -1124,7 +1148,7 @@ let private branchIf ins bld cond target =
   let taken = tmpVar bld 1<rt>
   append bld { taken := cond }
   runDelaySlot ins bld
-  append bld { AST.intercjmp taken target (pastSlot ins) }
+  append bld { AST.intercjmp taken target (pastSlot ins bld) }
 
 /// An annulling branch on a condition, which runs its delay slot only when
 /// it takes its target: the taken path runs the slot and goes to the target,
@@ -1140,7 +1164,7 @@ let private branchAnnulIf ins bld cond target =
   append bld {
     AST.interjmp target InterJmpKind.Base
     AST.lmark lblNotTaken
-    AST.interjmp (pastSlot ins) InterJmpKind.Base
+    AST.interjmp (pastSlot ins bld) InterJmpKind.Base
   }
 
 /// <summary>
@@ -1153,12 +1177,12 @@ let private branchAnnulIf ins bld cond target =
 let branchTo (ins: Instruction) bld an cond taken =
   let annul = (AST.extract an 1<rt> 0 = AST.b1)
   if not ins.HasDelaySlot then
-    let target = if cond = AST.b1 then taken else pastSlot ins
+    let target = if cond = AST.b1 then taken else pastSlot ins bld
     append bld { AST.interjmp target InterJmpKind.Base }
   elif cond = AST.b1 then
     jumpAfterSlot ins bld taken
   elif cond = AST.b0 then
-    jumpAfterSlot ins bld (pastSlot ins)
+    jumpAfterSlot ins bld (pastSlot ins bld)
   elif annul then
     branchAnnulIf ins bld cond taken
   else
@@ -1187,15 +1211,15 @@ let private linkAround ins bld dst value =
     append bld { dst := value }
     runDelaySlot ins bld
   else
-    let link = tmpVar bld 64<rt>
+    let link = tmpVar bld (wordType bld)
     append bld { link := value }
     runDelaySlotOn ins bld (fun e -> if e = dst then link else e)
     append bld { dst := link }
 
 let branchpr ins bld =
   liftTransfer bld ins {
-    let oprSize = 64<rt>
-    let struct (src, label, an, _) = transFourOprs ins bld
+    let oprSize = wordType bld
+    let struct (src, _, an, _) = transFourOprs ins bld
     let branchCond =
       match ins.Opcode with
       | Opcode.BRZ -> (src == AST.num0 oprSize)
@@ -1205,7 +1229,7 @@ let branchpr ins bld =
       | Opcode.BRGZ -> (src ?> AST.num0 oprSize)
       | Opcode.BRGEZ -> (src ?>= AST.num0 oprSize)
       | _ -> raise InvalidOpcodeException
-    let jumpTarget = targetOf ins label
+    let jumpTarget = targetOf ins bld
     branchTo ins bld an branchCond jumpTarget
   }
 
@@ -1252,10 +1276,9 @@ let private branchiccCond (ins: Instruction) bld =
 
 let branchicc ins bld =
   liftTransfer bld ins {
-    let oprSize = 64<rt>
-    let struct (an, label) = transTwoOprs ins bld
+    let struct (an, _) = transTwoOprs ins bld
     let branchCond = branchiccCond ins bld
-    let jumpTarget = targetOf ins label
+    let jumpTarget = targetOf ins bld
     branchTo ins bld an branchCond jumpTarget
   }
 
@@ -1346,10 +1369,9 @@ let private branchpccCond (ins: Instruction) cc bld =
 
 let branchpcc ins bld =
   liftTransfer bld ins {
-    let oprSize = 64<rt>
-    let struct (cc, label, an, _) = transFourOprs ins bld
+    let struct (cc, _, an, _) = transFourOprs ins bld
     let branchCond = branchpccCond ins cc bld
-    let jumpTarget = targetOf ins label
+    let jumpTarget = targetOf ins bld
     branchTo ins bld an branchCond jumpTarget
   }
 
@@ -1367,10 +1389,9 @@ let private transferKind (ins: Instruction) =
 
 let call ins bld =
   liftTransfer bld ins {
-    let dst = transOneOpr ins bld
     let pc = regVar bld Register.PC
     linkAround ins bld (regVar bld Register.O7) pc
-    AST.interjmp (targetOf ins dst) (transferKind ins)
+    AST.interjmp (targetOf ins bld) (transferKind ins)
   }
 
 let casa ins bld =
@@ -1389,7 +1410,7 @@ let casa ins bld =
     AST.lmark lblL0
     AST.loadBE 32<rt> src := AST.extract dst 32<rt> 0
     AST.lmark lblEnd
-    dst := AST.zext 64<rt> old
+    dst := AST.zext (wordType bld) old
   }
 
 let casxa ins bld =
@@ -1595,7 +1616,7 @@ let faddq ins bld =
 
 let fbranchfcc ins bld =
   liftTransfer bld ins {
-    let struct (an, label) = transTwoOprs ins bld
+    let struct (an, _) = transTwoOprs ins bld
     let fsr = regVar bld Register.FSR
     let u = ((AST.extract fsr 2<rt> 10) == (numI32 3 2<rt>))
     let g = ((AST.extract fsr 2<rt> 10) == (numI32 2 2<rt>))
@@ -1620,28 +1641,19 @@ let fbranchfcc ins bld =
       | Opcode.FBULE -> (u .| l .| e)
       | Opcode.FBO -> (l .| e .| g)
       | _ -> raise InvalidOpcodeException
-    let jumpTarget = targetOf ins label
+    let jumpTarget = targetOf ins bld
     branchTo ins bld an branchCond jumpTarget
   }
 
 let fbranchpfcc ins bld =
   liftTransfer bld ins {
-    let struct (cc, label, an, _) = transFourOprs ins bld
+    let struct (cc, _, an, _) = transFourOprs ins bld
     let fsr = regVar bld Register.FSR
-    let fcc0 = getCCVar bld ConditionCode.Fcc0
-    let fcc1 = getCCVar bld ConditionCode.Fcc1
-    let fcc2 = getCCVar bld ConditionCode.Fcc2
-    let fcc3 = getCCVar bld ConditionCode.Fcc3
-    let pos =
-      if (cc = fcc0) then 10
-      elif (cc = fcc1) then 32
-      elif (cc = fcc2) then 34
-      elif (cc = fcc3) then 36
-      else raise InvalidOperandException
-    let u = ((AST.extract fsr 2<rt> pos) == (numI32 3 2<rt>))
-    let g = ((AST.extract fsr 2<rt> pos) == (numI32 2 2<rt>))
-    let l = ((AST.extract fsr 2<rt> pos) == (numI32 1 2<rt>))
-    let e = ((AST.extract fsr 2<rt> pos) == (numI32 0 2<rt>))
+    let field = readFcc fsr (fccPosition bld cc)
+    let u = field == numI32 3 2<rt>
+    let g = field == numI32 2 2<rt>
+    let l = field == numI32 1 2<rt>
+    let e = field == numI32 0 2<rt>
     let branchCond =
       match ins.Opcode with
       | Opcode.FBPA -> AST.b1
@@ -1661,7 +1673,7 @@ let fbranchpfcc ins bld =
       | Opcode.FBPULE -> (u .| l .| e)
       | Opcode.FBPO -> (l .| e .| g)
       | _ -> raise InvalidOpcodeException
-    let jumpTarget = targetOf ins label
+    let jumpTarget = targetOf ins bld
     branchTo ins bld an branchCond jumpTarget
   }
 
@@ -1910,19 +1922,8 @@ let fmovqcc ins bld =
 
 let fmovfscc ins bld =
   let struct (cc, fsrc, fdst) = transThreeOprs ins bld
-  let fsr = regVar bld Register.FSR
-  let pos =
-    if (cc = getCCVar bld ConditionCode.Fcc0) then 10
-    elif (cc = getCCVar bld ConditionCode.Fcc1) then 32
-    elif (cc = getCCVar bld ConditionCode.Fcc2) then 34
-    elif (cc = getCCVar bld ConditionCode.Fcc3) then 36
-    else raise InvalidRegisterException
-  let fsr0 = AST.extract fsr 1<rt> pos
-  let fsr1 = AST.extract fsr 1<rt> (pos + 1)
-  let e = (fsr1 == AST.b0) .& (fsr0 == AST.b0)
-  let l = (fsr1 == AST.b0) .& (fsr0 == AST.b1)
-  let g = (fsr1 == AST.b1) .& (fsr0 == AST.b0)
-  let u = (fsr1 == AST.b1) .& (fsr0 == AST.b1)
+  let pos = fccMovePosition bld cc
+  let struct (e, l, g, u) = fccFlags bld pos
   let cond =
     match ins.Opcode with
     | Opcode.FMOVFsA -> AST.b1
@@ -2032,7 +2033,7 @@ let fmovfqcc ins bld =
 let fmovrs ins bld =
   lift bld ins {
     let struct (src, fsrc, fdst) = transThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     match ins.Opcode with
     | Opcode.FMOVRsZ ->
       fdst := AST.ite (src == AST.num0 oprSize) (fsrc) (fdst)
@@ -2053,7 +2054,7 @@ let fmovrs ins bld =
 let fmovrd ins bld =
   lift bld ins {
     let struct (src, fsrc, fdst) = transThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     let cond =
       match ins.Opcode with
       | Opcode.FMOVRdZ -> src == AST.num0 oprSize
@@ -2074,7 +2075,7 @@ let fmovrd ins bld =
 let fmovrq ins bld =
   lift bld ins {
     let struct (src, fsrc, fdst) = transThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     let cond =
       match ins.Opcode with
       | Opcode.FMOVRqZ -> src == AST.num0 oprSize
@@ -2847,11 +2848,14 @@ let fitoq ins bld =
 let jmpl ins bld =
   liftTransfer bld ins {
     let struct (addr, dst) = transAddrThreeOprs ins bld
-    let target = tmpVar bld 64<rt>
+    let target = tmpVar bld (wordType bld)
     target := addr
     linkAround ins bld dst (regVar bld Register.PC)
     AST.interjmp target (transferKind ins)
   }
+
+let private addrAt addr offset =
+  addr .+ numI64 offset (Expr.typeOf addr)
 
 let ldf ins bld =
   lift bld ins {
@@ -2868,7 +2872,7 @@ let ldf ins bld =
       let op0 = tmpVar bld oprSize
       let op1 = tmpVar bld oprSize
       op0 := (AST.loadBE oprSize addr)
-      op1 := (AST.loadBE oprSize (addr .+ numI64 8L 64<rt>))
+      op1 := (AST.loadBE oprSize (addrAt addr 8L))
       setQFloatOp bld dst op0 op1
     | Opcode.LDFSR ->
       (AST.extract dst 32<rt> 0) :=
@@ -2899,8 +2903,8 @@ let private blockDFloatRegs bld baseReg =
 /// commit, 0xf0/0xf1 primary/secondary), for which stda/ldda move a whole
 /// eight-register float block rather than a single doubleword.
 let private isBlockAsi asi =
-  (asi == numI64 0xf0L 64<rt>) .| (asi == numI64 0xf1L 64<rt>)
-  .| (asi == numI64 0xe0L 64<rt>) .| (asi == numI64 0xe1L 64<rt>)
+  let matches value = asi == numI32 value (Expr.typeOf asi)
+  matches 0xf0 .| matches 0xf1 .| matches 0xe0 .| matches 0xe1
 
 /// Loads a float block or a single doubleword, as the ASI selects.
 let private ldfaWide bld addr asiVal dst oprSize =
@@ -2918,7 +2922,7 @@ let private ldfaWide bld addr asiVal dst oprSize =
     blockDFloatRegs bld dst
     |> List.iteri (fun i reg ->
       append bld {
-        op := AST.loadBE 64<rt> (addr .+ numI64 (int64 (8 * i)) 64<rt>)
+        op := AST.loadBE 64<rt> (addrAt addr (int64 (8 * i)))
       }
       setDFloatOp bld reg op)
     append bld {
@@ -2947,16 +2951,27 @@ let ldfa ins bld =
       let op0 = tmpVar bld oprSize
       let op1 = tmpVar bld oprSize
       op0 := (AST.loadBE oprSize addr)
-      op1 := (AST.loadBE oprSize (addr .+ numI64 8L 64<rt>))
+      op1 := (AST.loadBE oprSize (addrAt addr 8L))
       setQFloatOp bld dst op0 op1
     | _ ->
       raise InvalidOpcodeException
   }
 
+/// Loads a doubleword before either register can change the base address.
+let private loadRegisterPair bld addr dst =
+  let next = regVar bld (getNextReg bld dst)
+  let value = tmpVar bld 64<rt>
+  let size = wordType bld
+  append bld {
+    value := AST.loadBE 64<rt> addr
+    dst := AST.zext size (AST.extract value 32<rt> 32)
+    next := AST.zext size (AST.xtlo 32<rt> value)
+  }
+
 let ld ins bld =
   lift bld ins {
     let struct (addr, dst) = transAddrThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     match ins.Opcode with
     | Opcode.LDSB ->
       dst := (AST.sext oprSize (AST.loadBE 8<rt> addr))
@@ -2973,16 +2988,7 @@ let ld ins bld =
     | Opcode.LDX ->
       dst := AST.loadBE oprSize addr
     | Opcode.LDD ->
-      if (dst = regVar bld Register.G0) then
-        let nxt = regVar bld Register.G1
-        nxt := (AST.zext oprSize (AST.extract
-          (AST.loadBE oprSize addr) 32<rt> 0))
-      else
-        let nxt = regVar bld (getNextReg bld dst)
-        dst := (AST.zext oprSize (AST.extract
-          (AST.loadBE oprSize addr) 32<rt> 32))
-        nxt := (AST.zext oprSize (AST.extract
-          (AST.loadBE oprSize addr) 32<rt> 0))
+      loadRegisterPair bld addr dst
     | _ ->
       raise InvalidOpcodeException
   }
@@ -2990,7 +2996,7 @@ let ld ins bld =
 let lda ins bld =
   lift bld ins {
     let struct (src, src1, _asi, dst) = transFourOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     (* operands are (Rs1, Rs2, ASI, Rd): the effective address is Rs1 + Rs2; the
        ASI only selects the address space (all user ASIs map to primary memory
        here), so it is never part of the address. *)
@@ -3011,16 +3017,7 @@ let lda ins bld =
     | Opcode.LDXA ->
       dst := AST.loadBE oprSize addr
     | Opcode.LDDA ->
-      if (dst = regVar bld Register.G0) then
-        let nxt = regVar bld Register.G1
-        nxt := (AST.zext oprSize (AST.extract
-          (AST.loadBE oprSize addr) 32<rt> 0))
-      else
-        let nxt = regVar bld (getNextReg bld dst)
-        dst := (AST.zext oprSize (AST.extract
-          (AST.loadBE oprSize addr) 32<rt> 32))
-        nxt := (AST.zext oprSize (AST.extract
-          (AST.loadBE oprSize addr) 32<rt> 0))
+      loadRegisterPair bld addr dst
     | _ ->
       raise InvalidOpcodeException
   }
@@ -3028,7 +3025,7 @@ let lda ins bld =
 let ldstub ins bld =
   lift bld ins {
     let struct (addr, dst) = transAddrThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     let ea = tmpVar bld oprSize
     (* the address is fixed before rd changes: rd may be the base register *)
     ea := addr
@@ -3039,7 +3036,7 @@ let ldstub ins bld =
 let ldstuba ins bld =
   lift bld ins {
     let struct (src, src1, _asi, dst) = transFourOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     (* operands (Rs1, Rs2, ASI, Rd): address is Rs1 + Rs2; the ASI selects the
        address space only, so it is not part of the address. *)
     let addr = src .+ src1
@@ -3049,7 +3046,7 @@ let ldstuba ins bld =
 
 let membar ins bld = (* FIXME *)
   let mask = transOneOpr ins bld
-  let oprSize = 64<rt>
+  let oprSize = wordType bld
   let t1 = tmpVar bld oprSize
   lift bld ins {
     t1 := mask
@@ -3128,13 +3125,13 @@ let private movUnderIccCond (ins: Instruction) bld cc src dst =
 /// The two-bit floating-point condition code the operand selects.
 let private fccValue bld cc fsr =
   if cc = getCCVar bld ConditionCode.Fcc0 then
-    AST.extract fsr 2<rt> 10
+    readFcc fsr 10
   elif cc = getCCVar bld ConditionCode.Fcc1 then
-    AST.extract fsr 2<rt> 32
+    readFcc fsr 32
   elif cc = getCCVar bld ConditionCode.Fcc2 then
-    AST.extract fsr 2<rt> 34
+    readFcc fsr 34
   else
-    AST.extract fsr 2<rt> 36
+    readFcc fsr 36
 
 /// The condition a floating-point MOVcc tests, which is whether the
 /// comparison's answer is one of the ones the opcode names.
@@ -3193,7 +3190,7 @@ let movcc ins bld =
 
 let movr ins bld = (* TODO : check that destination is not g0*)
   let struct (src, src1, dst) = transThreeOprs ins bld
-  let oprSize = 64<rt>
+  let oprSize = wordType bld
   lift bld ins {
     match ins.Opcode with
     | Opcode.MOVRZ ->
@@ -3215,7 +3212,7 @@ let movr ins bld = (* TODO : check that destination is not g0*)
 let mulscc ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     let res = tmpVar bld oprSize
     let src32 = tmpVar bld 32<rt>
     let y = regVar bld Register.Y
@@ -3225,7 +3222,7 @@ let mulscc ins bld =
     src2 := AST.ite ((AST.extract y 1<rt> 0) == AST.b0)
                     (AST.num0 32<rt>)
                     (AST.extract src1 32<rt> 0)
-    res := AST.zext 64<rt> (src32 .+ src2)
+    res := AST.zext oprSize (src32 .+ src2)
     if (dst <> regVar bld Register.G0) then append bld { dst := res } else ()
     (AST.extract y 32<rt> 0) := AST.concat (AST.extract src 1<rt> 0)
       (AST.extract y 31<rt> 1)
@@ -3243,12 +3240,19 @@ let nop (ins: Instruction) bld =
   lift bld ins {
   }
 
-/// An implementation-dependent instruction: IMPDEP1 is where a CPU keeps its
-/// own extensions, such as the VIS operations this lifter does not model, and
-/// IMPDEP2 is reserved. Neither has a meaning the architecture defines.
+/// An instruction whose behavior this lifter cannot represent.
 let unsupported (ins: Instruction) bld =
   lift bld ins {
     AST.sideEffect UnsupportedInstruction
+  }
+
+/// Preserve the possible successors and delay slot of an unsupported branch.
+let unsupportedBranch ins bld =
+  liftTransfer bld ins {
+    let struct (_, _, annul, _) = transFourOprs ins bld
+    AST.sideEffect UnsupportedInstruction
+    let cond = AST.undef 1<rt> "unsupported branch condition"
+    branchTo ins bld annul cond (targetOf ins bld)
   }
 
 /// ILLTRAP raises an illegal instruction trap, whatever its operand says.
@@ -3260,50 +3264,46 @@ let illtrap (ins: Instruction) bld =
 let ``or`` ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     let res = tmpVar bld oprSize
     res := src .| src1
-    if (dst = regVar bld Register.G0) then append bld { dst := AST.num0 64<rt> }
-    else append bld { dst := res }
+    dst := res
   }
 
 let orcc ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     let res = tmpVar bld oprSize
     res := src .| src1
-    if (dst = regVar bld Register.G0) then append bld { dst := AST.num0 64<rt> }
-    else append bld { dst := res }
+    dst := res
     putCC bld (getConditionCodeLog res src src1)
   }
 
 let orn ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     let res = tmpVar bld oprSize
     res := (src .| AST.not (src1))
-    if (dst = regVar bld Register.G0) then append bld { dst := AST.num0 64<rt> }
-    else append bld { dst := res }
+    dst := res
   }
 
 let orncc ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     let res = tmpVar bld oprSize
     res := (src .| AST.not (src1))
-    if (dst = regVar bld Register.G0) then append bld { dst := AST.num0 64<rt> }
-    else append bld { dst := res }
+    dst := res
     putCC bld (getConditionCodeLog res src src1)
   }
 
 let popc ins bld =
   lift bld ins {
     let struct (src, dst) = transTwoOprs ins bld
-    let oprSize = 64<rt>
-    let max = numI32 (RegType.toBitWidth oprSize) 64<rt>
+    let oprSize = wordType bld
+    let max = numI32 (RegType.toBitWidth oprSize) oprSize
     let lblLoop = label bld "Loop"
     let lblExit = label bld "Exit"
     let lblLoopCond = label bld "LoopCond"
@@ -3323,13 +3323,13 @@ let popc ins bld =
 
 /// The address of the instruction, which RD %pc reads: the PC itself is the
 /// address of the transfer carrying a delay slot while the slot runs.
-let private pcOf (ins: Instruction) = numI64 (int64 ins.Address) 64<rt>
+let private pcOf (ins: Instruction) bld = numU64 ins.Address (wordType bld)
 
 let rd ins bld =
   lift bld ins {
     let struct (reg, dst) = transTwoOprs ins bld
     if reg = regVar bld Register.CCR then dst := ccByte bld
-    elif reg = regVar bld Register.PC then dst := pcOf ins
+    elif reg = regVar bld Register.PC then dst := pcOf ins bld
     else dst := reg
   }
 
@@ -3349,7 +3349,7 @@ let private inOutPairs =
 let restore ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
-    let result = tmpVar bld 64<rt>
+    let result = tmpVar bld (wordType bld)
     result := src .+ src1
     for i, o in inOutPairs do
       regVar bld o := regVar bld i
@@ -3364,17 +3364,17 @@ let restored (ins: Instruction) bld =
     let ow = regVar bld Register.OTHERWIN
     (* RESTORED: CANRESTORE += 1; then if OTHERWIN == 0 decrement CANSAVE, else
        decrement OTHERWIN. *)
-    cr := (cr .+ AST.num1 64<rt>)
+    cr := (cr .+ AST.num1 (wordType bld))
     let lblL0 = label bld "L0"
     let lblL1 = label bld "L1"
     let lblEnd = label bld "End"
-    let cond = (ow == AST.num0 64<rt>)
+    let cond = (ow == AST.num0 (wordType bld))
     AST.cjmp (cond) (AST.jmpDest lblL0) (AST.jmpDest lblL1)
     AST.lmark lblL0
-    cs := (cs .- AST.num1 64<rt>)
+    cs := (cs .- AST.num1 (wordType bld))
     AST.jmp (AST.jmpDest lblEnd)
     AST.lmark lblL1
-    ow := (ow .- AST.num1 64<rt>)
+    ow := (ow .- AST.num1 (wordType bld))
     AST.lmark lblEnd
   }
 
@@ -3432,7 +3432,7 @@ let private restoreAround ins bld =
 let ret ins bld =
   liftTransfer bld ins {
     let struct (src, src1) = transTwoOprs ins bld
-    let target = tmpVar bld 64<rt>
+    let target = tmpVar bld (wordType bld)
     target := src .+ src1
     restoreAround ins bld
     AST.interjmp target InterJmpKind.IsRet
@@ -3446,7 +3446,7 @@ let retry (ins: Instruction) bld =
 let save ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
-    let result = tmpVar bld 64<rt>
+    let result = tmpVar bld (wordType bld)
     result := src .+ src1
     AST.sideEffect SaveWindow
     for i, o in inOutPairs do
@@ -3520,9 +3520,9 @@ let setContext (ins: Instruction) bld =
 /// reads the call number from %g1 and the arguments from %o0..%o5.
 let tcc (ins: Instruction) bld =
   match ins.Operands with
-  | TwoOperands(_, OprImm n) when n = 0x6e ->
+  | TwoOperands(_, OprImm 0x6e) when wordType bld = 64<rt> ->
     getContext ins bld
-  | TwoOperands(_, OprImm n) when n = 0x6f ->
+  | TwoOperands(_, OprImm 0x6f) when wordType bld = 64<rt> ->
     setContext ins bld
   | _ ->
     lift bld ins {
@@ -3544,17 +3544,17 @@ let saved (ins: Instruction) bld =
     let ow = regVar bld Register.OTHERWIN
     (* SAVED: CANSAVE += 1; then if OTHERWIN == 0 decrement CANRESTORE, else
        decrement OTHERWIN. *)
-    cs := (cs .+ AST.num1 64<rt>)
+    cs := (cs .+ AST.num1 (wordType bld))
     let lblL0 = label bld "L0"
     let lblL1 = label bld "L1"
     let lblEnd = label bld "End"
-    let cond = (ow == AST.num0 64<rt>)
+    let cond = (ow == AST.num0 (wordType bld))
     AST.cjmp (cond) (AST.jmpDest lblL0) (AST.jmpDest lblL1)
     AST.lmark lblL0
-    cr := (cr .- AST.num1 64<rt>)
+    cr := (cr .- AST.num1 (wordType bld))
     AST.jmp (AST.jmpDest lblEnd)
     AST.lmark lblL1
-    ow := (ow .- AST.num1 64<rt>)
+    ow := (ow .- AST.num1 (wordType bld))
     AST.lmark lblEnd
   }
 
@@ -3568,15 +3568,8 @@ let sdiv ins bld =
     let dividend = tmpVar bld 64<rt>
     let quotient = tmpVar bld 64<rt>
     let y = regVar bld Register.Y
-    let lo = AST.extract quotient 32<rt> 0
-    (* Signed division with signed 32-bit saturation: the quotient is kept when
-       it fits a signed 32-bit value, else clamped to INT32_MIN/INT32_MAX by its
-       sign. SDIV (non-cc) leaves the condition codes untouched, like UDIV. *)
-    let saturated =
-      AST.ite ((AST.sext 64<rt> lo) == quotient) (AST.sext 64<rt> lo)
-        (AST.ite (AST.extract quotient 1<rt> 63 == AST.b1)
-                 (numU64 0xffffffff80000000UL 64<rt>)
-                 (numU64 0x7fffffffUL 64<rt>))
+    let struct (_, saturated) = signedDivResult quotient
+    let result = wordResult bld saturated
     divisor := AST.extract src1 32<rt> 0
     dividend := AST.concat (AST.extract y 32<rt> 0)
       (AST.extract src 32<rt> 0)
@@ -3590,14 +3583,14 @@ let sdiv ins bld =
         quotient := dividend ?/ (AST.sext 64<rt> divisor)
       else
         ()
-      dst := saturated
+      dst := result
       AST.jmp (AST.jmpDest lblEnd)
       AST.lmark lblL0
       AST.sideEffect (Exception DivideError)
       AST.lmark lblEnd
     else
       quotient := dividend ?/ (AST.sext 64<rt> divisor)
-      dst := saturated
+      dst := result
   }
 
 /// Signed 32-bit divide, setting the condition codes.
@@ -3612,6 +3605,7 @@ let sdivcc ins bld =
     let quotient = tmpVar bld 64<rt>
     let y = regVar bld Register.Y
     let struct (fits, saturated) = signedDivResult quotient
+    let result = wordResult bld saturated
     divisor := AST.extract src1 32<rt> 0
     dividend := AST.concat (AST.extract y 32<rt> 0)
       (AST.extract src 32<rt> 0)
@@ -3625,15 +3619,15 @@ let sdivcc ins bld =
         quotient := dividend ?/ (AST.sext 64<rt> divisor)
       else
         ()
-      dst := saturated
+      dst := result
       AST.jmp (AST.jmpDest lblEnd)
       AST.lmark lblL0
       AST.sideEffect (Exception DivideError)
       AST.lmark lblEnd
     else
       quotient := dividend ?/ (AST.sext 64<rt> divisor)
-      dst := saturated
-    setDivCC bld saturated (AST.not fits)
+      dst := result
+    setDivCC bld result (AST.not fits)
   }
 
 let sdivx ins bld =
@@ -3667,8 +3661,7 @@ let sethi ins bld =
   lift bld ins {
     let struct (imm, dst) = transTwoOprs ins bld
     if (dst <> regVar bld Register.G0) then
-      dst := AST.concat (AST.zext 32<rt> AST.b0)
-        (AST.extract imm 32<rt> 0)
+      dst := AST.zext (wordType bld) (AST.xtlo 32<rt> imm)
     else
       ()
   }
@@ -3677,56 +3670,49 @@ let sll ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
     if (dst = regVar bld Register.G0) then
-      dst := AST.num0 64<rt>
+      dst := AST.num0 (wordType bld)
     else
       (* the hardware masks the shift count -- 5 bits for the 32-bit form, 6 for
          the 64-bit -- and code (e.g. glibc's GNU-hash bloom filter) relies on
          it by passing an unmasked count, so mask here to match. *)
       match ins.Opcode with
       | Opcode.SLL ->
-        dst := AST.zext 64<rt> (AST.extract src 32<rt> 0
+        dst := AST.zext (wordType bld) (AST.extract src 32<rt> 0
           << (AST.extract src1 32<rt> 0 .& numI32 0x1f 32<rt>))
       | _ ->
         dst := src << (src1 .& numI64 0x3fL 64<rt>)
   }
 
-let smul ins bld =
+/// The upper half of the 64-bit product goes to Y even on SPARC32.
+let private multiplyWord ins bld extend setCC =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
-    let yreg = regVar bld Register.Y
-    if (dst = regVar bld Register.G0) then
-      dst := AST.num0 64<rt>
-    else
-      dst := (AST.sext 64<rt> (AST.extract src 32<rt> 0))
-        .* (AST.sext 64<rt> (AST.extract src1 32<rt> 0))
-      AST.extract yreg 64<rt> 0 := AST.zext 64<rt>
-        (AST.extract dst 32<rt> 32)
+    let size = wordType bld
+    let product = tmpVar bld 64<rt>
+    let y = regVar bld Register.Y
+    let operand e = extend 64<rt> (AST.xtlo 32<rt> e)
+    let result = wordResult bld product
+    product := operand src .* operand src1
+    y := AST.zext size (AST.extract product 32<rt> 32)
+    dst := result
+    if setCC then putCC bld (getConditionCodeMul result src src1)
+    else ()
   }
 
-let smulcc ins bld =
-  lift bld ins {
-    let struct (src, src1, dst) = transThreeOprs ins bld
-    let yreg = regVar bld Register.Y
-    if (dst = regVar bld Register.G0) then
-      dst := AST.num0 64<rt>
-    else
-      dst := (AST.sext 64<rt> (AST.extract src 32<rt> 0))
-        .* (AST.sext 64<rt> (AST.extract src1 32<rt> 0))
-      AST.extract yreg 64<rt> 0 := AST.zext 64<rt>
-        (AST.extract dst 32<rt> 32)
-      putCC bld (getConditionCodeMul dst src src1)
-  }
+let smul ins bld = multiplyWord ins bld AST.sext false
+
+let smulcc ins bld = multiplyWord ins bld AST.sext true
 
 let sra ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
     if (dst = regVar bld Register.G0) then
-      dst := AST.num0 64<rt>
+      dst := AST.num0 (wordType bld)
     else
       (* mask the shift count as the hardware does (5 bits / 6 bits). *)
       match ins.Opcode with
       | Opcode.SRA ->
-        dst := AST.sext 64<rt> (AST.extract src 32<rt> 0
+        dst := AST.sext (wordType bld) (AST.extract src 32<rt> 0
           ?>> (AST.extract src1 32<rt> 0 .& numI32 0x1f 32<rt>))
       | _ ->
         dst := src ?>> (src1 .& numI64 0x3fL 64<rt>)
@@ -3736,12 +3722,12 @@ let srl ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
     if (dst = regVar bld Register.G0) then
-      dst := AST.num0 64<rt>
+      dst := AST.num0 (wordType bld)
     else
       (* mask the shift count as the hardware does (5 bits / 6 bits). *)
       match ins.Opcode with
       | Opcode.SRL ->
-        dst := AST.zext 64<rt> (AST.extract src 32<rt> 0
+        dst := AST.zext (wordType bld) (AST.extract src 32<rt> 0
           >> (AST.extract src1 32<rt> 0 .& numI32 0x1f 32<rt>))
       | _ ->
         dst := src >> (src1 .& numI64 0x3fL 64<rt>)
@@ -3762,7 +3748,7 @@ let st ins bld =
     | Opcode.STD ->
       let nxt = regVar bld (getNextReg bld src)
       (AST.loadBE 32<rt> addr) := (AST.extract src 32<rt> 0)
-      (AST.loadBE 32<rt> (addr .+ numI64 4L 64<rt>)) :=
+      (AST.loadBE 32<rt> (addrAt addr 4L)) :=
         (AST.extract nxt 32<rt> 0)
     | _ ->
       raise InvalidOpcodeException
@@ -3788,7 +3774,7 @@ let sta ins bld =
     | Opcode.STDA ->
       let nxt = regVar bld (getNextReg bld src)
       (AST.loadBE 32<rt> addr) := (AST.extract src 32<rt> 0)
-      (AST.loadBE 32<rt> (addr .+ numI64 4L 64<rt>)) :=
+      (AST.loadBE 32<rt> (addrAt addr 4L)) :=
         (AST.extract nxt 32<rt> 0)
     | _ ->
       raise InvalidOpcodeException
@@ -3810,7 +3796,7 @@ let stf ins bld =
       let op1 = tmpVar bld oprSize
       getQFloatOp bld src op0 op1
       (AST.loadBE 64<rt> addr) := (AST.extract op0 64<rt> 0)
-      (AST.loadBE 64<rt> (addr .+ numI64 8L 64<rt>)) :=
+      (AST.loadBE 64<rt> (addrAt addr 8L)) :=
         (AST.extract op1 64<rt> 0)
     | Opcode.STFSR ->
       (AST.loadBE 32<rt> addr) := (AST.extract src 32<rt> 0)
@@ -3837,7 +3823,7 @@ let private stfaWide bld addr asiVal src oprSize =
     |> List.iteri (fun i reg ->
       getDFloatOp bld reg op
       append bld {
-        AST.loadBE 64<rt> (addr .+ numI64 (int64 (8 * i)) 64<rt>) := op
+        AST.loadBE 64<rt> (addrAt addr (int64 (8 * i))) := op
       })
     append bld {
       AST.jmp (AST.jmpDest lblEnd)
@@ -3868,7 +3854,7 @@ let stfa ins bld =
       let op1 = tmpVar bld oprSize
       getQFloatOp bld src op0 op1
       (AST.loadBE 64<rt> (addr)) := (AST.extract op0 64<rt> 0)
-      (AST.loadBE 64<rt> ((addr) .+ numI64 8L 64<rt>)) :=
+      (AST.loadBE 64<rt> (addrAt addr 8L)) :=
         (AST.extract op1 64<rt> 0)
     | _ ->
       raise InvalidOpcodeException
@@ -3877,53 +3863,49 @@ let stfa ins bld =
 let sub ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     let res = tmpVar bld oprSize
     res := src .- src1
-    if (dst = regVar bld Register.G0) then append bld { dst := AST.num0 64<rt> }
-    else append bld { dst := res }
+    dst := res
   }
 
 let subcc ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     let res = tmpVar bld oprSize
     res := src .- src1
     (* compute the flags from the original operands before writing dst: rd may
        alias rs1/rs2, and the V/C flags read the operands' sign bits, so writing
        dst first would feed the flag formula the result instead of the input. *)
     putCC bld (getConditionCodeSub res src src1)
-    if (dst = regVar bld Register.G0) then append bld { dst := AST.num0 64<rt> }
-    else append bld { dst := res }
+    dst := res
   }
 
 let subC ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     let res = tmpVar bld oprSize
-    res := src .- src1 .- AST.zext 64<rt> (ccFlag bld 0)
-    if (dst = regVar bld Register.G0) then append bld { dst := AST.num0 64<rt> }
-    else append bld { dst := res }
+    res := src .- src1 .- AST.zext oprSize (ccFlag bld 0)
+    dst := res
   }
 
 let subCcc ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     let res = tmpVar bld oprSize
-    res := src .- src1 .- AST.zext 64<rt> (ccFlag bld 0)
+    res := src .- src1 .- AST.zext oprSize (ccFlag bld 0)
     (* flags before dst: rd may alias an operand the V/C formula reads. *)
     putCC bld (getConditionCodeSub res src src1)
-    if (dst = regVar bld Register.G0) then append bld { dst := AST.num0 64<rt> }
-    else append bld { dst := res }
+    dst := res
   }
 
 let swap ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     let addr = tmpVar bld oprSize
     let tmp = tmpVar bld 32<rt>
     (* atomic exchange: load the memory word, write the old rd there, then move
@@ -3937,7 +3919,7 @@ let swap ins bld =
 let swapa ins bld =
   lift bld ins {
     let struct (src, src1, _asi, dst) = transFourOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     let addr = tmpVar bld oprSize
     let tmp = tmpVar bld 32<rt>
     (* operands (Rs1, Rs2, ASI, Rd): address is Rs1 + Rs2; the ASI selects the
@@ -3958,6 +3940,8 @@ let udiv ins bld =
     let dividend = tmpVar bld 64<rt>
     let quotient = tmpVar bld 64<rt>
     let y = regVar bld Register.Y
+    let struct (_, saturated) = unsignedDivResult quotient
+    let result = wordResult bld saturated
     divisor := AST.extract src1 32<rt> 0
     dividend := AST.concat (AST.extract y 32<rt> 0)
       (AST.extract src 32<rt> 0)
@@ -3971,18 +3955,14 @@ let udiv ins bld =
         quotient := dividend ./ (AST.zext 64<rt> divisor)
       else
         ()
-      dst := AST.ite ((AST.extract quotient 32<rt> 32) == AST.num0 32<rt>)
-        (AST.zext 64<rt> (AST.extract quotient 32<rt> 0))
-        (numU64 0xFFFFFFFFUL 64<rt>)
+      dst := result
       AST.jmp (AST.jmpDest lblEnd)
       AST.lmark lblL0
       AST.sideEffect (Exception DivideError)
       AST.lmark lblEnd
     else
       quotient := dividend ./ (AST.zext 64<rt> divisor)
-      dst := AST.ite ((AST.extract quotient 32<rt> 32) == AST.num0 32<rt>)
-        (AST.zext 64<rt> (AST.extract quotient 32<rt> 0))
-        (numU64 0xFFFFFFFFUL 64<rt>)
+      dst := result
   }
 
 /// Unsigned 32-bit divide, setting the condition codes.
@@ -3997,6 +3977,7 @@ let udivcc ins bld =
     let quotient = tmpVar bld 64<rt>
     let y = regVar bld Register.Y
     let struct (fits, saturated) = unsignedDivResult quotient
+    let result = wordResult bld saturated
     divisor := AST.extract src1 32<rt> 0
     dividend := AST.concat (AST.extract y 32<rt> 0)
       (AST.extract src 32<rt> 0)
@@ -4010,15 +3991,15 @@ let udivcc ins bld =
         quotient := dividend ./ (AST.zext 64<rt> divisor)
       else
         ()
-      dst := saturated
+      dst := result
       AST.jmp (AST.jmpDest lblEnd)
       AST.lmark lblL0
       AST.sideEffect (Exception DivideError)
       AST.lmark lblEnd
     else
       quotient := dividend ./ (AST.zext 64<rt> divisor)
-      dst := saturated
-    setDivCC bld saturated (AST.not fits)
+      dst := result
+    setDivCC bld result (AST.not fits)
   }
 
 let udivx ins bld =
@@ -4048,32 +4029,9 @@ let udivx ins bld =
         append bld { dst := src ./ src1 }
   }
 
-let umul ins bld =
-  lift bld ins {
-    let struct (src, src1, dst) = transThreeOprs ins bld
-    let yreg = regVar bld Register.Y
-    if (dst = regVar bld Register.G0) then
-      dst := AST.num0 64<rt>
-    else
-      dst := (AST.zext 64<rt> (AST.extract src 32<rt> 0))
-        .* (AST.zext 64<rt> (AST.extract src1 32<rt> 0))
-      AST.extract yreg 64<rt> 0 :=
-        AST.zext 64<rt> (AST.extract dst 32<rt> 32)
-  }
+let umul ins bld = multiplyWord ins bld AST.zext false
 
-let umulcc ins bld =
-  lift bld ins {
-    let struct (src, src1, dst) = transThreeOprs ins bld
-    let yreg = regVar bld Register.Y
-    if (dst = regVar bld Register.G0) then
-      dst := AST.num0 64<rt>
-    else
-      dst := (AST.zext 64<rt> (AST.extract src 32<rt> 0))
-        .* (AST.zext 64<rt> (AST.extract src1 32<rt> 0))
-      AST.extract yreg 64<rt> 0 :=
-        AST.zext 64<rt> (AST.extract dst 32<rt> 32)
-      putCC bld (getConditionCodeMul dst src src1)
-  }
+let umulcc ins bld = multiplyWord ins bld AST.zext true
 
 let wr ins bld =
   lift bld ins {
@@ -4082,7 +4040,7 @@ let wr ins bld =
     if reg = regVar bld Register.CCR then
       putCCBits bld (Array.init 8 (fun n -> AST.extract value 1<rt> n))
     elif reg = regVar bld Register.ASI then
-      append bld { reg := AST.zext 64<rt> (AST.extract value 8<rt> 0) }
+      reg := AST.zext (wordType bld) (AST.extract value 8<rt> 0)
     else
       append bld { reg := value }
   }
@@ -4090,41 +4048,37 @@ let wr ins bld =
 let xor ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     let res = tmpVar bld oprSize
     res := src <+> src1
-    if (dst = regVar bld Register.G0) then append bld { dst := AST.num0 64<rt> }
-    else append bld { dst := res }
+    dst := res
   }
 
 let xorcc ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     let res = tmpVar bld oprSize
     res := src <+> src1
-    if (dst = regVar bld Register.G0) then append bld { dst := AST.num0 64<rt> }
-    else append bld { dst := res }
+    dst := res
     putCC bld (getConditionCodeLog res src src1)
   }
 
 let xnor ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     let res = tmpVar bld oprSize
     res := src <+> AST.not (src1)
-    if (dst = regVar bld Register.G0) then append bld { dst := AST.num0 64<rt> }
-    else append bld { dst := res }
+    dst := res
   }
 
 let xnorcc ins bld =
   lift bld ins {
     let struct (src, src1, dst) = transThreeOprs ins bld
-    let oprSize = 64<rt>
+    let oprSize = wordType bld
     let res = tmpVar bld oprSize
     res := src <+> AST.not (src1)
-    if (dst = regVar bld Register.G0) then append bld { dst := AST.num0 64<rt> }
-    else append bld { dst := res }
+    dst := res
     putCC bld (getConditionCodeLog res src src1)
   }

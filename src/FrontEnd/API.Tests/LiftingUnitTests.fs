@@ -25,6 +25,7 @@
 namespace B2R2.FrontEnd.Tests
 
 open B2R2
+open B2R2.BinIR
 open B2R2.BinIR.LowUIR
 open B2R2.FrontEnd
 open B2R2.FrontEnd.BinFile
@@ -410,3 +411,59 @@ type LiftingUnitTests() =
         unit.DisasmInstruction(addr = 0UL)
       Assert.AreEqual<string>(expected, disasmOf Endian.Little)
       Assert.AreEqual<string>(expected, disasmOf Endian.Big)
+
+  [<TestMethod>]
+  [<DataRow("sparc32", "7FFFFFFF01000000", 0UL, 0xFFFFFFFCUL, 8UL)>]
+  [<DataRow("sparc32", "1280000001000000", 0xFFFFFFFCUL, 0xFFFFFFFCUL, 4UL)>]
+  [<DataRow("sparc64", "1280000001000000", 0xFFFFFFFCUL,
+            0xFFFFFFFCUL, 0x100000004UL)>]
+  member _.``[LiftingUnit] SPARC targets agree``(isa, hex, pc, dst, next) =
+    let isa = ISA(isa: string)
+    let bytes = ByteArray.ofHexString hex
+    let lu = BinHandle.LoadRawImage(bytes, isa).NewLiftingUnit()
+    let ins = lu.ParseInstruction(System.ReadOnlySpan bytes, pc)
+    let number (value: Addr) =
+      BitVector(value, WordSize.toRegType isa.WordSize) |> AST.num
+    Assert.AreEqual<bool * Addr>((true, dst), ins.DirectBranchTarget())
+    CollectionAssert.AreEqual([| next; dst |], ins.GetNextInstrAddrs())
+    match lu.LiftInstruction ins |> Array.last with
+    | InterJmp(Target = target) ->
+      Assert.AreEqual<Expr>(number dst, target)
+    | InterCJmp(TrueTarget = taken; FalseTarget = fallThrough) ->
+      Assert.AreEqual<Expr>(number dst, taken)
+      Assert.AreEqual<Expr>(number next, fallThrough)
+    | stmt ->
+      Assert.Fail($"Expected a branch, got {stmt}")
+
+  [<TestMethod>]
+  [<DataRow("85703FFF", false)>] (* popc -1, %g2 *)
+  [<DataRow("83A80A22", false)>] (* fcmps %fcc1, %f0, %f2 *)
+  [<DataRow("85784403", false)>] (* movrz %g1, %g3, %g2 *)
+  [<DataRow("1260000382006001", true)>] (* bne,pn %xcc, .+12; add %g1, 1, %g1 *)
+  [<DataRow("0AC0400382006001", true)>] (* brnz %g1, .+12; add %g1, 1, %g1 *)
+  member _.``[LiftingUnit] SPARC32 rejects wide state``(hex, branch) =
+    let bytes = ByteArray.ofHexString hex
+    let lift name =
+      let lu = BinHandle.LoadRawImage(bytes, ISA(name: string)).NewLiftingUnit()
+      lu.LiftInstruction 0UL
+    let marker = AST.sideEffect UnsupportedInstruction
+    let stmts = lift "sparc32"
+    Assert.AreEqual<bool>(true, Array.contains marker stmts)
+    Assert.AreEqual<bool>(false, lift "sparc64" |> Array.contains marker)
+    if branch then
+      let number (value: Addr) = BitVector(value, 32<rt>) |> AST.num
+      let slotRan =
+        stmts
+        |> Array.exists (function
+          | Put(Dst = Var(Name = "g1")) -> true
+          | _ -> false)
+      Assert.AreEqual<bool>(true, slotRan)
+      match Array.last stmts with
+      | InterCJmp(TrueTarget = taken; FalseTarget = fallThrough) ->
+        Assert.AreEqual<Expr>(number 12UL, taken)
+        Assert.AreEqual<Expr>(number 8UL, fallThrough)
+      | stmt ->
+        Assert.Fail($"Expected a conditional branch, got {stmt}")
+    else
+      Assert.AreEqual(3, stmts.Length)
+      Assert.AreEqual<Stmt>(marker, stmts[1])

@@ -29,7 +29,7 @@ open B2R2
 open B2R2.FrontEnd.BinLifter
 
 /// Represents a parser for SPARC instructions.
-type Parser(reader) =
+type Parser(wordSize, reader) =
   let lifter =
     { new ILiftable with
         member _.Lift(ins, builder) = Lifter.translate ins builder
@@ -41,14 +41,18 @@ type Parser(reader) =
   let withDelaySlot (ins: Instruction) (span: ByteSpan) =
     let rest = span.Slice(int ins.Length)
     if ins.HasDelaySlot && not rest.IsEmpty then
-      let slotAddr = ins.Address + uint64 ins.Length
       try
-        ins.DelaySlot <- Some(ParsingMain.parse lifter rest reader slotAddr)
+        let slotAddr = ins.NextAddress
+        let slot = ParsingMain.parse lifter rest reader wordSize slotAddr
+        ins.DelaySlot <- Some slot
       with e when not (Terminator.isCritical e) ->
         ins.HasUndecodableSlot <- true
     else
       ()
     ins
+
+  /// Creates a parser for SPARC's default address width.
+  new(reader) = Parser(WordSize.Bit64, reader)
 
   interface IInstructionParsable with
     member _.MaxInstructionSize = 4
@@ -57,8 +61,8 @@ type Parser(reader) =
 
     member _.Parse(span: ByteSpan, addr) =
       try
-        withDelaySlot (ParsingMain.parse lifter span reader addr) span
-        :> IInstruction
+        let ins = ParsingMain.parse lifter span reader wordSize addr
+        withDelaySlot ins span :> IInstruction
       with e when not (Terminator.isCritical e) ->
         raise ParsingFailureException
 

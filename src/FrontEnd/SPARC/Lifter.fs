@@ -40,6 +40,51 @@ let private requireDelaySlot (ins: Instruction) (bld: ILowUIRBuilder) =
   else
     ()
 
+let private usesWideCondition (ins: Instruction) =
+  match ins.Opcode with
+  (* Always and never conditions do not read their condition-code field. *)
+  | Opcode.BPA | Opcode.BPN | Opcode.FBPA | Opcode.FBPN | Opcode.TN
+  | Opcode.MOVA | Opcode.MOVN | Opcode.MOVFA | Opcode.MOVFN
+  | Opcode.FMOVsA | Opcode.FMOVsN | Opcode.FMOVdA | Opcode.FMOVdN
+  | Opcode.FMOVqA | Opcode.FMOVqN | Opcode.FMOVFsA | Opcode.FMOVFsN
+  | Opcode.FMOVFdA | Opcode.FMOVFdN | Opcode.FMOVFqA | Opcode.FMOVFqN ->
+    false
+  | _ ->
+    match ins.Operands with
+    | TwoOperands(OprCC cc, _)
+    | ThreeOperands(OprCC cc, _, _)
+    | FourOperands(OprCC cc, _, _, _) ->
+      match cc with
+      | ConditionCode.Xcc | ConditionCode.Fcc1 | ConditionCode.Fcc2
+      | ConditionCode.Fcc3 -> true
+      | _ -> false
+    | _ ->
+      false
+
+/// Whether the instruction uses 64-bit state beyond the sparc32 model.
+let private requiresWideState (ins: Instruction) =
+  match ins.Opcode with
+  | Opcode.CASXA | Opcode.LDX | Opcode.LDXA | Opcode.LDXFSR | Opcode.STX
+  | Opcode.STXA | Opcode.STXFSR | Opcode.MULX | Opcode.SDIVX | Opcode.UDIVX
+  | Opcode.SLLX | Opcode.SRAX | Opcode.SRLX | Opcode.POPC | Opcode.RDTICK
+  | Opcode.RDCCR | Opcode.WRCCR
+  | Opcode.BRZ | Opcode.BRLEZ | Opcode.BRLZ | Opcode.BRNZ | Opcode.BRGZ
+  | Opcode.BRGEZ | Opcode.MOVRZ | Opcode.MOVRLEZ | Opcode.MOVRLZ
+  | Opcode.MOVRNZ | Opcode.MOVRGZ | Opcode.MOVRGEZ
+  | Opcode.FMOVRsZ | Opcode.FMOVRsLEZ | Opcode.FMOVRsLZ | Opcode.FMOVRsNZ
+  | Opcode.FMOVRsGZ | Opcode.FMOVRsGEZ | Opcode.FMOVRdZ | Opcode.FMOVRdLEZ
+  | Opcode.FMOVRdLZ | Opcode.FMOVRdNZ | Opcode.FMOVRdGZ | Opcode.FMOVRdGEZ
+  | Opcode.FMOVRqZ | Opcode.FMOVRqLEZ | Opcode.FMOVRqLZ | Opcode.FMOVRqNZ
+  | Opcode.FMOVRqGZ | Opcode.FMOVRqGEZ ->
+    true
+  | Opcode.TA ->
+    (* Linux sparc64 context traps use a 64-bit register layout. *)
+    match ins.Operands with
+    | TwoOperands(_, OprImm(0x6e | 0x6f)) -> true
+    | _ -> false
+  | _ ->
+    usesWideCondition ins
+
 let private translateOpcode (ins: Instruction) bld =
   match ins.Opcode with
   | Opcode.ADD ->
@@ -402,6 +447,9 @@ let private translateOpcode (ins: Instruction) bld =
 /// MissingDelaySlotException): without the slot it would transfer without
 /// running the instruction it must run first.
 /// </summary>
-let translate (ins: Instruction) bld =
+let translate (ins: Instruction) (bld: ILowUIRBuilder) =
   requireDelaySlot ins bld
-  translateOpcode ins bld
+  if bld.RegType = 32<rt> && requiresWideState ins then
+    if ins.HasDelaySlot then unsupportedBranch ins bld else unsupported ins bld
+  else
+    translateOpcode ins bld

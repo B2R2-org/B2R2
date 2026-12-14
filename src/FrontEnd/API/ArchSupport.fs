@@ -97,7 +97,7 @@ module ArchSupport =
     | RISCV ->
       RISCV.Parser(isa, reader) :> IInstructionParsable
     | SPARC ->
-      SPARC.Parser(reader) :> IInstructionParsable
+      SPARC.Parser(isa.WordSize, reader) :> IInstructionParsable
     | PARISC ->
       PARISC.Parser(isa, reader) :> IInstructionParsable
     | M68K ->

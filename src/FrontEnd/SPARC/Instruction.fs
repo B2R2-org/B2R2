@@ -28,7 +28,9 @@ open B2R2
 open B2R2.FrontEnd.BinLifter
 
 /// Represents an instruction for SPARC.
-type Instruction internal(addr, numBytes, op, opr, lifter: ILiftable) =
+type Instruction internal(addr, numBytes, op, opr, wordSize, lifter) =
+
+  let lifter: ILiftable = lifter
 
   let mutable delaySlot: Instruction option = None
 
@@ -79,17 +81,21 @@ type Instruction internal(addr, numBytes, op, opr, lifter: ILiftable) =
 
   let isBranch () = isTransfer () && not (isBranchNever ())
 
-  let tryGetTarget () =
-    if isBranch () then
-      match opr with
-      | OneOperand(OprAddr disp)
-      | TwoOperands(_, OprAddr disp)
-      | FourOperands(_, OprAddr disp, _, _) ->
-        ValueSome(addr + uint64 (int64 disp))
-      | _ ->
-        ValueNone
-    else
+  let addressAt offset =
+    let address = addr + offset
+    if wordSize = WordSize.Bit32 then uint64 (uint32 address) else address
+
+  let relativeTarget () =
+    match opr with
+    | OneOperand(OprAddr disp)
+    | TwoOperands(_, OprAddr disp)
+    | FourOperands(_, OprAddr disp, _, _) ->
+      ValueSome(addressAt (uint64 (int64 disp)))
+    | _ ->
       ValueNone
+
+  let tryGetTarget () =
+    if isBranch () then relativeTarget () else ValueNone
 
   let isBranchAlways () =
     match op with
@@ -187,13 +193,22 @@ type Instruction internal(addr, numBytes, op, opr, lifter: ILiftable) =
   (* A transfer goes on past its delay slot, which it runs on that way unless
      it annuls it, and so does a branch that never branches. *)
   let fallThrough () =
-    if isTransfer () then addr + 8UL else addr + uint64 numBytes
+    if isTransfer () then addressAt 8UL else addressAt (uint64 numBytes)
 
   /// Address of this instruction.
   member _.Address with get(): Addr = addr
 
   /// Length of this instruction in bytes.
   member _.Length with get(): uint32 = numBytes
+
+  /// The address immediately after the instruction word, including wrapping.
+  member internal _.NextAddress = addressAt (uint64 numBytes)
+
+  /// The address after the instruction and any delay slot.
+  member internal _.FallThroughAddress = fallThrough ()
+
+  /// The address encoded by a PC-relative displacement, before any condition.
+  member internal _.RelativeTarget = relativeTarget ()
 
   /// Opcode.
   member _.Opcode with get(): Opcode = op
