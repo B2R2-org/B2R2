@@ -80,3 +80,34 @@ type LauncherTests() =
     BitConverter.GetBytes(8u).CopyTo(bytes, interp + 4) (* SHT_NOBITS *)
     withFile bytes (fun path ->
       Assert.AreEqual<int>(0, Launcher.handleCommands "disasm" [| path |]))
+
+  [<TestMethod>]
+  member _.``Binexport writes the export beside the binary``() =
+    withFile (readELFFixture "elf_x64_exec") (fun path ->
+      let output = path + ".BinExport"
+      try
+        let exitCode = Launcher.handleCommands "binexport" [| path |]
+        Assert.AreEqual<int>(0, exitCode)
+        Assert.AreEqual<byte>(0x0auy, (File.ReadAllBytes output)[0])
+      finally
+        File.Delete output)
+
+  [<TestMethod>]
+  member _.``Binexport writes the export where -o says``() =
+    withFile (readELFFixture "elf_x64_exec") (fun path ->
+      let output = Path.GetTempFileName()
+      try
+        let args = [| "-o"; output; path |]
+        Assert.AreEqual<int>(0, Launcher.handleCommands "binexport" args)
+        Assert.AreEqual<byte>(0x0auy, (File.ReadAllBytes output)[0])
+        Assert.AreEqual<bool>(false, File.Exists(path + ".BinExport"))
+      finally
+        File.Delete output)
+
+  /// One output path cannot hold the exports of two binaries.
+  [<TestMethod>]
+  member _.``Binexport takes -o only along with a single binary``() =
+    withFile [| 0xc3uy |] (fun a ->
+      withFile [| 0xc3uy |] (fun b ->
+        let args = [| "-o"; "a.BinExport"; a; b |]
+        Assert.AreEqual<int>(1, Launcher.handleCommands "binexport" args)))
