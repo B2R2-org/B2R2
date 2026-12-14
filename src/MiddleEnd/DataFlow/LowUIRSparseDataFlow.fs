@@ -998,6 +998,42 @@ module internal AnalysisCore = begin
           ()
     newlyUsed
 
+  /// Tells whether only a Put defines the given kind, as a store defines a
+  /// slot or a global, and a call that lets its callee write a slot defines
+  /// that slot.
+  let isPutKind = function
+    | Regular _ | Temporary _ -> true
+    | Memory | StackLocal _ | Global _ -> false
+
+  /// Checks if the call at the given vertex lets its callee write a slot that
+  /// is among the given kinds.
+  let clobbersAny state (kinds: HashSet<_>) v =
+    match tryGetCallClobbers state v with
+    | Some(_, offsets) -> offsets |> Array.exists (StackLocal >> kinds.Contains)
+    | None -> false
+
+  /// Checks if the given vertex defines any of the given kinds, as
+  /// getDefinedVarKinds would tell, without collecting what it defines. What
+  /// its stores and its call define, which the stack pointer propagation
+  /// tells, matters only if the given flag says that the kinds hold a slot or
+  /// a global.
+  let definesAny (state: State<_>) (kinds: HashSet<_>) readsMemory v =
+    let stmts = state.GetStmtInfos v
+    let mutable found = false
+    let mutable i = 0
+    while not found && i < stmts.Length do
+      match stmts[i] with
+      | Put(Dst = dst), _ ->
+        found <- kinds.Contains(VarKind.ofIRExpr dst)
+      | Store(Addr = addr), pp when readsMemory ->
+        match tryGetMemoryVarKind state pp addr with
+        | Some kind -> found <- kinds.Contains kind
+        | None -> ()
+      | _ ->
+        ()
+      i <- i + 1
+    found || (readsMemory && clobbersAny state kinds v)
+
   /// Maps each vertex to the insertion points whose inverse dominance frontier
   /// it belongs to, so that a newly placed phi node only wakes up the insertion
   /// points that can possibly need another one.
@@ -1042,8 +1078,9 @@ module internal AnalysisCore = begin
     (* A first read can require phis at old joins. Seed the same worklist
        with the dominance frontiers of the definitions we skipped before. *)
     if newlyUsed.Count > 0 then
+      let readsMemory = not (Seq.forall isPutKind newlyUsed)
       for v in g.Vertices do
-        if newlyUsed.Overlaps(getDefinedVarKinds memo state v) then
+        if definesAny state newlyUsed readsMemory v then
           candidates.UnionWith(dom.DominanceFrontier v)
         else
           ()

@@ -1282,6 +1282,40 @@ type DataFlowTests() =
     Assert.AreEqual<ConstantDomain.Lattice>(ConstantDomain.NotAConst, ecx)
 
   [<TestMethod>]
+  member _.``Sparse Data Flow reads late past a definition that left``() =
+    let brew =
+      [ "31c9" (* 00: xor ecx, ecx *)
+        "85d2" (* 02: test edx, edx *)
+        "7406" (* 04: je 0xc *)
+        "b905000000" (* 06: mov ecx, 5 *)
+        "c3" (* 0b: ret *)
+        "89c8" (* 0c: mov eax, ecx *)
+        "c3" (* 0e: ret *) ]
+      |> String.concat ""
+      |> Binaries.loadX64
+    let cfg = brew.Functions[0UL].CFG
+    let at addr =
+      cfg.FindVertexBy(fun b -> b.VData.Internals.PPoint.Address = addr)
+    let read = at 0xCUL
+    let preds = cfg.GetPredEdges read
+    cfg.RemoveVertex read
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    let dfa = cp :> IDataFlowComputable<_, _, _>
+    dfa.Compute cfg |> ignore
+    let def = at 0x6UL
+    cp.State.MarkVertexAsRemoval def
+    cfg.RemoveVertex def
+    let v = cfg.AddVertex read.VData
+    for e in preds do cfg.AddEdge(e.First, v, e.Label)
+    cp.State.MarkVertexAsPending v
+    dfa.Compute cfg |> ignore
+    (* The block at 0x6 put 5 in ecx before anything read it, and it has left
+       since, so the zero of 0x0 alone reaches the read that comes late. *)
+    let rcx = Regular(Register.toRegID Register.RCX)
+    let ecx = cp.State.GetAbsValueOfUse(ProgramPoint(0xCUL, 1), rcx)
+    Assert.AreEqual<ConstantDomain.Lattice>(mkConst 0u 64<rt>, ecx)
+
+  [<TestMethod>]
   member _.``Sparse Data Flow rejoins a grown operand in an instruction``() =
     let brew =
       [ "0010a0e3" (* 00: mov r1, #0 *)
