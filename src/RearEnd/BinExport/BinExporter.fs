@@ -1,0 +1,65 @@
+(*
+  B2R2 - the Next-Generation Reversing Platform
+
+  Copyright (c) SoftSec Lab. @ KAIST, since 2016
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+*)
+
+/// Provides the way to turn what B2R2 has recovered of a binary into an export
+/// of BinExport2.
+[<RequireQualifiedAccess>]
+module internal B2R2.RearEnd.BinExport.BinExporter
+
+open System.Collections.Generic
+open B2R2.FrontEnd.BinLifter
+open B2R2.MiddleEnd
+open B2R2.MiddleEnd.ControlFlowAnalysis
+open B2R2.MiddleEnd.ControlFlowGraph
+open B2R2.RearEnd.BinExport.BinExport2
+
+/// Returns the functions of the given brew that have code, sorted by address,
+/// each along with its disassembly-based CFG.
+let private collectCFGs (brew: BinaryBrew<_, _>) =
+  let wordSize = brew.BinHandle.File.ISA.WordSize
+  let builder = AsmWordDisasmBuilder(false, null, wordSize)
+  brew.Functions.Sequence
+  |> Seq.filter (fun fn -> not fn.IsExternal && not fn.CFG.IsEmpty)
+  |> Seq.sortBy (fun fn -> fn.EntryPoint)
+  |> Seq.map (fun fn -> fn.EntryPoint, DisasmCFG.create builder fn.CFG)
+  |> Seq.toArray
+
+let private instructionsOf (_, g: DisasmCFG) =
+  g.Vertices |> Array.collect (fun v -> v.VData.Internals.Instructions)
+
+/// Builds the export of what the given brew has recovered, with the given
+/// meta information.
+let build (brew: BinaryBrew<_, _>) meta =
+  let cfgs = collectCFGs brew
+  let entries = HashSet(cfgs |> Array.map fst)
+  let inss = cfgs |> Array.collect instructionsOf
+  let table = Instructions.build brew.BinHandle inss entries
+  let graphs = FlowGraphs.build table.Indices cfgs
+  { BinExport2.empty meta with
+      Expressions = table.Expressions
+      Operands = table.Operands
+      Mnemonics = table.Mnemonics
+      Instructions = table.Instructions
+      BasicBlocks = graphs.BasicBlocks
+      FlowGraphs = graphs.FlowGraphs }

@@ -8,10 +8,13 @@
     <Compile Include="ProtobufWriter.fs" />
     <Compile Include="BinExport2.fs" />
     <Compile Include="OperandTable.fs" />
+    <Compile Include="Instructions.fs" />
+    <Compile Include="FlowGraphs.fs" />
+    <Compile Include="BinExporter.fs" />
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\FrontEnd\API\B2R2.FrontEnd.API.fsproj" />
+    <ProjectReference Include="..\..\MiddleEnd\API\B2R2.MiddleEnd.API.fsproj" />
   </ItemGroup>
 
 </Project>
