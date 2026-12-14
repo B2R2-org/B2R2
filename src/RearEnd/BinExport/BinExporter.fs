@@ -35,16 +35,18 @@ open B2R2.MiddleEnd.ControlFlowAnalysis
 open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.RearEnd.BinExport.BinExport2
 
-/// Returns the functions of the given brew that have code, sorted by address,
-/// each along with its disassembly-based CFG.
-let private collectCFGs (brew: BinaryBrew<_, _>) =
-  let wordSize = brew.BinHandle.File.ISA.WordSize
-  let builder = AsmWordDisasmBuilder(false, null, wordSize)
+/// Returns the functions of the given brew that have code, sorted by address.
+let private functionsWithCode (brew: BinaryBrew<_, _>) =
   brew.Functions.Sequence
   |> Seq.filter (fun fn -> not fn.IsExternal && not fn.CFG.IsEmpty)
   |> Seq.sortBy (fun fn -> fn.EntryPoint)
-  |> Seq.map (fun fn -> fn.EntryPoint, DisasmCFG.create builder fn.CFG)
   |> Seq.toArray
+
+/// Returns the entry point of each given function along with its
+/// disassembly-based CFG.
+let private collectCFGs wordSize (fns: Function[]) =
+  let builder = AsmWordDisasmBuilder(false, null, wordSize)
+  fns |> Array.map (fun fn -> fn.EntryPoint, DisasmCFG.create builder fn.CFG)
 
 let private instructionsOf (_, g: DisasmCFG) =
   g.Vertices |> Array.collect (fun v -> v.VData.Internals.Instructions)
@@ -53,7 +55,8 @@ let private instructionsOf (_, g: DisasmCFG) =
 let build (brew: BinaryBrew<_, _>) =
   let file = brew.BinHandle.File
   let meta = Executable.meta file (DateTimeOffset.UtcNow.ToUnixTimeSeconds())
-  let cfgs = collectCFGs brew
+  let fns = functionsWithCode brew
+  let cfgs = collectCFGs file.ISA.WordSize fns
   let entries = HashSet(cfgs |> Array.map fst)
   let inss = cfgs |> Array.collect instructionsOf
   let calls = brew.Functions.Sequence |> Seq.toArray |> Calls.build
@@ -68,4 +71,5 @@ let build (brew: BinaryBrew<_, _>) =
       BasicBlocks = graphs.BasicBlocks
       FlowGraphs = graphs.FlowGraphs
       CallGraph = calls.CallGraph
-      Sections = Executable.sections file }
+      Sections = Executable.sections file
+      DataReferences = DataReferences.build file table.Indices fns }

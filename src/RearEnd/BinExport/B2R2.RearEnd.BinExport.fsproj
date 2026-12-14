@@ -12,6 +12,7 @@
     <Compile Include="FlowGraphs.fs" />
     <Compile Include="Calls.fs" />
     <Compile Include="Executable.fs" />
+    <Compile Include="DataReferences.fs" />
     <Compile Include="BinExporter.fs" />
   </ItemGroup>
 

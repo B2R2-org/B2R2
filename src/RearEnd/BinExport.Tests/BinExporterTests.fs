@@ -136,3 +136,18 @@ type BinExporterTests() =
            IsWritable = true
            IsExecutable = true } |]
     CollectionAssert.AreEqual(expected, export.Sections)
+
+  [<TestMethod>]
+  member _.``BinExporter writes the globals that instructions access``() =
+    let code =
+      [ "8b051a000000" (* 00: mov eax, [rip+0x1a] *)
+        "890518000000" (* 06: mov [rip+0x18], eax *)
+        "83051500000001" (* 0c: add dword [rip+0x15], 1 *)
+        "8b042500100000" (* 13: mov eax, [0x1000], which nothing maps *)
+        "c3" (* 1a: ret *)
+        String.replicate 0x15 "00" ]
+    let expected =
+      [| { InstructionIndex = 0; Address = 0x20UL }
+         { InstructionIndex = 1; Address = 0x24UL }
+         { InstructionIndex = 2; Address = 0x28UL } |]
+    CollectionAssert.AreEqual(expected, (exportOf code).DataReferences)
