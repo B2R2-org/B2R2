@@ -1132,23 +1132,10 @@ module internal AnalysisCore = begin
         let vp = { ProgramPoint = pp; VarKind = vk }
         Map.add vk vp ins) ins
 
-  let removeOldChains state useVp defVp =
-    match (state: State<_>).UseDefMap.TryGetValue useVp with
-    | true, prevDef when prevDef.ProgramPoint <> defVp.ProgramPoint ->
-      (* Erase the old def-use. *)
-      state.MutableDefUseMap[prevDef].Remove useVp |> ignore
-      (* Erase the old use-def which will be overwritten by the new def. *)
-      state.MutableUseDefMap.Remove useVp |> ignore
-    | _ ->
-      ()
-
   let updateDefUseChain state useVp defVp =
     match (state: State<_>).MutableDefUseMap.TryGetValue defVp with
     | false, _ -> state.MutableDefUseMap[defVp] <- HashSet [ useVp ]
     | true, uses -> uses.Add useVp |> ignore
-
-  let updateUseDefChain state useVp defVp =
-    (state: State<_>).MutableUseDefMap[useVp] <- defVp
 
   /// Gets a fake variable point for the given variable kind. This is used when
   /// there is no definition for the given variable kind (e.g., function
@@ -1215,9 +1202,14 @@ module internal AnalysisCore = begin
   let updateChains state vk (blk: BlockDefs) pp =
     let defVp = blk.Find(vk)
     let useVp = { ProgramPoint = pp; VarKind = vk }
-    removeOldChains state useVp defVp
-    updateDefUseChain state useVp defVp
-    updateUseDefChain state useVp defVp
+    match (state: State<_>).MutableUseDefMap.TryGetValue useVp with
+    | true, prev when prev = defVp ->
+      ()
+    | found, prev ->
+      if found then state.MutableDefUseMap[prev].Remove useVp |> ignore
+      else ()
+      updateDefUseChain state useVp defVp
+      state.MutableUseDefMap[useVp] <- defVp
 
   let updateWithExpr state blk (pp: ProgramPoint) expr =
     let onVarRead vk = updateChains state vk blk pp
@@ -1352,11 +1344,13 @@ module internal AnalysisCore = begin
 
   /// Queues a phi operand that the chains have just added or replaced, since
   /// the phi may belong to a vertex that has already run, and no flow is bound
-  /// to bring the operand in. The stack pointer propagation has already run
-  /// when the second pass of the chains adds operands, so it joins those on
-  /// its next run.
-  let enqueuePhiOperand (state: State<_>) phi def =
-    state.StackPointerSubState.PhiQueue.Enqueue((phi, def))
+  /// to bring the operand in. Address evaluation reads the address of a
+  /// load but never the value at that address, so a memory phi has no
+  /// operand to revisit in the stack pointer pass.
+  let enqueuePhiOperand (state: State<_>) (phi: VarPoint) def =
+    match phi.VarKind with
+    | StackLocal _ | Global _ -> ()
+    | _ -> state.StackPointerSubState.PhiQueue.Enqueue((phi, def))
     state.DomainSubState.PhiQueue.Enqueue((phi, def))
 
   let updatePhiWithPredecessor state inDefs pred incomingDef useSite =
