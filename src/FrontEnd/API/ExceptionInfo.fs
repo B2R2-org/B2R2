@@ -62,24 +62,16 @@ module internal HandlerTable =
   /// ranges are kept rather than rejected. The last landing pad wins when the
   /// exact same range shows up twice.
   let add (range: AddrRange) landingPad tbl =
-    IntervalMap.addOrReplace range (range, landingPad) tbl
+    IntervalMap.addOrReplace range landingPad tbl
 
   /// Returns the landing pad of the narrowest block covering the given address,
   /// which is the innermost one and hence the one that catches first at run
   /// time, or None when no block covers the address.
-  let tryFindTarget addr tbl =
-    match IntervalMap.findAll (AddrRange.singleton addr) tbl with
-    | [] ->
-      None
-    | candidates ->
-      candidates
-      |> List.minBy (fun (range: AddrRange, _) -> range.Max - range.Min)
-      |> snd
-      |> Some
+  let tryFindTarget addr tbl = IntervalMap.tryFindNarrowest addr tbl
 
   /// Returns every block range with its landing pad, ordered by range start.
   let toArray tbl =
-    IntervalMap.fold (fun acc _ pair -> pair :: acc) [] tbl
+    IntervalMap.fold (fun acc range pad -> (range, pad) :: acc) [] tbl
     |> List.rev
     |> List.toArray
 

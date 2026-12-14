@@ -184,6 +184,26 @@ and internal AddrIntervalTreeOps<'V> private() =
       elif k.Min > hi then false
       else overlaps lo hi r
 
+  /// Keep the best node so far, using Leaf for no match. Visiting ranges
+  /// in tree order lets the earlier start win ties without a second pass.
+  static let rec narrowest (addr: Addr) tree best =
+    match tree with
+    | Leaf ->
+      best
+    | Node(l, k, _, r, _, _, m) ->
+      if m < addr then
+        best
+      elif k.Min > addr then
+        narrowest addr l best
+      else
+        let best = narrowest addr l best
+        let best =
+          match best with
+          | _ when k.Max < addr -> best
+          | Node(range = w) when w.Max - w.Min <= k.Max - k.Min -> best
+          | _ -> tree
+        narrowest addr r best
+
   /// Collects the entries overlapping [lo, hi] in front of acc, in order.
   /// Visiting the right subtree first lets each entry be consed in place.
   static let rec collect (lo: Addr) (hi: Addr) tree acc =
@@ -258,6 +278,12 @@ and internal AddrIntervalTreeOps<'V> private() =
   /// Checks whether any range of the tree overlaps the given one.
   static member Overlaps(range: AddrRange, tree: AddrIntervalTree<'V>) =
     overlaps range.Min range.Max tree
+
+  /// Finds the value of the narrowest range containing the address.
+  static member TryFindNarrowest(addr, tree: AddrIntervalTree<'V>) =
+    match narrowest addr tree Leaf with
+    | Leaf -> None
+    | Node(value = v) -> Some v
 
   /// Finds every entry whose range overlaps the given one, in tree order.
   static member FindAll(range: AddrRange, tree: AddrIntervalTree<'V>) =

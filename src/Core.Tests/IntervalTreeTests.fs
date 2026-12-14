@@ -213,6 +213,24 @@ type IntervalTreeTests() =
     Assert.AreEqual<int>(2, IntervalSet.count removed)
 
   [<TestMethod>]
+  member _.``IntervalMap Test tryFindNarrowest``() =
+    let m =
+      mapOf
+        [ 12UL -- 16UL, 1
+          10UL -- 20UL, 2
+          10UL -- 14UL, 3
+          13UL -- 13UL, 4 ]
+    let find addr = IntervalMap.tryFindNarrowest addr m
+    Assert.AreEqual(None, find 9UL)
+    Assert.AreEqual(Some 3, find 10UL)
+    Assert.AreEqual(Some 4, find 13UL)
+    (* Equal widths favor the earlier start, even at the upper endpoint. *)
+    Assert.AreEqual(Some 3, find 14UL)
+    Assert.AreEqual(Some 1, find 15UL)
+    Assert.AreEqual(Some 2, find 20UL)
+    Assert.AreEqual(None, find 21UL)
+
+  [<TestMethod>]
   member _.``IntervalMap Test tryFindExactlyOneByMin``() =
     let find a m = IntervalMap.tryFindExactlyOneByMin a m
     let range1 = 0x100UL -- 0x1FFUL

@@ -64,6 +64,11 @@ module IntervalMap =
   [<CompiledName("Add")>]
   let add (i: AddrRange) v (IntervalMap m) = IntervalMap(Ops.Add(i, v, m))
 
+  /// Returns the value of the narrowest interval containing the address,
+  /// or None if no interval contains it. Ties favor the earlier start.
+  [<CompiledName("TryFindNarrowest")>]
+  let tryFindNarrowest addr (IntervalMap m) = Ops.TryFindNarrowest(addr, m)
+
   /// Finds all values whose intervals overlap with the given range, in the
   /// order of the map.
   [<CompiledName("FindAll")>]
