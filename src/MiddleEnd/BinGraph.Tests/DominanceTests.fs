@@ -1879,6 +1879,21 @@ type DominanceTests() =
       Assert.AreEqual<IVertex<string>>(expected, actual)
 
   [<TestMethod>]
+  [<DynamicData(nameof DominanceTests.TestData)>]
+  member _.``Dominance Frontier holds a vertex once``(t, domAlgo, dfAlgo) =
+    let g: IMutableDiGraph<int, int> = GraphFactory.create t
+    let root, a, b = g.AddVertex 1, g.AddVertex 2, g.AddVertex 3
+    g.AddEdge(root, a, 1)
+    g.AddEdge(a, root, 2)
+    g.AddEdge(root, b, 3)
+    g.AddEdge(b, root, 4)
+    let dom: IDominance<_> = DominanceFactory.create g domAlgo dfAlgo
+    (* Both edges back to the root put the root in its own frontier, the one
+       on the way up from a and the other on the way up from b. *)
+    let frontier = dom.DominanceFrontier root |> Seq.toArray
+    CollectionAssert.AreEqual([| root |], frontier)
+
+  [<TestMethod>]
   member _.``Depth-based search absorbs an inserted edge``() =
     (* Handing the incremental algorithm an edge it has not seen has to land
        it where a static algorithm lands on the whole graph. Every edge of

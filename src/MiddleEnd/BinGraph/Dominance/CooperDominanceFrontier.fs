@@ -30,25 +30,59 @@ open B2R2.MiddleEnd.BinGraph
 /// Represents the Cooper et al.'s dominance frontier algorithm presented in
 /// their paper "A Simple, Fast Dominance Algorithm", SPE 2001.
 type CooperDominanceFrontier<'V, 'E when 'V: equality and 'E: equality>() =
+  (* Collects the immediate dominator of every vertex once, as the runners ask
+     for them over and over. *)
+  let collectIDoms (vertices: IVertex<_>[]) (dom: IForwardDominance<_>) =
+    let idoms = Dictionary<IVertex<_>, IVertex<_> | null>(vertices.Length)
+    for v in vertices do idoms[v] <- dom.ImmediateDominator v
+    idoms
+
+  (* Counts the given predecessors that the roots reach. *)
+  let countReachables (reachables: HashSet<_>) (preds: IVertex<_>[]) =
+    let mutable n = 0
+    for p in preds do if reachables.Contains p then n <- n + 1 else ()
+    n
+
+  (* Adds the given join to the frontier of the given runner. A join reaches a
+     runner once from each of its predecessors whose way up passes there, and
+     it does so before any other join does, so comparing it with the last one
+     that the frontier holds keeps it there once. *)
+  let addToFrontier (frontiers: Dictionary<_, List<_>>) runner v =
+    match frontiers.TryGetValue runner with
+    | true, frontier ->
+      if obj.ReferenceEquals(frontier[frontier.Count - 1], v) then ()
+      else frontier.Add v
+    | false, _ ->
+      frontiers[runner] <- List [ v ]
+
+  (* Puts the given join in the frontier of every vertex on the way up the
+     dominator tree from the given predecessor of the join, short of the
+     immediate dominator of the join. *)
+  let walkUp frontiers (idoms: Dictionary<_, _>) pred idomV v =
+    let mutable runner = pred
+    while not (obj.ReferenceEquals(runner, idomV)) do
+      addToFrontier frontiers runner v
+      runner <- idoms[runner]
+
+  (* Only a vertex that a join lies past gets a frontier of its own, which
+     leaves most vertices of a graph without one. A vertex unreachable from
+     the roots has no dominance information, so the edges leaving it are not
+     real control flow and thus are ignored. *)
   let computeDF (g: IDiGraph<_, _>) dom =
-    let idom = (dom: IForwardDominance<_>).ImmediateDominator
-    let frontiers = Dictionary<IVertex<_>, HashSet<IVertex<_>>>()
+    let vertices = g.Vertices
+    let idoms = collectIDoms vertices dom
+    let frontiers = Dictionary<IVertex<_>, List<IVertex<_>>>()
     let roots = g.Roots
-    (* A vertex unreachable from the roots has no dominance information, so the
-       edges leaving it are not real control flow and thus are ignored. *)
     let reachables = GraphUtils.computeReachables g
-    for v in g.Vertices do frontiers[v] <- HashSet<IVertex<_>>()
-    for v in g.Vertices do
-      let preds = g.GetPreds v |> Array.filter (fun p -> reachables.Contains p)
-      let isJoin =
-        if Array.contains v roots then preds.Length > 0 else preds.Length > 1
+    for v in vertices do
+      let preds = g.GetPreds v
+      let n = countReachables reachables preds
+      let isJoin = if Array.contains v roots then n > 0 else n > 1
       if isJoin then
-        let idomV = idom v
+        let idomV = idoms[v]
         for p in preds do
-          let mutable runner = p
-          while runner <> idomV do
-            frontiers[runner].Add v |> ignore
-            runner <- idom runner
+          if reachables.Contains p then walkUp frontiers idoms p idomV v
+          else ()
       else
         ()
     frontiers
@@ -59,4 +93,6 @@ type CooperDominanceFrontier<'V, 'E when 'V: equality and 'E: equality>() =
       { new IDominanceFrontier<'V> with
           member _.DominanceFrontier(v) =
             GraphUtils.checkVertexInGraph g v
-            frontiers[v] }
+            match frontiers.TryGetValue v with
+            | true, frontier -> frontier
+            | false, _ -> Seq.empty }

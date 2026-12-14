@@ -68,7 +68,7 @@ type private LTDomInfo<'V when 'V: equality> =
 let private initDomInfo (g: IDiGraph<_, _>) =
   (* To reserve a room for entry (dummy) node. *)
   let len = g.VertexCount + 1
-  { DFPre = Dictionary<IVertex<_>, int>()
+  { DFPre = Dictionary<IVertex<_>, int>(g.VertexCount)
     Vertex = Array.zeroCreate len
     Label = Array.create len 0
     Parent = Array.create len 0
@@ -115,16 +115,6 @@ let private prepare (g: IDiGraph<_, _>) info =
       ()
   n - 1
 
-(* A predecessor unreachable from the roots has no DFPre number assigned, so it
-   cannot take part in the computation below. The dummy root above the roots is
-   no vertex of the graph, hence it enters as its number, 0, alone. *)
-let private predNums (g: IDiGraph<_, _>) info v =
-  let nums =
-    g.GetPreds v
-    |> Array.filter (fun p -> info.DFPre.ContainsKey p)
-    |> Array.map (dfpre info)
-  if info.Roots |> Array.contains v then [| 0; yield! nums |] else nums
-
 let rec private compress info v =
   let a = info.Ancestor[v]
   if info.Ancestor[a] <> 0 then
@@ -146,14 +136,23 @@ let private eval info v =
     then info.Label[v]
     else info.Label[info.Ancestor[v]]
 
-/// Compute semidominator of v.
-let rec private computeSemiDom info v = function
-  | pred :: preds ->
-    let u = eval info pred
-    if info.Semi[u] < info.Semi[v] then info.Semi[v] <- info.Semi[u] else ()
-    computeSemiDom info v preds
-  | [] ->
-    ()
+/// Lowers the semidominator of v to the one that the predecessor numbered
+/// pred leads to, if that one is lower.
+let private updateSemiDom info v pred =
+  let u = eval info pred
+  if info.Semi[u] < info.Semi[v] then info.Semi[v] <- info.Semi[u] else ()
+
+/// Computes the semidominator of v, the DFNum of the given vertex, from the
+/// predecessors of the vertex. A predecessor unreachable from the roots has no
+/// DFPre number assigned, so it cannot take part. The dummy root above the
+/// roots is no vertex of the graph, hence it enters as its number, 0, alone,
+/// ahead of the others.
+let private computeSemiDom (g: IDiGraph<_, _>) info v vertex =
+  if Array.contains vertex info.Roots then updateSemiDom info v 0 else ()
+  for pred in g.GetPreds vertex do
+    match info.DFPre.TryGetValue pred with
+    | true, n -> updateSemiDom info v n
+    | false, _ -> ()
 
 let private link info v w =
   let mutable s = w
@@ -212,9 +211,7 @@ let private computeIDom g info n =
     computeDom info i
     let v = info.Vertex[i]
     let p = info.Parent[i]
-    predNums g info v
-    |> Array.toList
-    |> computeSemiDom info i
+    computeSemiDom g info i v
 #if LT_USE_SET_BUCKET
     info.Bucket[info.Semi[i]] <- Set.add i info.Bucket[info.Semi[i]]
 #else
