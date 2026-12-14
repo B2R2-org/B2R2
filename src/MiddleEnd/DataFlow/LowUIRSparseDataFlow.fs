@@ -36,10 +36,13 @@ open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.MiddleEnd.BinGraph
 
 /// Represents a state used in LowUIR-based sparse dataflow analysis.
+/// Set refineWithPi to meet equal operands. Leave it false when tracking
+/// register origins, since equal values can have different origins.
 type State<'Lattice when 'Lattice: equality>
   public(hdl: BinHandle,
          lattice: ILattice<'Lattice>,
          scheme: IScheme<'Lattice>,
+         refineWithPi: bool,
          ?initialValueProvider,
          ?entryPoint: Addr) =
 
@@ -519,11 +522,15 @@ type State<'Lattice when 'Lattice: equality>
         member _.BlockEntryQueue = blockEntryQueue
         member _.ExecutedFlows = executedFlows
         member _.ExecutedVertices = executedVertices
-        member _.EvalPi(pp, peer) = scheme.EvalExpr(pp, peer)
+        member _.EvalPi(pp, src, peer) =
+          let value = scheme.EvalExpr(pp, src)
+          if refineWithPi then lattice.Meet(value, scheme.EvalExpr(pp, peer))
+          else value
         member _.Bottom = lattice.Bottom
         member _.GetAbsValue vp = domainGetAbsValue vp
         member _.SetAbsValue(vp, absVal) = domainAbsValues[vp] <- absVal
         member _.Join(a, b) = lattice.Join(a, b)
+        member _.Meet(a, b) = lattice.Meet(a, b)
         member _.Subsume(a, b) = lattice.Subsume(a, b) }
 
   let spSubState =
@@ -538,12 +545,18 @@ type State<'Lattice when 'Lattice: equality>
         member _.BlockEntryQueue = blockEntryQueue
         member _.ExecutedFlows = executedFlows
         member _.ExecutedVertices = executedVertices
-        member _.EvalPi(pp, peer) =
-          evaluatePi pp peer |> AddressDomain.holdInStackPointer
+        member _.EvalPi(pp, src, peer) =
+          let eval e = evaluatePi pp e |> AddressDomain.holdInStackPointer
+          match src with
+          | Var(RegisterID = rid) when hdl.RegisterFactory.IsStackPointer rid ->
+            AddressDomain.meet (eval src) (eval peer)
+          | _ ->
+            AddressDomain.meet (spEvaluateExpr pp src) (spEvaluateExpr pp peer)
         member _.Bottom = AddressDomain.Undef
         member _.GetAbsValue vp = spGetAbsValue vp
         member _.SetAbsValue(vp, absVal) = spAbsValues[vp] <- absVal
         member _.Join(a, b) = AddressDomain.join a b
+        member _.Meet(a, b) = AddressDomain.meet a b
         member _.Subsume(a, b) = AddressDomain.subsume a b }
 
   let resetSubState (subState: ISubState<_>) =
@@ -762,9 +775,9 @@ type State<'Lattice when 'Lattice: equality>
         | _ -> None
       | PhiDef ->
         Some(generatePhiSSAStmt vp)
-      | PiDef pi when pi.Target = vp.VarKind ->
+      | PiDef pi when pi.Defines vp.VarKind ->
         let src = getSSAVarFromUse pp vp.VarKind
-        let peer = pi.Peer
+        let peer = if pi.Target = vp.VarKind then pi.Peer else pi.Source
         let rhs = translateToSSAExpr pp peer
         let rt = Expr.typeOf peer
         let cond = SSA.RelOp(RelOpType.EQ, rt, SSA.Var src, rhs)
@@ -859,8 +872,8 @@ and ISubState<'Lattice when 'Lattice: equality> =
   /// Returns the vertices executed during the data flow calculation.
   abstract ExecutedVertices: HashSet<IVertex<LowUIRBasicBlock>>
 
-  /// Evaluates the operand known to equal SP on this edge.
-  abstract EvalPi: ProgramPoint * Expr -> 'Lattice
+  /// Refines the source with the equality established on this edge.
+  abstract EvalPi: ProgramPoint * Expr * Expr -> 'Lattice
 
   /// Sets the abstract value at the given location.
   abstract SetAbsValue: vp: VarPoint * 'Lattice -> unit
@@ -880,8 +893,19 @@ and [<Struct>] internal DefinitionSite =
 /// Records a register equality on the only edge entering a block.
 and internal PiInfo =
   { Edge: IVertex<LowUIRBasicBlock> * bool
-    Target: VarKind
+    Source: Expr
     Peer: Expr }
+
+  member this.Target = VarKind.ofIRExpr this.Source
+
+  member this.Other = VarKind.ofIRExpr this.Peer
+
+  member this.Defines vk =
+    this.Target = vk || this.Other = vk
+
+  member this.ForEachTarget f =
+    f this.Target
+    f this.Other
 
 /// Represents a mapping from a variable kind of a phi to its definitions. We
 /// represent each definition as a mapping from a predecessor's program point
@@ -1001,8 +1025,7 @@ module internal AnalysisCore = begin
     | _ ->
       None
 
-  /// On the equal edge, the pi definition of SP is a copy of its peer.
-  let tryStackPi (hdl: BinHandle) (stmts: StmtInfo[]) taken =
+  let tryRegisterPi (stmts: StmtInfo[]) taken =
     let i = stmts.Length - 1
     match Array.tryLast stmts with
     | Some(InterCJmp(Cond = cond), _) ->
@@ -1011,9 +1034,7 @@ module internal AnalysisCore = begin
         match tryRegister stmts j a, tryRegister stmts j b with
         | Some(Var(RegisterID = r) as x), Some(Var(RegisterID = s) as y)
             when r <> s ->
-          if Some r = hdl.RegisterFactory.StackPointer then Some(Regular r, y)
-          elif Some s = hdl.RegisterFactory.StackPointer then Some(Regular s, x)
-          else None
+          Some(x, y)
         | _ ->
           None
       | None ->
@@ -1040,7 +1061,9 @@ module internal AnalysisCore = begin
 
   /// Work deferred across the propagation passes when pi definitions change.
   type PiChanges =
-    { /// Retry affected puts still at bottom after the queues drain.
+    { /// Follow uses of new definitions once the chains have been rebuilt.
+      NewDefs: VarPoint list
+      /// Retry affected puts still at bottom after the queues drain.
       Puts: ResizeArray<VarPoint>
       /// Rebuild memory joins once stack addresses have settled.
       MemoryVertices: HashSet<IVertex<LowUIRBasicBlock>> }
@@ -1060,14 +1083,12 @@ module internal AnalysisCore = begin
     let stores = HashSet<ProgramPoint>()
     let loads = HashSet<VarPoint>()
     let add vp =
-      if defs.Add vp then
-        work.Enqueue vp
-        true
-      else
-        false
+      let fresh = defs.Add vp
+      if fresh then work.Enqueue vp else ()
+      fresh
     let visit (useVp: VarPoint) =
       let pp = useVp.ProgramPoint
-      match state.StmtOfBBLs.TryGetValue pp with
+      match (state: State<_>).StmtOfBBLs.TryGetValue pp with
       | true, (_, v) when pp = v.VData.Internals.PPoint ->
         add useVp |> ignore
       | true, (Put(Dst = dst; Src = src), _) ->
@@ -1098,10 +1119,7 @@ module internal AnalysisCore = begin
 
   /// Rejoin the unaffected inputs. The changed ones will reach the phi
   /// through normal propagation when their definitions acquire a value.
-  let revisitPiUsers (state: State<_>) roots =
-    let changes =
-      { Puts = ResizeArray()
-        MemoryVertices = HashSet() }
+  let revisitPiUsers (state: State<_>) changes roots =
     let defs = collectPiUsers state changes roots
     for vp in defs do
       state.ForgetValue vp
@@ -1124,7 +1142,6 @@ module internal AnalysisCore = begin
             else ()
         | None ->
           ()
-    changes
 
   let tryPiEdge (g: IDiGraph<_, _>) v =
     match g.GetPredEdges v with
@@ -1143,10 +1160,12 @@ module internal AnalysisCore = begin
       match state.PhiInfos.TryGetValue v with
       | true, phis ->
         for vk in phis.Keys do replace v vk
+        pi.ForEachTarget(fun vk ->
+          if not (phis.ContainsKey vk) then replace v vk else ())
         removePhisOf state v
         state.MutablePhiInfos.Remove v |> ignore
       | false, _ ->
-        replace v pi.Target
+        pi.ForEachTarget(replace v)
     else
       ()
 
@@ -1154,17 +1173,16 @@ module internal AnalysisCore = begin
     state.PiInfos.Remove v |> ignore
     let pp = v.VData.Internals.PPoint
     state.DetachUse { ProgramPoint = pp; VarKind = pi.Target }
-    let peer = VarKind.ofIRExpr pi.Peer
-    state.DetachUse { ProgramPoint = pp; VarKind = peer }
+    state.DetachUse { ProgramPoint = pp; VarKind = pi.Other }
 
   let tryInstallPi g state (v: IVertex<LowUIRBasicBlock>) replace =
     match tryPiEdge g v with
     | Some(pred, taken) when v.VData.Internals.PPoint.Position = 0 ->
       (* Probing a predecessor must not reassign statements during a split. *)
       let stmts = (state: State<_>).PeekStmtInfos pred
-      match tryStackPi state.BinHandle stmts taken with
-      | Some(target, peer) ->
-        let pi = { Edge = pred, taken; Target = target; Peer = peer }
+      match tryRegisterPi stmts taken with
+      | Some(src, peer) ->
+        let pi = { Edge = (pred, taken); Source = src; Peer = peer }
         installPi state v pi replace
       | None ->
         ()
@@ -1175,10 +1193,14 @@ module internal AnalysisCore = begin
   /// and the phi replacing it define the same variable at block entry.
   let preparePis (g: IDiGraph<_, _>) (state: State<_>) =
     let mutable changed = []
+    let mutable newDefs = []
     let replace (v: IVertex<LowUIRBasicBlock>) vk =
       let vp = { ProgramPoint = v.VData.Internals.PPoint; VarKind = vk }
       state.RetireDefinition vp
-      changed <- vp :: changed
+      if state.PiInfos.ContainsKey v && state.TryGetPhiOperands(vp).IsNone then
+        newDefs <- vp :: newDefs
+      else
+        changed <- vp :: changed
       if g.Contains v then
         state.StackPointerSubState.ExecutedFlows.Remove((null, v)) |> ignore
         state.DomainSubState.ExecutedFlows.Remove((null, v)) |> ignore
@@ -1187,7 +1209,7 @@ module internal AnalysisCore = begin
     for KeyValue(v, pi) in state.PiInfos do
       if not (g.Contains v) || tryPiEdge g v <> Some pi.Edge then
         removePi state v pi
-        replace v pi.Target
+        pi.ForEachTarget(replace v)
         if g.Contains v then state.MarkVertexAsPending v else ()
       else
         ()
@@ -1196,14 +1218,24 @@ module internal AnalysisCore = begin
         tryInstallPi g state v replace
       else
         ()
-    match changed with
-    | [] -> None
-    | roots -> Some(revisitPiUsers state roots)
+    match changed, newDefs with
+    | [], [] ->
+      None
+    | _ ->
+      let changes =
+        { NewDefs = newDefs
+          Puts = ResizeArray()
+          MemoryVertices = HashSet() }
+      match changed with
+      | [] -> ()
+      | roots -> revisitPiUsers state changes roots
+      Some changes
 
   /// A store that regains its stack slot can require a phi beyond its
   /// immediate successors. Include those joins in normal phi placement.
-  let includePiJoins (state: State<_>) (dom: IForwardDominance<_>) =
-    let work = Queue<_>(state.PendingVertices)
+  let includePiJoins (g: IDiGraph<_, _>) state (dom: IForwardDominance<_>) =
+    let pending = (state: State<_>).PendingVertices
+    let work = Queue<_>(pending |> Seq.filter g.Contains)
     while work.Count > 0 do
       for join in dom.DominanceFrontier(work.Dequeue()) do
         if state.IsVertexPending join then
@@ -1271,7 +1303,7 @@ module internal AnalysisCore = begin
     | false, _ ->
       let varKinds = HashSet()
       match state.PiInfos.TryGetValue v with
-      | true, pi -> varKinds.Add pi.Target |> ignore
+      | true, pi -> pi.ForEachTarget(fun vk -> varKinds.Add vk |> ignore)
       | _ -> ()
       for (stmt, pp) in state.GetStmtInfos v do
         match stmt with
@@ -1304,7 +1336,7 @@ module internal AnalysisCore = begin
       match state.PiInfos.TryGetValue v with
       | true, pi ->
         onVarRead pi.Target
-        onVarRead (VarKind.ofIRExpr pi.Peer)
+        onVarRead pi.Other
       | _ ->
         ()
       for (stmt, pp) in state.GetStmtInfos v do
@@ -1656,8 +1688,9 @@ module internal AnalysisCore = begin
     | true, pi ->
       let pp = v.VData.Internals.PPoint
       updateChains state pi.Target blk pp
-      updateChains state (VarKind.ofIRExpr pi.Peer) blk pp
-      blk.Define({ ProgramPoint = pp; VarKind = pi.Target })
+      updateChains state pi.Other blk pp
+      pi.ForEachTarget(fun vk ->
+        blk.Define({ ProgramPoint = pp; VarKind = vk }))
     | _ ->
       ()
     for i = 0 to stmtInfos.Length - 1 do
@@ -2024,10 +2057,13 @@ module internal AnalysisCore = begin
     let curr = sub.GetAbsValue def
     updateAbsValue sub state.DefUseMap phi prev curr
 
-  let transferPi (state: State<_>) (sub: ISubState<_>) pp pi =
-    let dst = { ProgramPoint = pp; VarKind = pi.Target }
-    let value = sub.EvalPi(pp, pi.Peer)
-    updateAbsValue sub state.DefUseMap dst (sub.GetAbsValue dst) value
+  let transferPi (state: State<_>) (sub: ISubState<_>) pp (pi: PiInfo) =
+    let write src peer =
+      let dst = { ProgramPoint = pp; VarKind = VarKind.ofIRExpr src }
+      let value = sub.EvalPi(pp, src, peer)
+      updateAbsValue sub state.DefUseMap dst (sub.GetAbsValue dst) value
+    write pi.Source pi.Peer
+    write pi.Peer pi.Source
 
   /// Revisit a block-entry definition when one of its inputs changes.
   let processBlockEntry state (sub: ISubState<_>) =
@@ -2235,7 +2271,7 @@ let private updateClobbers g (state: State<_>) =
 /// Calculates the chains again, along with the given variable kinds that have
 /// been read for the first time, and propagates the values of the domain.
 let private finishCompute g (state: State<_>) dom newlyUsed changes =
-  if Option.isSome changes then includePiJoins state dom else ()
+  if Option.isSome changes then includePiJoins g state dom else ()
   calculateChains g state dom newlyUsed
   propagateDomain g state changes
   state.ClearPendingVertices()
@@ -2262,6 +2298,13 @@ let private computeChanges g (state: State<_>) =
   removeInvalidChains state
   let changes = preparePis g state
   calculateChains g state dom (HashSet())
+  (* When a pi replaces no phi, its uses only become visible once the
+     chains have redirected reads from the previous reaching definition. *)
+  match changes with
+  | Some c when not c.NewDefs.IsEmpty ->
+    revisitPiUsers state c c.NewDefs
+  | _ ->
+    ()
   propagateStackPointer g state changes
   match changes with
   | Some c -> for v in c.MemoryVertices do state.MarkVertexAsPending v

@@ -80,7 +80,7 @@ type StackPointerPropagation(hdl: BinHandle, vs) =
         member _.EvalExpr(pp, expr) = evaluateExpr state pp expr }
 
   and state =
-    LowUIRSparseDataFlow.State(hdl, lattice, scheme)
+    LowUIRSparseDataFlow.State(hdl, lattice, scheme, refineWithPi = true)
     |> fun state ->
       for v in vs do state.MarkVertexAsPending v done
       state

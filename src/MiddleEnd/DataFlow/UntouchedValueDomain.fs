@@ -70,9 +70,17 @@ module UntouchedValueDomain =
     | Untouched _, Untouched _ -> Touched
     | _ -> Touched
 
+  /// Meets two values in the flat lattice.
+  let meet a b =
+    match a, b with
+    | Touched, c | c, Touched -> c
+    | _ when a = b -> a
+    | _ -> Undef
+
   /// Creates the lattice of this domain.
   let createLattice () =
     { new ILattice<Lattice> with
         member _.Bottom = Undef
         member _.Join(a, b) = join a b
+        member _.Meet(a, b) = meet a b
         member _.Subsume(a, b) = subsume a b }

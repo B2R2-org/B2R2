@@ -96,7 +96,7 @@ type SSAStackPointerPropagation(hdl: BinHandle) =
         member _.EvalExpr e = evalExpr state e }
 
   and state =
-    let state = State<AddressDomain.Lattice>(hdl, lattice, scheme)
+    let state = State(hdl, lattice, scheme, refineWithPi = true)
     state.SeedStackPointer(fun sp ->
       AddressDomain.StackAddr(BitVector.Zero sp.Length))
     state

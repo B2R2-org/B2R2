@@ -89,7 +89,7 @@ type SSAUntouchedValueAnalysis(hdl: BinHandle) =
         member _.EvalExpr e = evalExpr state e }
 
   and state =
-    State<UntouchedValueDomain.Lattice>(hdl, lattice, scheme)
+    State(hdl, lattice, scheme, refineWithPi = false)
     |> initRegisters
 
   /// Returns the underlying state of this analysis.
