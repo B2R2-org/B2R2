@@ -9,6 +9,7 @@
     <Compile Include="BinExport2Tests.fs" />
     <Compile Include="OperandTableTests.fs" />
     <Compile Include="CallsTests.fs" />
+    <Compile Include="ExecutableTests.fs" />
     <Compile Include="BinExporterTests.fs" />
   </ItemGroup>
 

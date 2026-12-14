@@ -27,6 +27,7 @@
 [<RequireQualifiedAccess>]
 module internal B2R2.RearEnd.BinExport.BinExporter
 
+open System
 open System.Collections.Generic
 open B2R2.FrontEnd.BinLifter
 open B2R2.MiddleEnd
@@ -48,9 +49,10 @@ let private collectCFGs (brew: BinaryBrew<_, _>) =
 let private instructionsOf (_, g: DisasmCFG) =
   g.Vertices |> Array.collect (fun v -> v.VData.Internals.Instructions)
 
-/// Builds the export of what the given brew has recovered, with the given
-/// meta information.
-let build (brew: BinaryBrew<_, _>) meta =
+/// Builds the export of what the given brew has recovered, as of now.
+let build (brew: BinaryBrew<_, _>) =
+  let file = brew.BinHandle.File
+  let meta = Executable.meta file (DateTimeOffset.UtcNow.ToUnixTimeSeconds())
   let cfgs = collectCFGs brew
   let entries = HashSet(cfgs |> Array.map fst)
   let inss = cfgs |> Array.collect instructionsOf
@@ -65,4 +67,5 @@ let build (brew: BinaryBrew<_, _>) meta =
       Instructions = table.Instructions
       BasicBlocks = graphs.BasicBlocks
       FlowGraphs = graphs.FlowGraphs
-      CallGraph = calls.CallGraph }
+      CallGraph = calls.CallGraph
+      Sections = Executable.sections file }

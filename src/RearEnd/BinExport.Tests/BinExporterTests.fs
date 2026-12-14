@@ -34,12 +34,6 @@ open B2R2.RearEnd.BinExport.BinExport2
 
 [<TestClass>]
 type BinExporterTests() =
-  static let meta =
-    { ExecutableName = "a"
-      ExecutableId = ""
-      ArchitectureName = "x86-64"
-      Timestamp = 0L }
-
   /// A function at zero that counts down edi in a loop, and then calls the
   /// function at 0x12.
   static let loopAndCall =
@@ -56,7 +50,7 @@ type BinExporterTests() =
   static let exportOf code =
     let bytes = Convert.FromHexString(String.concat "" code)
     let hdl = BinHandle.LoadRawImage(bytes, ISA "x64")
-    BinExporter.build (BinaryBrew hdl) meta
+    BinExporter.build (BinaryBrew hdl)
 
   [<TestMethod>]
   member _.``BinExporter writes the address of a function entry``() =
@@ -127,3 +121,18 @@ type BinExporterTests() =
     CollectionAssert.AreEqual([| [| 0x12UL |] |], targets)
     let edges = [| { SourceVertex = 0; TargetVertex = 1 } |]
     CollectionAssert.AreEqual(edges, export.CallGraph.Edges)
+
+  [<TestMethod>]
+  member _.``BinExporter writes what the binary is and its sections``() =
+    let before = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+    let export = exportOf loopAndCall
+    let after = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+    Assert.AreEqual<string>("x86-64", export.Meta.ArchitectureName)
+    Assert.IsInRange(before, after, export.Meta.Timestamp)
+    let expected =
+      [| { Address = 0UL
+           Size = 0x13UL
+           IsReadable = true
+           IsWritable = true
+           IsExecutable = true } |]
+    CollectionAssert.AreEqual(expected, export.Sections)
