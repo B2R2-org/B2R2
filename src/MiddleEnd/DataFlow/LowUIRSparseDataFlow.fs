@@ -998,44 +998,6 @@ module internal AnalysisCore = begin
           ()
     newlyUsed
 
-  /// Maps each of the given variable kinds to the vertices that define it.
-  let collectDefSites g state memo (varKinds: HashSet<_>) =
-    let defSites = Dictionary<VarKind, ResizeArray<_>>()
-    for v in (g: IDiGraph<_, _>).Vertices do
-      for varKind in getDefinedVarKinds memo state v do
-        if varKinds.Contains varKind then
-          match defSites.TryGetValue varKind with
-          | true, sites -> sites.Add v
-          | false, _ -> defSites[varKind] <- ResizeArray [ v ]
-        else
-          ()
-    defSites
-
-  /// Places the phi nodes of the given variable kind at the iterated dominance
-  /// frontier of the given vertices that define it, marking pending each vertex
-  /// that gains one.
-  let placePhisAtIDF state (dom: IForwardDominance<_>) varKind sites =
-    let worklist = Queue<IVertex<LowUIRBasicBlock>>(sites: ResizeArray<_>)
-    let seen = HashSet sites
-    while worklist.Count > 0 do
-      for w in dom.DominanceFrontier(worklist.Dequeue()) do
-        if isInnerScopeVarKind w varKind then
-          ()
-        else
-          if placePhi state w varKind then state.MarkVertexAsPending w
-          else ()
-          if seen.Add w then worklist.Enqueue w else ()
-
-  /// Places the phi nodes of the variable kinds that have just been read for
-  /// the first time over the whole graph, since the placement has skipped them
-  /// so far, as it skips any kind that nothing reads.
-  let placePhisOfNewlyUsed g state dom memo (newlyUsed: HashSet<_>) =
-    if newlyUsed.Count = 0 then
-      ()
-    else
-      for KeyValue(varKind, sites) in collectDefSites g state memo newlyUsed do
-        placePhisAtIDF state dom varKind sites
-
   /// Maps each vertex to the insertion points whose inverse dominance frontier
   /// it belongs to, so that a newly placed phi node only wakes up the insertion
   /// points that can possibly need another one.
@@ -1075,9 +1037,18 @@ module internal AnalysisCore = begin
     let buf = ResizeArray()
     let newlyUsed = HashSet(newlyUsed: HashSet<VarKind>)
     newlyUsed.UnionWith(noteUsedVarKinds state)
-    placePhisOfNewlyUsed g state dom memo newlyUsed
     let everUsed = state.EverUsedVarKinds
     let candidates = collectPhiInsertionCandidates g state
+    (* A first read can require phis at old joins. Seed the same worklist
+       with the dominance frontiers of the definitions we skipped before. *)
+    if newlyUsed.Count > 0 then
+      for v in g.Vertices do
+        if newlyUsed.Overlaps(getDefinedVarKinds memo state v) then
+          candidates.UnionWith(dom.DominanceFrontier v)
+        else
+          ()
+    else
+      ()
     let invDFs, dependents = buildInverseDFIndex g dom candidates
     let worklist = Queue candidates
     let queued = HashSet candidates
