@@ -111,6 +111,11 @@ type SSAEdges(ssaCFG: IDiGraph<SSABasicBlock, CFGEdgeKind>) =
           let loc = blk, idx
           addDef v stmt loc
           computeUses loc e
+        | SSA.Pi(v, src, predicate) ->
+          let loc = blk, idx
+          addDef v stmt loc
+          addUse src loc
+          computeUses loc predicate
         | SSA.Phi(v, ns) ->
           let loc = blk, idx
           addDef v stmt loc

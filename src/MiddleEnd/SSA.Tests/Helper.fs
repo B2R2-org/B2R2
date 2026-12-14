@@ -172,5 +172,7 @@ module Helper =
       variablesOfJmp jmpTy
     | Def(def, e) ->
       def :: variablesOfExpr e
+    | Pi(def, src, cond) ->
+      def :: src :: variablesOfExpr cond
     | Phi(def, _) ->
       [ def ]

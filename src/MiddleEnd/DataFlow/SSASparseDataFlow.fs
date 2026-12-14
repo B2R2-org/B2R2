@@ -259,6 +259,10 @@ let private transfer (state: State<_>) ssaCFG blk stmt =
   match stmt with
   | Def(var, e) ->
     state.Scheme.EvalDef(var, e)
+  | Pi(dst, src, RelOp(BinIR.RelOpType.EQ, _, Var x, rhs)) when x = src ->
+    state.Scheme.EvalDef(dst, rhs)
+  | Pi(dst, src, _) ->
+    state.Scheme.EvalDef(dst, Var src)
   | Phi(dst, srcIDs) when state.Scheme.IsPhiTarget dst ->
     state.EvalPhi(ssaCFG, blk, dst, srcIDs)
   | Jmp _ ->

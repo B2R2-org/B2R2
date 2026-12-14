@@ -94,6 +94,7 @@ module internal SSAForm =
       varKill.Clear()
       for _pp, stmt in v.VData.Internals.Statements do
         match stmt with
+        | Pi({ Kind = k }, _, srcExpr)
         | Def({ Kind = k }, srcExpr) ->
           updateGlobals globals varKill srcExpr
           varKill.Add k |> ignore
@@ -215,6 +216,10 @@ module internal SSAForm =
     | Def(def, e) ->
       renameExpr stack e
       introduceDef count stack def
+    | Pi(def, src, predicate) ->
+      renameVar stack src
+      renameExpr stack predicate
+      introduceDef count stack def
     | Phi(def, _) ->
       introduceDef count stack def
 
@@ -239,6 +244,7 @@ module internal SSAForm =
   let popStack (stack: IDStack) stmt =
     match stmt with
     | Def(def, _)
+    | Pi(def, _, _)
     | Phi(def, _) -> stack[def.Kind] <- List.tail stack[def.Kind]
     | _ -> ()
 
