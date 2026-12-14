@@ -119,6 +119,10 @@ type Instruction
 
     member this.Decompose builder = lifter.Disasm(this, builder).ToAsmWords()
 
+  interface IOperandExpressible with
+    member this.OperandExprs() = lifter.Express this
+
 and internal ILiftable =
   abstract Lift: Instruction * ILowUIRBuilder -> ILowUIRBuilder
   abstract Disasm: Instruction * IDisasmBuilder -> IDisasmBuilder
+  abstract Express: Instruction -> OperandExpr[]

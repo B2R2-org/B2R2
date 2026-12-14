@@ -24,6 +24,7 @@
 
 module internal B2R2.FrontEnd.ARM32.Disasm
 
+open System.Globalization
 open System.Text
 open B2R2
 open B2R2.FrontEnd.BinLifter
@@ -618,17 +619,16 @@ let isRFEorSRS = function
   | Op.SRS | Op.SRSDA | Op.SRSDB | Op.SRSIA | Op.SRSIB -> true
   | _ -> false
 
+/// Whether a register the instruction names is written with a trailing "!",
+/// the base of a block transfer that writes it back.
+let writesBack (ins: Instruction) isRegList =
+  ins.WriteBack
+  && ((existRegList ins.Operands && not isRegList) || isRFEorSRS ins.Opcode)
+
 let buildReg (ins: Instruction) isRegList reg (builder: IDisasmBuilder) =
-  let reg = Register.toString reg
-  match ins.WriteBack with
-  | true when existRegList ins.Operands && not isRegList ->
-    builder.Accumulate(AsmWordKind.Variable, reg)
-    builder.Accumulate(AsmWordKind.String, "!")
-  | true when isRFEorSRS ins.Opcode ->
-    builder.Accumulate(AsmWordKind.Variable, reg)
-    builder.Accumulate(AsmWordKind.String, "!")
-  | _ -> (* false *)
-    builder.Accumulate(AsmWordKind.Variable, reg)
+  builder.Accumulate(AsmWordKind.Variable, Register.toString reg)
+  if writesBack ins isRegList then builder.Accumulate(AsmWordKind.String, "!")
+  else ()
 
 /// See A8-499 the description of <spec_reg>.
 let flagToString = function
@@ -681,7 +681,7 @@ let simdToString ins s builder =
   | Scalar(v, Some i) ->
     buildReg ins false v builder
     builder.Accumulate(AsmWordKind.String, "[")
-    builder.Accumulate(AsmWordKind.String, string i)
+    builder.Accumulate(AsmWordKind.Value, string i)
     builder.Accumulate(AsmWordKind.String, "]")
 
 let simdOprToString ins simd builder =
@@ -729,7 +729,8 @@ let immToString imm sign (builder: IDisasmBuilder) =
 
 let fpImmToString (fp: float) (builder: IDisasmBuilder) =
   builder.Accumulate(AsmWordKind.String, "#")
-  builder.Accumulate(AsmWordKind.Value, fp.ToString "N8")
+  let text = fp.ToString("N8", CultureInfo.InvariantCulture)
+  builder.Accumulate(AsmWordKind.Value, text)
 
 let optionToString opt (builder: IDisasmBuilder) =
   builder.Accumulate(AsmWordKind.Value, HexString.ofInt64 opt)
@@ -746,9 +747,14 @@ let prependDelimiter delimiter (builder: IDisasmBuilder) =
   | None -> ()
   | Some delim -> builder.Accumulate(AsmWordKind.String, delim)
 
+/// Whether a shift is written at all: a shift by zero is left out.
+let isShiftShown = function
+  | _, Imm 0u -> false
+  | _ -> true
+
 let shiftToString shift delim builder =
   match shift with
-  | _, Imm 0u ->
+  | shift when not (isShiftShown shift) ->
     ()
   | ShiftOp.RRX, _ ->
     prependDelimiter delim builder
@@ -804,11 +810,11 @@ let alignOffsetToString ins offset builder =
   | bReg, Some align, None ->
     buildReg ins false bReg builder
     builder.Accumulate(AsmWordKind.String, ":")
-    builder.Accumulate(AsmWordKind.String, string align)
+    builder.Accumulate(AsmWordKind.Value, string align)
   | bReg, Some align, Some reg ->
     buildReg ins false bReg builder
     builder.Accumulate(AsmWordKind.String, ":")
-    builder.Accumulate(AsmWordKind.String, string align)
+    builder.Accumulate(AsmWordKind.Value, string align)
     builder.Accumulate(AsmWordKind.String, "], ")
     buildReg ins false reg builder
   | bReg, None, Some reg ->
@@ -898,6 +904,11 @@ let optToString = function
   | BarrierOption.OSHLD -> "oshld"
   | opt -> opt.ToString() (* otherwise *)
 
+/// A barrier option that has a name is written as one; any other is written
+/// as the number it is.
+let optKind (opt: BarrierOption) =
+  if System.Enum.IsDefined opt then AsmWordKind.String else AsmWordKind.Value
+
 let iFlagToString = function
   | A -> "a"
   | I -> "i"
@@ -946,7 +957,7 @@ let oprToString ins addr operand delim builder =
     memToString ins addr addrMode builder
   | OprOption opt ->
     prependDelimiter delim builder
-    builder.Accumulate(AsmWordKind.String, optToString opt)
+    builder.Accumulate(optKind opt, optToString opt)
   | OprIflag flag ->
     prependDelimiter delim builder
     builder.Accumulate(AsmWordKind.String, iFlagToString flag)

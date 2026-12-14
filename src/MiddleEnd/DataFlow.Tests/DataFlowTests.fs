@@ -128,13 +128,13 @@ type DataFlowTests() =
 
   let cmp vp c = vp, c
 
-  /// Computes constant propagation on sample 7 without the block at 0x1d, then
-  /// adds the block back and computes again, as CFG recovery would.
-  let computeWithLateBlock () =
-    let brew = Binaries.loadOne Binaries.sample7
+  /// Computes constant propagation on the function at zero of the given brew
+  /// without the block at the given address, then adds the block back and
+  /// computes again, as CFG recovery would.
+  let computeWithLateVertex (brew: MiddleEnd.BinaryBrew<_, _>) addr =
     let cfg = brew.Functions[0UL].CFG
     let late =
-      cfg.FindVertexBy(fun b -> b.VData.Internals.PPoint.Address = 0x1DUL)
+      cfg.FindVertexBy(fun b -> b.VData.Internals.PPoint.Address = addr)
     let preds, succs = cfg.GetPredEdges late, cfg.GetSuccEdges late
     cfg.RemoveVertex late
     let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
@@ -145,6 +145,29 @@ type DataFlowTests() =
     for e in succs do cfg.AddEdge(v, e.Second, e.Label)
     cp.State.MarkVertexAsPending v
     for e in succs do cp.State.MarkVertexAsPending e.Second
+    dfa.Compute cfg |> ignore
+    cp.State
+
+  /// Computes constant propagation on sample 7 without the block at 0x1d, then
+  /// adds the block back and computes again, as CFG recovery would.
+  let computeWithLateBlock () =
+    computeWithLateVertex (Binaries.loadOne Binaries.sample7) 0x1DUL
+
+  /// Computes constant propagation on the function at zero of the given brew
+  /// without the edge from the block at program point `src` to the one at
+  /// `dst`, then adds the edge back and computes again, marking its
+  /// destination pending, as CFG recovery would.
+  let computeWithLateEdge (brew: MiddleEnd.BinaryBrew<_, _>) src dst =
+    let cfg = brew.Functions[0UL].CFG
+    let at (pp: ProgramPoint) =
+      cfg.FindVertexBy(fun b -> b.VData.Internals.PPoint = pp)
+    let late = cfg.FindEdge(at src, at dst)
+    cfg.RemoveEdge late
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    let dfa = cp :> IDataFlowComputable<_, _, _>
+    dfa.Compute cfg |> ignore
+    cfg.AddEdge(late.First, late.Second, late.Label)
+    cp.State.MarkVertexAsPending late.Second
     dfa.Compute cfg |> ignore
     cp.State
 
@@ -1157,6 +1180,130 @@ type DataFlowTests() =
        of that store. *)
     let uses = state.DefUseMap[irStk 0xBUL 1 -8]
     Assert.AreEqual<bool>(true, uses.Contains(irStk 0x4BUL 0 -8))
+
+  [<TestMethod>]
+  member _.``Sparse Data Flow feeds a new phi to an undominated join``() =
+    let brew =
+      [ "31c9" (* 00: xor ecx, ecx *)
+        "85ff" (* 02: test edi, edi *)
+        "7506" (* 04: jne 0xc *)
+        "31c9" (* 06: xor ecx, ecx *)
+        "85d2" (* 08: test edx, edx *)
+        "7409" (* 0a: je 0x15 *)
+        "89c8" (* 0c: mov eax, ecx *)
+        "b902000000" (* 0e: mov ecx, 2 *)
+        "ebf3" (* 13: jmp 0x8 *)
+        "c3" (* 15: ret *) ]
+      |> String.concat ""
+      |> Binaries.loadX64
+    let src, dst = ProgramPoint(0xCUL, 0), ProgramPoint(0x8UL, 0)
+    let state = computeWithLateEdge brew src dst
+    (* The jump back to 0x8 brings a phi there, which 0x8 then passes on to the
+       phi at 0xc in place of the zero from 0x6. The phi at 0xc must take it,
+       though 0x8 does not dominate 0xc, as the jump at 0x4 reaches it too. *)
+    let rcx = Regular(Register.toRegID Register.RCX)
+    let ecx = state.GetAbsValueOfUse(ProgramPoint(0xCUL, 1), rcx)
+    Assert.AreEqual<ConstantDomain.Lattice>(ConstantDomain.NotAConst, ecx)
+
+  [<TestMethod>]
+  member _.``Sparse Data Flow relinks the reads below a new phi``() =
+    let brew =
+      [ "31c9" (* 00: xor ecx, ecx *)
+        "85ff" (* 02: test edi, edi *)
+        "7504" (* 04: jne 0xa *)
+        "85d2" (* 06: test edx, edx *)
+        "740b" (* 08: je 0x15 *)
+        "89c8" (* 0a: mov eax, ecx *)
+        "ffca" (* 0c: dec edx *)
+        "b902000000" (* 0e: mov ecx, 2 *)
+        "ebf1" (* 13: jmp 0x6 *)
+        "c3" (* 15: ret *) ]
+      |> String.concat ""
+      |> Binaries.loadX64
+    let src, dst = ProgramPoint(0xAUL, 0), ProgramPoint(0x6UL, 0)
+    let state = computeWithLateEdge brew src dst
+    (* The jump back to 0x6 brings a phi there, and so another at 0xa, which
+       has run before. The read at 0xa must turn to that phi. *)
+    let rcx = Regular(Register.toRegID Register.RCX)
+    let ecx = state.GetAbsValueOfUse(ProgramPoint(0xAUL, 1), rcx)
+    Assert.AreEqual<ConstantDomain.Lattice>(ConstantDomain.NotAConst, ecx)
+
+  [<TestMethod>]
+  member _.``Sparse Data Flow places a phi that a new phi needs``() =
+    let brew =
+      [ "31c9" (* 00: xor ecx, ecx *)
+        "85ff" (* 02: test edi, edi *)
+        "750c" (* 04: jne 0x12 *)
+        "85ed" (* 06: test ebp, ebp *)
+        "7516" (* 08: jne 0x20 *)
+        "85f6" (* 0a: test esi, esi *)
+        "7511" (* 0c: jne 0x1f *)
+        "85d2" (* 0e: test edx, edx *)
+        "7411" (* 10: je 0x23 *)
+        "85db" (* 12: test ebx, ebx *)
+        "7509" (* 14: jne 0x1f *)
+        "ffca" (* 16: dec edx *)
+        "b902000000" (* 18: mov ecx, 2 *)
+        "ebef" (* 1d: jmp 0xe *)
+        "90" (* 1f: nop *)
+        "89c8" (* 20: mov eax, ecx *)
+        "c3" (* 22: ret *)
+        "c3" (* 23: ret *) ]
+      |> String.concat ""
+      |> Binaries.loadX64
+    let src, dst = ProgramPoint(0x16UL, 0), ProgramPoint(0xEUL, 0)
+    let state = computeWithLateEdge brew src dst
+    (* The jump back to 0xe brings a phi there, and so another at 0x12, which
+       in turn needs one at 0x1f, where 0x12 and 0xa join, and that one needs
+       another at 0x20, where 0x1f and 0x6 join. Neither 0x20 nor any vertex
+       before it has changed, yet the read there must take the phi. *)
+    let rcx = Regular(Register.toRegID Register.RCX)
+    let ecx = state.GetAbsValueOfUse(ProgramPoint(0x20UL, 1), rcx)
+    Assert.AreEqual<ConstantDomain.Lattice>(ConstantDomain.NotAConst, ecx)
+
+  [<TestMethod>]
+  member _.``Sparse Data Flow places the phis of a register read late``() =
+    let brew =
+      [ "31c9" (* 00: xor ecx, ecx *)
+        "85d2" (* 02: test edx, edx *)
+        "7409" (* 04: je 0xf *)
+        "b905000000" (* 06: mov ecx, 5 *)
+        "ffca" (* 0b: dec edx *)
+        "ebf3" (* 0d: jmp 0x2 *)
+        "89c8" (* 0f: mov eax, ecx *)
+        "c3" (* 11: ret *) ]
+      |> String.concat ""
+      |> Binaries.loadX64
+    let state = computeWithLateVertex brew 0xFUL
+    (* Nothing reads ecx until the block at 0xf shows up, so the loop at 0x2
+       has had no phi for it, which the read now needs. *)
+    let rcx = Regular(Register.toRegID Register.RCX)
+    let ecx = state.GetAbsValueOfUse(ProgramPoint(0xFUL, 1), rcx)
+    Assert.AreEqual<ConstantDomain.Lattice>(ConstantDomain.NotAConst, ecx)
+
+  [<TestMethod>]
+  member _.``Sparse Data Flow rejoins a grown operand in an instruction``() =
+    let brew =
+      [ "0010a0e3" (* 00: mov r1, #0 *)
+        "000081e2" (* 04: add r0, r1, #0 *)
+        "000052e3" (* 08: cmp r2, #0 *)
+        "0000a013" (* 0c: movne r0, #0 *)
+        "0030a0e1" (* 10: mov r3, r0 *)
+        "0510a0e3" (* 14: mov r1, #5 *)
+        "012052e2" (* 18: subs r2, r2, #1 *)
+        "f8ffff1a" (* 1c: bne 0x4 *)
+        "1eff2fe1" (* 20: bx lr *) ]
+      |> String.concat ""
+      |> Binaries.loadARMv7
+    let src, dst = ProgramPoint(0x1CUL, 2), ProgramPoint(0x4UL, 0)
+    let state = computeWithLateEdge brew src dst
+    (* The jump back to 0x4 leaves r1 unknown there, and so the r0 that 0x4
+       defines. The phi that the predicated move at 0xc leaves inside its
+       instruction must take the grown r0 in, though it still joins the same
+       definition. *)
+    let r0 = Regular(FrontEnd.ARM32.Register.toRegID FrontEnd.ARM32.Register.R0)
+    let value = state.GetAbsValueOfUse(ProgramPoint(0x10UL, 1), r0)
+    Assert.AreEqual<ConstantDomain.Lattice>(ConstantDomain.NotAConst, value)
 
   [<TestMethod>]
   member _.``Sparse Data Flow Removal Test 1``() =

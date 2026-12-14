@@ -35,7 +35,7 @@ let inline private iToHexStr (i: int64) (builder: IDisasmBuilder) =
 let inline private uToHexStr (i: uint64) (builder: IDisasmBuilder) =
   builder.Accumulate(AsmWordKind.Value, HexString.ofUInt64 i)
 
-let inline private getMask sz =
+let inline getMask sz =
   match sz with
   | 8<rt> -> 0xFFL
   | 16<rt> -> 0xFFFFL
@@ -97,7 +97,7 @@ let inline buildEVEXZ ev (builder: IDisasmBuilder) =
   if ev.Z = Zeroing then builder.Accumulate(AsmWordKind.String, "{z}") else ()
 
 /// The EVEX prefix of an instruction that carries one.
-let private evexPrefixOf (ins: Instruction) =
+let evexPrefixOf (ins: Instruction) =
   match ins.VEXInfo with
   | Some { EVEXPrx = Some ePrx } -> ValueSome ePrx
   | _ -> ValueNone
@@ -140,7 +140,7 @@ let private isImmediate = function
 /// or not an immediate follows -- VGETMANTPS carries it on its source and
 /// VFIXUPIMMPS on its second, both ahead of an imm8. Negative when the
 /// instruction carries no such decoration.
-let private roundingOperandIndex (ins: Instruction) count =
+let roundingOperandIndex (ins: Instruction) count =
   match evexPrefixOf ins with
   | ValueSome ePrx when ePrx.RCDecor <> NoRounding ->
     let mutable i = count - 1
@@ -152,22 +152,28 @@ let private roundingOperandIndex (ins: Instruction) count =
 
 /// The text of a static rounding decoration: the rounding mode with SAE where
 /// the instruction takes one, SAE alone where it does not.
-let private roundingText (ePrx: EVEXPrefix) =
+let roundingText (ePrx: EVEXPrefix) =
   match ePrx.RCDecor with
   | StaticRounding -> ePrx.RC.ToString().ToLower() + "-sae"
   | _ -> "sae"
 
 /// The count of lanes an embedded broadcast fills, from the width of the one
 /// element it reads. The operand declared that width, which is why the memory
-/// operand's own size cannot stand in for it. Both syntaxes spell it the same
+/// operand's own size cannot stand in for it.
+let broadcastLanes (ins: Instruction) =
+  match ins.VEXInfo, ins.BroadcastElemSize with
+  | Some { VectorLength = vl }, ValueSome elemSz -> ValueSome(vl / elemSz)
+  | _ -> ValueNone
+
+/// The embedded broadcast of a memory operand. Both syntaxes spell it the same
 /// way and attach it to the same operand.
 let private buildBroadcast (ins: Instruction) (builder: IDisasmBuilder) =
-  match ins.VEXInfo, ins.BroadcastElemSize with
-  | Some { VectorLength = vl }, ValueSome elemSz ->
+  match broadcastLanes ins with
+  | ValueSome lanes ->
     builder.Accumulate(AsmWordKind.String, "{1to")
-    builder.Accumulate(AsmWordKind.Value, (vl / elemSz).ToString())
+    builder.Accumulate(AsmWordKind.Value, lanes.ToString())
     builder.Accumulate(AsmWordKind.String, "}")
-  | _ ->
+  | ValueNone ->
     ()
 
 module IntelSyntax = begin
@@ -236,17 +242,19 @@ module IntelSyntax = begin
       builder.Accumulate(AsmWordKind.String, ptrDirective)
       builder.Accumulate(AsmWordKind.String, " [")
 
-  let mToString (ins: Instruction) (builder: IDisasmBuilder) b si d oprSz =
+  /// The ptr directive naming the width of a memory operand, or an empty
+  /// string where none is written.
+  let ptrDirective (ins: Instruction) oprSz =
     (* LEA computes an address and reads no memory, so no access width is being
        named. Vol 2A tables 3-57 and 3-58 give it an operand size and an address
        size, which the destination and base registers already show, and neither
        is a width read from memory. objdump and Capstone print it bare, and GNU
        as encodes the same bytes whichever directive is written there. *)
-    let ptrDirective =
-      if ins.Opcode = Opcode.LEA then
-        ""
-      else
-        ptrDirectiveString (isFar ins) oprSz
+    if ins.Opcode = Opcode.LEA then ""
+    else ptrDirectiveString (isFar ins) oprSz
+
+  let mToString (ins: Instruction) (builder: IDisasmBuilder) b si d oprSz =
+    let ptrDirective = ptrDirective ins oprSz
     match Prefix.getSegment ins.Prefixes with
     | None ->
       openMemOperand builder ptrDirective

@@ -33,7 +33,8 @@ type Parser(reader) =
   let lifter =
     { new ILiftable with
         member _.Lift(ins, builder) = Lifter.translate ins builder
-        member _.Disasm(ins, builder) = Disasm.disasm ins builder; builder }
+        member _.Disasm(ins, builder) = Disasm.disasm ins builder; builder
+        member _.Express ins = OperandExprs.ofInstruction ins }
 
   interface IInstructionParsable with
     (* Every instruction is one word wide but the one carrying a whole quadword,

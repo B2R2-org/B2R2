@@ -24,6 +24,7 @@
 
 namespace B2R2.FrontEnd.ARM64.Tests
 
+open System.Globalization
 open Microsoft.VisualStudio.TestTools.UnitTesting
 open B2R2
 open B2R2.FrontEnd.BinLifter
@@ -4461,6 +4462,15 @@ type ParserTests() =
     "1e64b019"
     ++ FMOV ** [ O.ScalarReg D25; OprFPImm 10.5 ]
     ||> test
+
+  (* The value was written in the current culture, so one writing a decimal
+     comma wrote it into the disassembly as well. *)
+  [<TestMethod>]
+  member _.``4.6.28 Floating-point immediate in any culture``() =
+    let saved = CultureInfo.CurrentCulture
+    CultureInfo.CurrentCulture <- CultureInfo "de-DE"
+    try testDisasm "1e6e1000" "fmov d0, #1.00000000"
+    finally CultureInfo.CurrentCulture <- saved
 
   [<TestMethod>]
   member _.``4.6.29 Conversion between FP and fixed-pt (1)``() =

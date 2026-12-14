@@ -55,6 +55,16 @@ let private exploreHelp = """
   $ b2r2 explore --help
 """
 
+/// What `b2r2 binexport` does, as the usage text puts it.
+let private binexportHelp = """
+  This exports the functions that B2R2 recovers from a binary, along
+  with their control flow graphs and the call graph, to a BinExport
+  file, which BinDiff reads. To learn more about the tool, type the
+  following command:
+
+  $ b2r2 binexport --help
+"""
+
 /// What `b2r2 repl` does, as the usage text puts it.
 let private replHelp = """
   This is a REPL (Read Evaluate Print Loop) for our binary IR as well
@@ -87,6 +97,7 @@ let private apps =
   [ "scan", Some "binscan", scanHelp
     "disasm", Some "bindisasm", disasmHelp
     "explore", Some "binexplore", exploreHelp
+    "binexport", None, binexportHelp
     "repl", None, replHelp
     "asm", Some "assembler", asmHelp
     "transformer", None, transformerHelp ]
@@ -147,6 +158,7 @@ let handleCommands (cmd: string) (rest: string[]) =
   | "binscan" | "scan" -> BinScan.Program.main rest
   | "bindisasm" | "disasm" -> BinDisasm.Program.main rest
   | "binexplore" | "explore" -> BinExplore.Program.main rest
+  | "binexport" -> BinExport.Program.main rest
   | "repl" -> Repl.Program.main rest
   | "assembler" | "asm" -> Assembler.Program.main rest
   | "transformer" -> Transformer.Program.main rest

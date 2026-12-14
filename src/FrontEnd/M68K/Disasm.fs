@@ -493,10 +493,24 @@ let private accumulateTarget target (builder: IDisasmBuilder) =
 /// list ever names in part, do not.
 let private isRanged (reg: Register) = LanguagePrimitives.EnumToValue reg <= 42
 
+/// Folds each run of consecutive registers of a list into the first and the
+/// last of it, the way an assembler writes a range. A run may cross from the
+/// data registers into the address registers, the two being consecutive in
+/// the mask and an assembler reading "d0-a7" back as the whole of it.
+let regListRuns (regs: Register[]) =
+  regs
+  |> Array.fold (fun runs reg ->
+    match runs with
+    | (first, last) :: rest when isRanged reg
+                                 && LanguagePrimitives.EnumToValue last + 1
+                                    = LanguagePrimitives.EnumToValue reg ->
+      (first, reg) :: rest
+    | _ ->
+      (reg, reg) :: runs) []
+  |> List.rev
+
 /// Writes a register list, folding each run of consecutive registers into a
-/// range the way an assembler writes one. A run may cross from the data
-/// registers into the address registers, the two being consecutive in the mask
-/// and an assembler reading "d0-a7" back as the whole of it.
+/// range the way an assembler writes one.
 let private accumulateRegList (regs: Register[]) (builder: IDisasmBuilder) =
   (* A mask that names no register at all still names a list, and writing it as
      the zero it is keeps the operand from vanishing from the line. *)
@@ -505,18 +519,7 @@ let private accumulateRegList (regs: Register[]) (builder: IDisasmBuilder) =
     builder.Accumulate(AsmWordKind.Value, HexString.ofInt64 0L)
   else
     ()
-  let runs =
-    regs
-    |> Array.fold (fun runs reg ->
-      match runs with
-      | (first, last) :: rest when isRanged reg
-                                   && LanguagePrimitives.EnumToValue last + 1
-                                      = LanguagePrimitives.EnumToValue reg ->
-        (first, reg) :: rest
-      | _ ->
-        (reg, reg) :: runs) []
-    |> List.rev
-  runs
+  regListRuns regs
   |> List.iteri (fun i (first, last) ->
     if i > 0 then accumulateStr "/" builder else ()
     accumulateReg first builder
@@ -534,6 +537,14 @@ let private accumulateField opr (builder: IDisasmBuilder) =
   | OpReg reg -> accumulateReg reg builder
   | OpImm v -> accumulateDisp v builder
   | _ -> Terminator.impossible ()
+
+/// The name of the caches that a CINV or a CPUSH names.
+let cachesToString caches =
+  match caches with
+  | 0uy -> "nc"
+  | 1uy -> "dc"
+  | 2uy -> "ic"
+  | _ -> "bc"
 
 let rec oprToString (ins: Instruction) opr delim (builder: IDisasmBuilder) =
   accumulateStr delim builder
@@ -572,13 +583,7 @@ let rec oprToString (ins: Instruction) opr delim (builder: IDisasmBuilder) =
   | OpRegList regs ->
     accumulateRegList regs builder
   | OpCaches caches ->
-    let name =
-      match caches with
-      | 0uy -> "nc"
-      | 1uy -> "dc"
-      | 2uy -> "ic"
-      | _ -> "bc"
-    builder.Accumulate(AsmWordKind.Variable, name)
+    builder.Accumulate(AsmWordKind.Variable, cachesToString caches)
   | OpFImm bytes ->
     accumulateStr "#" builder
     let hex = bytes |> Array.map (fun b -> b.ToString "x2") |> String.concat ""

@@ -19,6 +19,7 @@
     <Compile Include="CFGEvaluator.fs" />
     <Compile Include="ClobberedRegisters.fs" />
     <Compile Include="IJumpTableChannel.fs" />
+    <Compile Include="AddressReference.fs" />
     <Compile Include="CFGBuildingContext.fs" />
     <Compile Include="Function.fs" />
     <Compile Include="IFunctionIdentifiable.fs" />

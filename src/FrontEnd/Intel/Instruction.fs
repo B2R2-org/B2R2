@@ -119,7 +119,7 @@ type Instruction
   member _.IsFar with get(): bool = (packed >>> 56) &&& 1UL = 1UL
 
   /// The word size of the mode the instruction was parsed in.
-  member private _.WordSize with get(): WordSize =
+  member internal _.WordSize with get(): WordSize =
     LanguagePrimitives.EnumOfValue(1 <<< int ((packed >>> 57) &&& 0x7UL))
 
   /// The scalar fields packed into one word. An instruction is allocated for
@@ -370,6 +370,10 @@ type Instruction
 
     member this.Decompose builder = lifter.Disasm(this, builder).ToAsmWords()
 
+  interface IOperandExpressible with
+    member this.OperandExprs() = lifter.Express this
+
 and internal ILiftable =
   abstract Lift: Instruction * ILowUIRBuilder -> ILowUIRBuilder
   abstract Disasm: Instruction * IDisasmBuilder -> IDisasmBuilder
+  abstract Express: Instruction -> OperandExpr[]

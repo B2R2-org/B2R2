@@ -980,19 +980,23 @@ module internal AnalysisCore = begin
     changed
 
   /// Notes the variable kinds that the pending vertices read, along with the
-  /// stack slots among them. Every vertex is marked pending at least once,
-  /// when it is first added, so folding only the currently pending ones into
-  /// the persistent sets (rather than rescanning the whole graph every time)
-  /// still accounts for every vertex exactly once over the state's lifetime.
+  /// stack slots among them, and returns those that nothing read before. Every
+  /// vertex is marked pending at least once, when it is first added, so
+  /// folding only the currently pending ones into the persistent sets (rather
+  /// than rescanning the whole graph every time) still accounts for every
+  /// vertex exactly once over the state's lifetime.
   let noteUsedVarKinds (state: State<_>) =
+    let newlyUsed = HashSet()
     for v in state.PendingVertices do
       for varKind in getUsedVarKinds state.UsedVarKindsMemo state v do
         if state.EverUsedVarKinds.Add varKind then
+          newlyUsed.Add varKind |> ignore
           match varKind with
           | StackLocal off -> state.UsedStackOffsets.Add off |> ignore
           | _ -> ()
         else
           ()
+    newlyUsed
 
   /// Maps each vertex to the insertion points whose inverse dominance frontier
   /// it belongs to, so that a newly placed phi node only wakes up the insertion
@@ -1009,17 +1013,42 @@ module internal AnalysisCore = begin
         | false, _ -> dependents[affectingVertex] <- ResizeArray [ v ]
     invDFs, dependents
 
+  /// Adds the given vertex to the insertion points, as the iterated dominance
+  /// frontier of a vertex that has gained a phi node reaches it.
+  let addInsertionPoint g dom invDFs dependents v =
+    let invDF = computeInverseDF g dom v
+    (invDFs: Dictionary<_, _>)[v] <- invDF
+    for affectingVertex in invDF do
+      match (dependents: Dictionary<_, _>).TryGetValue affectingVertex with
+      | true, lst -> (lst: ResizeArray<_>).Add v
+      | false, _ -> dependents[affectingVertex] <- ResizeArray [ v ]
+
   /// Places the phi nodes. We do not calculate all dominance frontier sets,
   /// but only those that are selectively used to insert phi nodes. Since a phi
   /// node is itself a definition, we repeat the placement until it converges,
   /// revisiting an insertion point only when one of the vertices it depends on
-  /// has gained a phi node.
-  let placePhis g state (dom: IForwardDominance<_>) =
+  /// has gained a phi node, and taking in as an insertion point any vertex in
+  /// the dominance frontier of such a vertex. A vertex that gains a phi node
+  /// becomes pending, as the uses that it dominates now read the phi node.
+  /// The given variable kinds have been read for the first time since the
+  /// last placement, besides those that the pending vertices read first.
+  let placePhis g state (dom: IForwardDominance<_>) newlyUsed =
     let memo = Dictionary()
     let buf = ResizeArray()
-    noteUsedVarKinds state
+    let newlyUsed = HashSet(newlyUsed: HashSet<VarKind>)
+    newlyUsed.UnionWith(noteUsedVarKinds state)
     let everUsed = state.EverUsedVarKinds
     let candidates = collectPhiInsertionCandidates g state
+    (* A first read can require phis at old joins. Seed the same worklist
+       with the dominance frontiers of the definitions we skipped before. *)
+    if newlyUsed.Count > 0 then
+      for v in g.Vertices do
+        if newlyUsed.Overlaps(getDefinedVarKinds memo state v) then
+          candidates.UnionWith(dom.DominanceFrontier v)
+        else
+          ()
+    else
+      ()
     let invDFs, dependents = buildInverseDFIndex g dom candidates
     let worklist = Queue candidates
     let queued = HashSet candidates
@@ -1032,6 +1061,13 @@ module internal AnalysisCore = begin
           changed <- true
         else
           ()
+      if changed then
+        state.MarkVertexAsPending v
+        for w in dom.DominanceFrontier v do
+          if invDFs.ContainsKey w then ()
+          else addInsertionPoint g dom invDFs dependents w
+      else
+        ()
       match dependents.TryGetValue v with
       | true, lst when changed ->
         for dependent in lst do
@@ -1292,25 +1328,35 @@ module internal AnalysisCore = begin
       updateDefUseChain state useSite incomingDef
       enqueuePhiOperand state useSite incomingDef
 
+  /// Updates the operands of the phis of the given vertex with what its
+  /// predecessors define.
+  let updatePhisOf g (state: State<_>) v =
+    match state.PhiInfos.TryGetValue v with
+    | true, phiInfo ->
+      for pred in (g: IDiGraph<_, _>).GetPreds v do
+        let outDefs = getOutgoingDefs state pred
+        for (KeyValue(vk, inDefs)) in phiInfo do
+          let def = findDef outDefs vk
+          { ProgramPoint = v.VData.Internals.PPoint; VarKind = vk }
+          |> updatePhiWithPredecessor state inDefs pred def
+    | false, _ ->
+      ()
+  #if DEBUG
+    assert (hasProperPhiOperandNumbers state g v)
+  #endif
+
   /// Updates the dataflow information of phis. Unlike Cytron's approach though,
   /// the update process is done **after** the dominator tree traversal. This is
   /// to ensure that the predecessors of phi insertion points are executed
-  /// before updating the phi information.
-  let updatePhis g (state: State<_>) visited =
+  /// before updating the phi information. The phis to update are those of the
+  /// visited vertices and of their successors, since what a visited vertex
+  /// passes on may have changed, even to a successor that it does not
+  /// dominate, which the traversal does not visit.
+  let updatePhis g (state: State<_>) (visited: HashSet<_>) =
+    let targets = HashSet visited
     for v in visited do
-      match state.PhiInfos.TryGetValue v with
-      | true, phiInfo ->
-        for pred in (g: IDiGraph<_, _>).GetPreds v do
-          let outDefs = getOutgoingDefs state pred
-          for (KeyValue(vk, inDefs)) in phiInfo do
-            let def = findDef outDefs vk
-            { ProgramPoint = v.VData.Internals.PPoint; VarKind = vk }
-            |> updatePhiWithPredecessor state inDefs pred def
-      | false, _ ->
-        ()
-  #if DEBUG
-      assert (hasProperPhiOperandNumbers state g v)
-  #endif
+      for succ in (g: IDiGraph<_, _>).GetSuccs v do targets.Add succ |> ignore
+    for v in targets do updatePhisOf g state v
 
   /// Calculates the def-use/use-def chains. This is a modification of
   /// Cytron's algorithm that uses the dominator tree
@@ -1318,10 +1364,10 @@ module internal AnalysisCore = begin
   /// worst-case time complexity as the original algorithm, but it is more
   /// efficient for incremental changes in practice since its search space is
   /// reduced to the affected vertices that are possibly updated.
-  let calculateChains g state dom =
+  let calculateChains g state dom newlyUsed =
     let visited = HashSet<IVertex<LowUIRBasicBlock>>()
     let blk = BlockDefs()
-    placePhis g state dom
+    placePhis g state dom newlyUsed
     (* A vertex that two roots of the graph share has no dominator, so the
        walk starts from it as well. *)
     for root in dom.DominatorTree.Roots do
@@ -1543,10 +1589,22 @@ module internal AnalysisCore = begin
     | false, _ -> false
     | true, (_, v) -> subState.ExecutedVertices.Contains v
 
+  /// Joins again every operand of the phis at the given program point, if it
+  /// starts a vertex. The phis of a vertex inside an instruction share the
+  /// program point of the label statement there and are not on the phi queue,
+  /// so an operand of one that grows queues the program point instead.
+  let transferPhisAt state subState v defPp =
+    match (state: State<_>).PhiInfos.TryGetValue v with
+    | true, phiInfo when v.VData.Internals.PPoint = defPp ->
+      transferPhi state subState phiInfo defPp
+    | _ ->
+      ()
+
   let processDefSite state (subState: ISubState<_>) fnTransfer =
     match subState.DefSiteQueue.TryDequeue() with
     | true, defPp when isExecuted state subState defPp ->
-      let stmt, _ = (state: State<_>).StmtOfBBLs[defPp]
+      let stmt, v = (state: State<_>).StmtOfBBLs[defPp]
+      transferPhisAt state subState v defPp
       fnTransfer state (stmt, defPp)
     | _ ->
       ()
@@ -1688,9 +1746,10 @@ module internal AnalysisCore = begin
   /// propagation has found the slots whose addresses the function puts in
   /// registers. A call whose slots change defines new ones, so it is pending
   /// again, as a new vertex would be, and writes its slots again if it has
-  /// run.
+  /// run. Returns the variable kinds that it has found read for the first
+  /// time.
   let updateCallClobbers g (state: State<_>) =
-    noteUsedVarKinds state
+    let newlyUsed = noteUsedVarKinds state
     let saves = SortedSet(state.RegisterSaves.Values)
     for v in (g: IDiGraph<LowUIRBasicBlock, _>).Vertices do
       if v.VData.Internals.IsAbstract then
@@ -1707,6 +1766,7 @@ module internal AnalysisCore = begin
           |> Option.iter (fst >> state.DomainSubState.DefSiteQueue.Enqueue)
       else
         ()
+    newlyUsed
 
 end (* end of AnalysisCore *)
 
@@ -1716,14 +1776,15 @@ let compute g (state: State<_>) =
   let df = Dominance.CooperDominanceFrontier()
   let dom = Dominance.LengauerTarjanDominance.create g df
   removeInvalidChains state
-  calculateChains g state dom
+  calculateChains g state dom (HashSet())
   propagateStackPointer g state
   (* Stack pointer propagation lets us recognize stack slot reads that the
      first pass could not, so the memoized used variable kinds are stale. *)
   state.UsedVarKindsMemo.Clear()
-  if state.TracksCallClobbers then updateCallClobbers g state
-  else ()
-  calculateChains g state dom
+  let newlyUsed =
+    if state.TracksCallClobbers then updateCallClobbers g state
+    else HashSet()
+  calculateChains g state dom newlyUsed
   propagateDomain g state
   state.ClearPendingVertices()
   state

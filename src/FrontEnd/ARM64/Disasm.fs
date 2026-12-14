@@ -24,6 +24,7 @@
 
 module internal B2R2.FrontEnd.ARM64.Disasm
 
+open System.Globalization
 open B2R2
 open B2R2.FrontEnd.BinLifter
 
@@ -1589,7 +1590,7 @@ let finalOprSIMD s (builder: IDisasmBuilder) =
   match s with
   | VecRegWithIdx(_, _, idx) ->
     builder.Accumulate(AsmWordKind.String, "[")
-    builder.Accumulate(AsmWordKind.String, string idx)
+    builder.Accumulate(AsmWordKind.Value, string idx)
     builder.Accumulate(AsmWordKind.String, "]")
   | _ ->
     ()
@@ -1635,15 +1636,16 @@ let simdListToString simd (builder: IDisasmBuilder) =
 
 let immToString imm (builder: IDisasmBuilder) =
   builder.Accumulate(AsmWordKind.String, "#")
-  builder.Accumulate(AsmWordKind.String, HexString.ofInt64 imm)
+  builder.Accumulate(AsmWordKind.Value, HexString.ofInt64 imm)
 
 let fpImmToString (fp: float) (builder: IDisasmBuilder) =
   builder.Accumulate(AsmWordKind.String, "#")
-  builder.Accumulate(AsmWordKind.String, fp.ToString("N8"))
+  let text = fp.ToString("N8", CultureInfo.InvariantCulture)
+  builder.Accumulate(AsmWordKind.Value, text)
 
 let nzcvToString (imm: uint8) (builder: IDisasmBuilder) =
   builder.Accumulate(AsmWordKind.String, "#")
-  builder.Accumulate(AsmWordKind.String, "0x" + imm.ToString "x")
+  builder.Accumulate(AsmWordKind.Value, "0x" + imm.ToString "x")
 
 let amountToString amount builder =
   match amount with
@@ -1709,7 +1711,8 @@ let memRegOffString regOff delim (builder: IDisasmBuilder) =
   | ExtRegOffset(ext, Some 0L) ->
     prependDelimiter delim builder
     builder.Accumulate(AsmWordKind.String, extToString ext)
-    builder.Accumulate(AsmWordKind.String, " #0")
+    builder.Accumulate(AsmWordKind.String, " #")
+    builder.Accumulate(AsmWordKind.Value, "0")
   | _ ->
     regOffString regOff delim builder
 
@@ -1912,10 +1915,10 @@ let oprToString i addr opr delim builder =
     builder.Accumulate(AsmWordKind.Variable, condToString (Some c))
   | OprFbits ui8 ->
     prependDelimiter delim builder
-    builder.Accumulate(AsmWordKind.Variable, fBitsToString ui8)
+    builder.Accumulate(AsmWordKind.Value, fBitsToString ui8)
   | OprLSB ui8 ->
     prependDelimiter delim builder
-    builder.Accumulate(AsmWordKind.Variable, lsbToString ui8)
+    builder.Accumulate(AsmWordKind.Value, lsbToString ui8)
 
 let inline buildOpcode (ins: Instruction) (builder: IDisasmBuilder) =
   let opcode = opCodeToString ins.Opcode + condToString ins.Condition

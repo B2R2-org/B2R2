@@ -88,3 +88,12 @@ type DisasmTests() =
     let brc = [| 0xa7uy; 0xf4uy; 0xffuy; 0xf8uy |]
     let disasm = disasmAt WordSize.Bit32 0x8UL brc
     Assert.AreEqual<string>("brc B'1111', -0x10 ; 0x7ffffff8", disasm)
+
+  (* The RSI format writes its relative operand ahead of its third one, and the
+     comment naming the target came right after the relative operand, so the
+     operand that followed it was read as part of the comment. *)
+  [<TestMethod>]
+  member _.``[S390] a branch target comment follows every operand test``() =
+    let brxle = [| 0x85uy; 0x0duy; 0x9auy; 0x5euy |]
+    let disasm = disasmAt WordSize.Bit32 baseAddr brxle
+    Assert.AreEqual<string>("brxle R0, -0xcb44, R13 ; 0x7fff44bc", disasm)

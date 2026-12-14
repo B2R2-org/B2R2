@@ -78,6 +78,11 @@ type DisasmCFGTests() =
   let addBlock (g: LowUIRCFG) addr idx inss =
     g.AddVertex(LowUIRBasicBlock.CreateRegular(inss, ProgramPoint(addr, idx)))
 
+  let addCallee (g: LowUIRCFG) addr =
+    let rundown: BinIR.LowUIR.Stmt[] = [||]
+    let summary = FunctionSummary(addr, 0, rundown, false, UnknownNoRet)
+    g.AddVertex(LowUIRBasicBlock.CreateAbstract(ProgramPoint(addr, 0), summary))
+
   let addrOf (v: IVertex<DisasmBasicBlock>) = v.VData.Internals.PPoint.Address
 
   let edgeAddrs (g: DisasmCFG) =
@@ -135,4 +140,24 @@ type DisasmCFGTests() =
     Assert.AreEqual<int>(2, dcfg.VertexCount)
     Assert.AreEqual<int>(3, merged.VData.Internals.Instructions.Length)
     let expected = [| 0x1000UL, 0x3000UL |]
+    CollectionAssert.AreEqual(expected, edgeAddrs dcfg)
+
+  (* A call that an exception filter guards returns to the code after it and
+     to the filter, both through the vertex of the callee. The call block gets
+     an edge to each, and it takes in neither, as the exception would leave
+     from the middle of a merged block rather than from its end. *)
+  [<TestMethod>]
+  member _.``DisasmCFG Call Returning Along Two Edges Test``() =
+    let g = LowUIRCFG.create Mutable
+    let v1 = addBlock g 0x1000UL 0 [| liftedIns 0x1000UL 2u |]
+    let callee = addCallee g 0x5000UL
+    let v2 = addBlock g 0x1002UL 0 [| liftedIns 0x1002UL 2u |]
+    let v3 = addBlock g 0x2000UL 0 [| liftedIns 0x2000UL 2u |]
+    g.AddEdge(v1, callee, CallEdge)
+    g.AddEdge(callee, v2, ExceptionFallThroughEdge)
+    g.AddEdge(callee, v3, ExceptionFilterEdge)
+    g.SetRoots [ v1 ]
+    let dcfg = DisasmCFG.create disasmBuilder g
+    Assert.AreEqual<int>(3, dcfg.VertexCount)
+    let expected = [| 0x1000UL, 0x1002UL; 0x1000UL, 0x2000UL |]
     CollectionAssert.AreEqual(expected, edgeAddrs dcfg)
