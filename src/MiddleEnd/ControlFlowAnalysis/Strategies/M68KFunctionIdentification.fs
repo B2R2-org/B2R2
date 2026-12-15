@@ -25,6 +25,7 @@
 namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
 open System.Collections.Generic
+open System.Runtime.CompilerServices
 open B2R2
 open B2R2.FrontEnd
 open B2R2.FrontEnd.BinFile
@@ -170,15 +171,26 @@ type M68KFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   let findLikelyEntries () =
     dataPointers () |> Array.distinct |> Array.filter showsEntry
 
-  /// Returns the addresses that the code that the recovery has built for the
+  /// Reads the addresses that the code that the recovery has built for the
   /// function takes as constants.
-  let addressesTakenBy (fn: Function) =
+  let readTakenAddresses (fn: Function) =
     let isFixedBase = not file.IsBaseRelative
     fn.CFG.Vertices
     |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
     |> Array.collect (fun v -> v.VData.Internals.Instructions)
     |> Array.choose (fun ins ->
       M68KCode.tryTakenAddress isFixedBase (ins :?> M68K.Instruction))
+
+  /// The addresses that the code of each recovered function takes as
+  /// constants, by its CFG, with the counts of its vertices and edges, as
+  /// reading them takes every instruction of the function, while most
+  /// functions stay the same from round to round of identification.
+  let takenByCFG = ConditionalWeakTable<LowUIRCFG, _>()
+
+  /// Returns the addresses that the code that the recovery has built for the
+  /// function takes as constants, reading them anew only once the function has
+  /// changed.
+  let addressesTakenBy fn = readOnce takenByCFG readTakenAddresses fn
 
   /// Skips the nops that pad the code from the address on, returning where
   /// code resumes.
@@ -187,10 +199,10 @@ type M68KFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     | Ok ins when ins.IsNop -> skipNops (addr + uint64 ins.Length)
     | _ -> addr
 
-  /// Finds where the code that the function has built before the given next
+  /// Reads where the code that the function has built before the given next
   /// entry ends, along with the instruction that it ends with, if the function
   /// has built any there.
-  let tryFindCodeEnd (fn: Function, next) =
+  let readCodeEnd (fn: Function, next) =
     let isOwn (v: IVertex<LowUIRBasicBlock>) =
       let blk = v.VData.Internals
       not blk.IsAbstract
@@ -202,8 +214,21 @@ type M68KFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     | own ->
       let last = own |> Array.maxBy (fun v -> v.VData.Internals.Range.Max)
       let blk = last.VData.Internals
-      let above = blk.LastInstruction :?> M68K.Instruction
-      Some(fn, blk.Range.Max + 1UL, above, next)
+      Some(blk.Range.Max + 1UL, blk.LastInstruction :?> M68K.Instruction)
+
+  /// Where the code of each recovered function ends before the next entry, by
+  /// its CFG, with the counts of its vertices and edges and the next entry, as
+  /// finding it takes every block of the function, while most functions stay
+  /// the same from round to round of identification.
+  let codeEndByCFG = ConditionalWeakTable<LowUIRCFG, _>()
+
+  /// Finds where the code that the function has built before the given next
+  /// entry ends, along with the instruction that it ends with, if the function
+  /// has built any there, reading it anew only once the function or the next
+  /// entry has changed.
+  let tryFindCodeEnd (fn: Function, next) =
+    readOnceUpTo codeEndByCFG readCodeEnd (fn, next)
+    |> Option.map (fun (codeEnd, above) -> fn, codeEnd, above, next)
 
   /// Returns the instruction right above where code resumes past the nops from
   /// the given end on, given the instruction that the code ends with: the nop

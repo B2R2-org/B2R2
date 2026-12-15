@@ -201,12 +201,25 @@ module internal FunctionIdentificationCommon =
     |> Array.collect fst
     |> Array.filter (fun t -> not (AddrRangeUnion.containsAddr t home))
 
+  /// Reads what the code that the recovery has built for the function covers,
+  /// merged.
+  let private readCover (fn: Function) =
+    let covered =
+      fn.CFG.Vertices
+      |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+      |> Array.map (fun v -> v.VData.Internals.Range)
+      |> AddrRangeUnion.ofArray
+    covered.Ranges
+
+  /// What the code of each recovered function covers, by its CFG, with the
+  /// counts of its vertices and edges, as reading it takes every block of the
+  /// function, while most functions stay the same from round to round of
+  /// identification.
+  let private coverByCFG = ConditionalWeakTable<LowUIRCFG, _>()
+
   /// Returns what the code that the recovery has built for the functions
   /// covers.
   let coverOf (fns: Function[]) =
     fns
-    |> Array.collect (fun fn ->
-      fn.CFG.Vertices
-      |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
-      |> Array.map (fun v -> v.VData.Internals.Range))
+    |> Array.collect (readOnce coverByCFG readCover)
     |> AddrRangeUnion.ofArray
