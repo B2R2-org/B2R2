@@ -1737,8 +1737,9 @@ type DataFlowTests() =
     Assert.AreEqual<bool>(true, uses[entry].Contains phi)
 
   [<TestMethod>]
-  member _.``Block maps share straight edges and merge unread definitions``() =
-    let brew = Binaries.loadX64 "b90100000085ff7407ba02000000eb05ba03000000c3"
+  member _.``Block maps share straight edges and merge used definitions``() =
+    let code = "b90100000085ff7407ba02000000eb05ba0300000089d0c3"
+    let brew = Binaries.loadX64 code
     let cfg = brew.Functions[0UL].CFG
     let block addr =
       cfg.FindVertexBy(fun v -> v.VData.Internals.PPoint.Address = addr)
@@ -1757,6 +1758,24 @@ type DataFlowTests() =
     Assert.AreEqual<VarPoint>(phi, merged[phi.VarKind])
     Assert.AreEqual<bool>(true, uses[left].Contains phi)
     Assert.AreSame(outs[block 0UL], ins[block 9UL])
+
+  [<TestMethod>]
+  member _.``Block maps skip unread kinds until a direct query``() =
+    let brew = Binaries.loadX64 "b901000000b90200000085ff75f7c3"
+    let cfg = brew.Functions[0UL].CFG
+    let loop = cfg.FindVertexBy(fun v -> v.VData.Internals.PPoint.Address = 5UL)
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    let state = cp.State
+    state.TracksCallClobbers <- false
+    (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+    let ins = state.PerVertexIncomingDefs
+    let phi = irReg 5UL 0 Register.RCX
+    let hasPhi () =
+      let phis = state.PhiInfos
+      phis.ContainsKey loop && phis[loop].ContainsKey phi.VarKind
+    Assert.AreEqual<bool>(false, hasPhi ())
+    Assert.AreEqual<bool>(true, state.TryGetPhiOperands(phi).IsSome)
+    Assert.AreEqual<VarPoint>(phi, ins[loop][phi.VarKind])
 
   [<TestMethod>]
   member _.``Full maps keep a queried phi until its back edge leaves``() =

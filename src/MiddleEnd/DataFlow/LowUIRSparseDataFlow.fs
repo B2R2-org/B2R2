@@ -1442,6 +1442,10 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
   /// Reuse it for frontier queries instead of rescanning each store.
   let scanned = Dictionary<IVertex<LowUIRBasicBlock>, Map<VarKind, VarPoint>>()
 
+  /// Once read or explicitly queried, a kind remains eligible for joins
+  /// as the CFG grows. A definition alone does not require a phi.
+  let everUsed = HashSet<VarKind>()
+
   /// Index both caches by owner for invalidation.
   let keys = Dictionary<_, HashSet<VarPoint>>()
 
@@ -1639,6 +1643,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
       if VarKind.isTemporary kind then temps[kind] <- def
       else defs <- Map.add kind def defs
     let read pp kind =
+      everUsed.Add kind |> ignore
       let site = { ProgramPoint = pp; VarKind = kind }
       let def =
         match temps.TryGetValue kind with
@@ -1667,7 +1672,6 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     | None ->
       ()
     scanned[v] <- defs
-    defs
 
   /// A definition only changes the inherited map at its dominance
   /// frontier. Ask the point resolver for those entries, including joins
@@ -1680,8 +1684,9 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     outs.Clear()
     for v in g.Vertices do
       ins[v] <- Map.empty
-      outs[v] <- scanBlock g v
-      for KeyValue(kind, _) in outs[v] do work.Enqueue(v, kind)
+      outs[v] <- scanned[v]
+      for KeyValue(kind, _) in outs[v] do
+        if everUsed.Contains kind then work.Enqueue(v, kind) else ()
     while work.Count > 0 do
       let v, kind = work.Dequeue()
       let targets =
@@ -1732,19 +1737,18 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
       for v in g.Vertices do
         outs[v] <- Map.fold (fun m k d -> Map.add k d m) ins[v] outs[v]
 
-  /// Resolve actual reads first. Only explicit block map requests need
-  /// joins for variables with no uses. Retain any phi already queried.
+  /// Gather reads across all blocks before selecting frontier queries.
+  /// Retain any phi already requested by a point query.
   let materialize (g: IDiGraph<_, _>) =
     state.MutableUseDefMap.Clear()
     state.MutableDefUseMap.Clear()
     for KeyValue(v, phis) in state.MutablePhiInfos do
       for KeyValue(kind, operands) in phis do
+        everUsed.Add kind |> ignore
         let site = key v kind
         for def in operands.Values do updateDefUseChain state site def
-    if state.NeedsBlockMaps then
-      buildBlockMaps g
-    else
-      for v in g.Vertices do scanBlock g v |> ignore
+    for v in g.Vertices do scanBlock g v
+    if state.NeedsBlockMaps then buildBlockMaps g else ()
 
   let resolve g v stmt (site: VarPoint) =
     let pp, kind = site.ProgramPoint, site.VarKind
@@ -1909,7 +1913,12 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     if state.NeedsFullChains && (changed || callsChanged) then materialize g
     else ()
 
-  member _.Incoming(g, v, kind) = readEntry g v kind
+  member _.Incoming(g, v, kind) =
+    let def = readEntry g v kind
+    (* A first query can introduce a phi into previously exposed maps. *)
+    let ready = state.NeedsBlockMaps && scanned.Count = g.VertexCount
+    if ready && everUsed.Add kind then buildBlockMaps g else ()
+    def
 
   member _.Materialize g = materialize g
 
