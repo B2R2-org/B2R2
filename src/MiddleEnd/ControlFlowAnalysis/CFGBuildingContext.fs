@@ -42,11 +42,13 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
 
   let mutable cfg = LowUIRCFG.create Mutable
 
-  let cp =
-    let provider = RegisterInitialValueProvider.createForFunction hdl entryPoint
-    ConstantPropagation((hdl: BinHandle), cfg.Vertices, provider, entryPoint)
+  (* Both analyses take the same view of what the function gets on entry, so
+     that they name the same memory. *)
+  let provider = RegisterInitialValueProvider.createForFunction hdl entryPoint
 
-  let uva = UntouchedValueAnalysis(hdl, cfg.Vertices)
+  let cp = ConstantPropagation(hdl, cfg.Vertices, provider, entryPoint)
+
+  let uva = UntouchedValueAnalysis(hdl, cfg.Vertices, provider, entryPoint)
 
   let mutable noretStatus = UnknownNoRet
 

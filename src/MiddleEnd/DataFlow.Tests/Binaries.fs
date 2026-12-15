@@ -91,16 +91,26 @@ let private elfDir =
   AppDomain.CurrentDomain.BaseDirectory
   + "../../../../../FrontEnd/BinFile.Tests/ELF/"
 
-/// Loads the named big-endian MIPS32 fixture among the ELF fixtures, once the
-/// bytes at the given offset of the file become the given hex of words.
-let loadPatchedMIPS name (offset: int) (hex: string) =
+/// Reads the named fixture among the ELF fixtures, once the bytes at the given
+/// offset of the file become the given hex.
+let private readPatched name (offset: int) (hex: string) =
   use archive = ZipFile.OpenRead(elfDir + name + ".zip")
   use stream = archive.GetEntry(name).Open()
   use ms = new MemoryStream()
   stream.CopyTo ms
   let bytes = ms.ToArray()
   (ByteArray.ofHexString hex).CopyTo(bytes, offset)
-  BinHandle.LoadFileBytes(bytes, ISA "mips32")
+  bytes
+
+/// Loads the named big-endian MIPS32 fixture among the ELF fixtures, once the
+/// bytes at the given offset of the file become the given hex of words.
+let loadPatchedMIPS name offset hex =
+  BinHandle.LoadFileBytes(readPatched name offset hex, ISA "mips32")
+
+/// Loads the named Alpha fixture among the ELF fixtures, once the bytes at the
+/// given offset of the file become the given hex of words.
+let loadPatchedAlpha name offset hex =
+  BinHandle.LoadFileBytes(readPatched name offset hex, ISA "alpha")
 
 (*
   Example 1: Fibonacci function

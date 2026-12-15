@@ -32,10 +32,12 @@ open B2R2.MiddleEnd.DataFlow
 open B2R2.MiddleEnd.ControlFlowGraph
 
 /// Performs sparse data-flow analysis to identify untouched values in a
-/// function.
-type UntouchedValueAnalysis(hdl: BinHandle, vs) =
+/// function. The given initial value provider and entry point tell the
+/// address domain what the function gets on entry and where its stack pointer
+/// lies, as they tell constant propagation, so that both name the same memory.
+type UntouchedValueAnalysis(hdl, vs, ?initialValueProvider, ?entryPoint) =
   let isStackPointer rid =
-    match hdl.RegisterFactory.StackPointer with
+    match (hdl: BinHandle).RegisterFactory.StackPointer with
     | Some spRid -> rid = spRid
     | None -> false
 
@@ -97,7 +99,12 @@ type UntouchedValueAnalysis(hdl: BinHandle, vs) =
         member _.EvalExpr(pp, expr) = evaluateExpr state pp expr }
 
   and state =
-    LowUIRSparseDataFlow.State(hdl, lattice, scheme, refineWithPi = false)
+    LowUIRSparseDataFlow.State(hdl,
+                               lattice,
+                               scheme,
+                               refineWithPi = false,
+                               ?initialValueProvider = initialValueProvider,
+                               ?entryPoint = entryPoint)
     |> fun state ->
       for v in vs do state.MarkVertexAsPending v done
       state

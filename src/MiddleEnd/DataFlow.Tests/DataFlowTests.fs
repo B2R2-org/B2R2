@@ -1363,6 +1363,34 @@ type DataFlowTests() =
       |> UntouchedValueDomain.Untouched
     Assert.AreEqual<UntouchedValueDomain.Lattice>(saved, state.GetAbsValue vp)
 
+  /// GCC computes the stack pointer past a loop that probes a big frame page
+  /// by page from a register that the data flow cannot tell, where the FDE of
+  /// the function tells it instead, as it tells constant propagation, so what
+  /// the function saves in its frame comes back untouched. The FDE of get, at
+  /// 0x600 in elf_alpha_so, says that its frame goes 32 bytes deep past 0x608.
+  [<TestMethod>]
+  member _.``Untouched Value Analysis finds the frame that the FDE tells``() =
+    let code =
+      [ "e0ffd623" (* 0x608: lda sp,-32(t8) *)
+        "10001eb6" (* stq a0,16(sp) *)
+        "10001ea4" (* ldq v0,16(sp) *)
+        "2000de23" (* lda sp,32(sp) *)
+        "0080fa6b" (* ret *) ]
+    let hdl =
+      Binaries.loadPatchedAlpha "elf_alpha_so" 0x608 (String.concat "" code)
+    let cfg = MiddleEnd.BinaryBrew(hdl).Functions[0x600UL].CFG
+    let provider = RegisterInitialValueProvider.createForFunction hdl 0x600UL
+    let uva = UntouchedValueAnalysis(hdl, cfg.Vertices, provider, 0x600UL)
+    let state = (uva :> IDataFlowComputable<_, _, _>).Compute cfg
+    let regOf r = Regular(FrontEnd.Alpha.Register.toRegID r)
+    let v0 = regOf FrontEnd.Alpha.Register.R0
+    let vp = { ProgramPoint = ProgramPoint(0x610UL, 2); VarKind = v0 }
+    let a0 =
+      regOf FrontEnd.Alpha.Register.R16
+      |> UntouchedValueDomain.RegisterTag
+      |> UntouchedValueDomain.Untouched
+    Assert.AreEqual<UntouchedValueDomain.Lattice>(a0, state.GetAbsValue vp)
+
   [<TestMethod>]
   member _.``Sensitive Constant Propagation EvalExpr 1``() =
     let brew = Binaries.loadOne Binaries.sample1
