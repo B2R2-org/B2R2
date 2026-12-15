@@ -1778,6 +1778,42 @@ type DataFlowTests() =
     Assert.AreEqual<VarPoint>(phi, ins[loop][phi.VarKind])
 
   [<TestMethod>]
+  member _.``Block maps update a loop join with no downstream read``() =
+    let code =
+      [ "89d085ff7407" (* Read edx before the branch. *)
+        "ba02000000eb05" (* 06: mov edx, 2 *)
+        "ba03000000" (* 0d: mov edx, 3 *)
+        "85f675fcc3" ] (* 12: loop without reading edx *)
+      |> String.concat ""
+    let brew = Binaries.loadX64 code
+    let cfg = brew.Functions[0UL].CFG
+    let block addr =
+      cfg.FindVertexBy(fun v -> v.VData.Internals.PPoint.Address = addr)
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    let state = cp.State
+    state.TracksCallClobbers <- false
+    let ins = state.PerVertexIncomingDefs
+    let outs = state.PerVertexOutgoingDefs
+    let loop, right = block 18UL, block 13UL
+    let phi = irReg 18UL 0 Register.RDX
+    let left = irReg 6UL 1 Register.RDX
+    let check expected =
+      state.MarkVertexAsPending loop
+      (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+      Assert.AreEqual<VarPoint>(expected, ins[loop][phi.VarKind])
+      Assert.AreEqual<VarPoint>(expected, outs[block 22UL][phi.VarKind])
+      let actual = state.TryGetIncomingDef(loop, phi.VarKind)
+      Assert.AreEqual(Some expected, actual)
+      let hasPhi = state.TryGetPhiOperands(phi).IsSome
+      Assert.AreEqual<bool>((expected = phi), hasPhi)
+    check phi
+    let edge = cfg.FindEdge(right, loop)
+    cfg.RemoveEdge edge
+    check left
+    cfg.AddEdge(right, loop, edge.Label)
+    check phi
+
+  [<TestMethod>]
   member _.``Full maps keep a queried phi until its back edge leaves``() =
     let brew = Binaries.loadX64 "b901000000b90200000085ff75f7c3"
     let cfg = brew.Functions[0UL].CFG

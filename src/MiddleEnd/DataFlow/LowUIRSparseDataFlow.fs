@@ -1529,12 +1529,12 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
   /// (CC 2013), solve sets incoming[id] to id before visiting predecessors
   /// to break cycles. Ignore that self-reference when deciding whether
   /// the other operands require a phi.
-  let join v kind =
+  let join read v kind =
     let id = key v kind
     let mutable first = ValueNone
     let mutable distinct = false
     for pred in preds[v] do
-      let def = outgoing pred kind
+      let def = read pred kind
       if def <> id then
         match first with
         | ValueNone -> first <- ValueSome def
@@ -1546,14 +1546,14 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
 
   (* Closing a back edge can turn a pending join into a copy of its only
      non-self operand. Collapse these before exposing any phi to callers. *)
-  let finishJoins (joins: ResizeArray<_>) kind =
+  let finishJoins read (joins: ResizeArray<_>) kind =
     let mutable changed = true
     while changed do
       changed <- false
       for v in joins do
         let id = key v kind
         if incoming[id] = id then
-          let def = join v kind
+          let def = join read v kind
           if def <> id then
             incoming[id] <- def
             changed <- true
@@ -1567,7 +1567,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
         placePhi state v kind |> ignore
         let defs = state.MutablePhiInfos[v][kind]
         for pred in preds[v] do
-          let def = outgoing pred kind
+          let def = read pred kind
           defs[getEndPP state pred] <- def
           if state.NeedsFullChains then updateDefUseChain state id def else ()
       else
@@ -1583,7 +1583,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
       let id = key v kind
       remember v id
       if finish then
-        let def = join v kind
+        let def = join outgoing v kind
         incoming[id] <- def
         if def = id then joins.Add v else ()
       elif incoming.ContainsKey id then
@@ -1596,7 +1596,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
         for pred in preds[v] do
           if (tryLocal pred kind).IsNone then work.Push(pred, false)
           else ()
-    finishJoins joins kind
+    finishJoins outgoing joins kind
 
   let lookup g v kind =
     let id = key v kind
@@ -1673,41 +1673,37 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
       ()
     scanned[v] <- defs
 
-  /// A definition only changes the inherited map at its dominance
-  /// frontier. Ask the point resolver for those entries, including joins
-  /// without reads. Temporaries follow only intra-instruction paths.
-  let collectChanges (g: IDiGraph<_, _>) frontier =
-    let ins = state.MutablePerVertexIncomingDefs
-    let outs = state.MutablePerVertexOutgoingDefs
+  /// Collect only changes to inherited names. A temporary follows the
+  /// edges of its instruction, so resolve it with the point query.
+  let collectChanges (g: IDiGraph<_, _>) frontier entry =
+    let changes = Dictionary<_, Map<VarKind, VarPoint>>()
     let work = Queue<_>()
-    ins.Clear()
-    outs.Clear()
     for v in g.Vertices do
-      ins[v] <- Map.empty
-      outs[v] <- scanned[v]
-      for KeyValue(kind, _) in outs[v] do
+      changes[v] <- Map.empty
+      for KeyValue(kind, _) in scanned[v] do
         if everUsed.Contains kind then work.Enqueue(v, kind) else ()
     while work.Count > 0 do
       let v, kind = work.Dequeue()
-      let targets =
-        if VarKind.isTemporary kind then g.GetSuccs v :> seq<_>
-        else frontier v
+      let temp = VarKind.isTemporary kind
+      let targets = if temp then g.GetSuccs v :> seq<_> else frontier v
       for succ in targets do
-        if isInnerScopeVarKind succ kind || ins[succ].ContainsKey kind then
+        if isInnerScopeVarKind succ kind || changes[succ].ContainsKey kind then
           ()
         else
-          let def = readEntry g succ kind
-          ins[succ] <- Map.add kind def ins[succ]
-          if not (outs[succ].ContainsKey kind) then work.Enqueue(succ, kind)
+          let def = if temp then readEntry g succ kind else entry succ kind
+          changes[succ] <- Map.add kind def changes[succ]
+          if not (scanned[succ].ContainsKey kind) then work.Enqueue(succ, kind)
           else ()
+    changes
+
+  let overlay defs changes =
+    Map.fold (fun m k v -> Map.add k v m) defs changes
 
   /// Share the dominator's persistent map. Temporary names are already
   /// supplied by collectChanges and must not cross instruction boundaries.
-  let inheritMaps (tree: DominatorTree<_>) =
+  let inheritMaps (tree: DominatorTree<_>) (changes: Dictionary<_, _>) =
     let ins = state.MutablePerVertexIncomingDefs
     let outs = state.MutablePerVertexOutgoingDefs
-    let overlay defs changes =
-      Map.fold (fun m k v -> Map.add k v m) defs changes
     let stripTemps defs changes =
       Map.fold (fun m k _ ->
         if VarKind.isTemporary k then Map.remove k m else m) defs changes
@@ -1715,27 +1711,66 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     for root in tree.Roots do work.Push(root, Map.empty)
     while work.Count > 0 do
       let v, inherited = work.Pop()
-      let changes, locals = ins[v], outs[v]
-      ins[v] <- overlay inherited changes
+      let delta, locals = changes[v], scanned[v]
+      ins[v] <- overlay inherited delta
       outs[v] <- overlay ins[v] locals
-      let shared = stripTemps (stripTemps outs[v] changes) locals
+      let shared = stripTemps (stripTemps outs[v] delta) locals
       for child in tree.GetChildren v do work.Push(child, shared)
 
+  /// Give each unresolved frontier entry a provisional name. Once the
+  /// dominator walk has filled the maps, every operand is available at
+  /// its predecessor's exit without a backward search.
+  let buildDominatedMaps g =
+    let df = Dominance.CooperDominanceFrontier()
+    let dom = Dominance.LengauerTarjanDominance.create g df
+    let pending = Dictionary<VarKind, ResizeArray<_>>()
+    let entry v kind =
+      let id = key v kind
+      if incoming.ContainsKey id then
+        canonical id
+      else
+        remember v id
+        incoming[id] <- id
+        match pending.TryGetValue kind with
+        | true, joins -> joins.Add v
+        | _ -> pending[kind] <- ResizeArray [ v ]
+        id
+    (* An inherited name depends on every edge along its path. *)
+    for v in g.Vertices do predecessors g v |> ignore
+    let changes = collectChanges g dom.DominanceFrontier entry
+    inheritMaps dom.DominatorTree changes
+    let read v kind =
+      match Map.tryFind kind state.MutablePerVertexOutgoingDefs[v] with
+      | Some def -> canonical def
+      | None -> getFakeVarPoint kind
+    let mutable collapsed = false
+    for KeyValue(kind, joins) in pending do
+      finishJoins read joins kind
+      for v in joins do
+        let id = key v kind
+        if incoming[id] <> id then
+          changes[v] <- Map.add kind (canonical id) changes[v]
+          collapsed <- true
+        else
+          ()
+    if collapsed then inheritMaps dom.DominatorTree changes else ()
+
   let buildBlockMaps (g: IDiGraph<_, _>) =
+    let ins = state.MutablePerVertexIncomingDefs
+    let outs = state.MutablePerVertexOutgoingDefs
+    ins.Clear()
+    outs.Clear()
     let reachable =
       Traversal.DFS.foldPreorderWithRoots g g.Roots (fun n _ -> n + 1) 0
     if reachable = g.VertexCount then
-      let df = Dominance.CooperDominanceFrontier()
-      let dom = Dominance.LengauerTarjanDominance.create g df
-      collectChanges g dom.DominanceFrontier
-      inheritMaps dom.DominatorTree
+      buildDominatedMaps g
     else
       (* Unreachable predecessors have no dominance information. *)
-      collectChanges g (fun v -> g.GetSuccs v :> seq<_>)
-      let ins = state.MutablePerVertexIncomingDefs
-      let outs = state.MutablePerVertexOutgoingDefs
+      let succs v = g.GetSuccs v :> seq<_>
+      let changes = collectChanges g succs (readEntry g)
       for v in g.Vertices do
-        outs[v] <- Map.fold (fun m k d -> Map.add k d m) ins[v] outs[v]
+        ins[v] <- changes[v]
+        outs[v] <- overlay ins[v] scanned[v]
 
   /// Gather reads across all blocks before selecting frontier queries.
   /// Retain any phi already requested by a point query.
