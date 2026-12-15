@@ -653,7 +653,12 @@ type State<'Lattice when 'Lattice: equality>
 
   /// Dequeues the vertex for removal. When there is no vertex to remove, it
   /// returns `false`.
-  member _.DequeueVertexForRemoval() = verticesForRemoval.TryDequeue()
+  member _.DequeueVertexForRemoval() =
+    let found, v = verticesForRemoval.TryDequeue()
+    (* A pending vertex would repopulate the cache after removal. *)
+    if found then verticesForProcessing.Remove v |> ignore
+    else ()
+    found, v
 
   /// Returns the array of StmtInfos of the given vertex.
   member _.GetStmtInfos v = getStatements v

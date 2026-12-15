@@ -1340,6 +1340,25 @@ type DataFlowTests() =
     Assert.AreEqual<ConstantDomain.Lattice>(ConstantDomain.NotAConst, value)
 
   [<TestMethod>]
+  member _.``Removing a pending block preserves the new owner``() =
+    let brew = Binaries.loadOne Binaries.sample7
+    let cfg = brew.Functions[0UL].CFG
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    let dfa = cp :> IDataFlowComputable<_, _, _>
+    dfa.Compute cfg |> ignore
+    let old =
+      cfg.FindVertexBy(fun b -> b.VData.Internals.PPoint.Address = 0x4BUL)
+    cp.State.MarkVertexAsRemoval old
+    cfg.RemoveVertex old
+    let replacement = cfg.AddVertex old.VData
+    let stmts = cp.State.GetStmtInfos replacement
+    cp.State.MarkVertexAsPending old
+    dfa.Compute cfg |> ignore
+    for _, pp in stmts do
+      let _, owner = cp.State.StmtOfBBLs[pp]
+      Assert.AreSame(replacement, owner)
+
+  [<TestMethod>]
   member _.``Sparse Data Flow Removal Test 1``() =
     let brew = Binaries.loadOne Binaries.sample7
     let cfg = brew.Functions[0UL].CFG

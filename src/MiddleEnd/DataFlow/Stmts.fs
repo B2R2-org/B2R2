@@ -69,9 +69,16 @@ type LowUIRStmtCache() =
       stmts
 
   /// Forgets everything known about the given vertex.
-  member this.Remove v =
-    for _, pp in this.GetStmtInfos v do stmtOfBBLs.Remove pp |> ignore
-    stmtInfos.Remove v |> ignore
+  member _.Remove v =
+    let mutable stmts = [||]
+    if stmtInfos.Remove(v, &stmts) then
+      (* A split may have reassigned some points to a new block. *)
+      for _, pp in stmts do
+        match stmtOfBBLs.TryGetValue pp with
+        | true, (_, owner) when owner = v -> stmtOfBBLs.Remove pp |> ignore
+        | _ -> ()
+    else
+      ()
 
   /// Forgets everything.
   member _.Clear() =
