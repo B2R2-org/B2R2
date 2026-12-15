@@ -92,7 +92,11 @@ and DominatorTree<'V when 'V: equality>
   public(vertices: IEnumerable<IVertex<'V>>,
          getIDom: IVertex<'V> -> IVertex<'V> | null) =
 
-  let domTree = Dictionary<IVertex<'V>, List<IVertex<'V>>>()
+  let domTree =
+    match vertices with
+    | :? ICollection<IVertex<'V>> as vs -> Dictionary(vs.Count)
+    | _ -> Dictionary<IVertex<'V>, List<IVertex<'V>>>()
+
   let roots = List<IVertex<'V>>()
 
   (* Every vertex gets its list of children up front, so that GetChildren

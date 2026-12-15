@@ -152,6 +152,21 @@ module internal FunctionIdentificationCommon =
       table.AddOrUpdate(cfg, (stamp, value))
       value
 
+  /// Returns what reading the given function up to the given next entry
+  /// gives, which the given table keeps by its CFG, with the counts of its
+  /// vertices and edges and the next entry, so that a function is read anew
+  /// only once it or the next entry has changed.
+  let readOnceUpTo table read (fn: Function, next: Addr) =
+    let cfg = fn.CFG
+    let stamp = cfg.VertexCount, cfg.EdgeCount, next
+    match (table: ConditionalWeakTable<LowUIRCFG, _>).TryGetValue cfg with
+    | true, (stampOfCache, value) when stampOfCache = stamp ->
+      value
+    | _ ->
+      let value = read (fn, next)
+      table.AddOrUpdate(cfg, (stamp, value))
+      value
+
   /// Where the jumps that leave each recovered function go, and what it covers
   /// but for what it reaches only through them, by its CFG, with the counts of
   /// its vertices and edges and the next entry that they hold for, as finding
@@ -186,12 +201,25 @@ module internal FunctionIdentificationCommon =
     |> Array.collect fst
     |> Array.filter (fun t -> not (AddrRangeUnion.containsAddr t home))
 
+  /// Reads what the code that the recovery has built for the function covers,
+  /// merged.
+  let private readCover (fn: Function) =
+    let covered =
+      fn.CFG.Vertices
+      |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+      |> Array.map (fun v -> v.VData.Internals.Range)
+      |> AddrRangeUnion.ofArray
+    covered.Ranges
+
+  /// What the code of each recovered function covers, by its CFG, with the
+  /// counts of its vertices and edges, as reading it takes every block of the
+  /// function, while most functions stay the same from round to round of
+  /// identification.
+  let private coverByCFG = ConditionalWeakTable<LowUIRCFG, _>()
+
   /// Returns what the code that the recovery has built for the functions
   /// covers.
   let coverOf (fns: Function[]) =
     fns
-    |> Array.collect (fun fn ->
-      fn.CFG.Vertices
-      |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
-      |> Array.map (fun v -> v.VData.Internals.Range))
+    |> Array.collect (readOnce coverByCFG readCover)
     |> AddrRangeUnion.ofArray

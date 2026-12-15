@@ -78,15 +78,19 @@ module internal AddrRangeUnion =
     | i -> Some union.Ranges[i]
 
 /// Represents the code that the recovery has built for a function of 32-bit
-/// ARM: what its blocks cover, their instructions, and where the literals that
-/// the instructions load lie.
+/// ARM: what its blocks cover, their instructions by where they end, and
+/// where the literals that the instructions load lie.
 type internal ARM32BuiltCode =
   { /// What the blocks cover, as the ranges that remain once those that
     /// overlap or touch merge, which a union of the code of many functions
     /// sorts far sooner than the ranges of all their blocks.
     Ranges: AddrRange[]
-    /// The instructions of the blocks.
-    Instructions: IInstruction[]
+    /// Where the instructions of the blocks end, in order, each once.
+    Ends: Addr[]
+    /// The instruction that ends where the entry of Ends at the same index
+    /// says, the last of the blocks to end there, as the instructions of
+    /// blocks that overlap may end at the same address.
+    EndingInstructions: IInstruction[]
     /// Where the literals that the instructions load lie.
     Literals: AddrRange[] }
 
@@ -100,6 +104,14 @@ type internal ARM32CodeMemo(hdl: BinHandle) =
   let builtCodeByCFG =
     System.Runtime.CompilerServices.ConditionalWeakTable<LowUIRCFG, _>()
 
+  /// Returns where the given instructions end, in order, each once, along with
+  /// the last of them to end at each.
+  let indexByEnd (instructions: IInstruction[]) =
+    let byEnd = Dictionary<Addr, IInstruction>()
+    for ins in instructions do byEnd[ins.Address + uint64 ins.Length] <- ins
+    let ends = Seq.toArray byEnd.Keys |> Array.sort
+    ends, ends |> Array.map (fun addr -> byEnd[addr])
+
   let readBuiltCode (fn: Function) =
     let blocks =
       fn.CFG.Vertices
@@ -108,8 +120,10 @@ type internal ARM32CodeMemo(hdl: BinHandle) =
     let instructions = blocks |> Array.collect (fun blk -> blk.Instructions)
     let union =
       blocks |> Array.map (fun blk -> blk.Range) |> AddrRangeUnion.ofArray
+    let ends, endingInstructions = indexByEnd instructions
     { Ranges = union.Ranges
-      Instructions = instructions
+      Ends = ends
+      EndingInstructions = endingInstructions
       Literals = instructions |> Array.choose ARM32Code.tryLiteralRangeOf }
 
   /// The binary that the code belongs to.
@@ -200,8 +214,6 @@ type internal ARM32EntryEvidence(memo, recovered, toCalleeAddr, argJumpsOf) =
 
   let isDecodable addr = lu.TryParseInstruction(addr: Addr) |> Result.isOk
 
-  let instructions = builtCode |> Array.collect (fun code -> code.Instructions)
-
   let literalRanges = builtCode |> Array.collect (fun code -> code.Literals)
 
   let literalEnds =
@@ -215,19 +227,70 @@ type internal ARM32EntryEvidence(memo, recovered, toCalleeAddr, argJumpsOf) =
     |> Seq.map (fun s -> s.Address)
     |> HashSet
 
-  let instructionsByEnd =
-    let byEnd = Dictionary<Addr, IInstruction>()
-    for ins in instructions do byEnd[ins.Address + uint64 ins.Length] <- ins
-    byEnd
+  /// The ranges that the code of each built function covers, each with the
+  /// index of the function in builtCode, in the order of where they start.
+  let spans =
+    builtCode
+    |> Array.mapi (fun i code ->
+      code.Ranges |> Array.map (fun range -> struct (range, i)))
+    |> Array.concat
+    |> Array.sortBy (fun (struct (range: AddrRange, _)) -> range.Min)
+
+  /// Where each of the spans starts.
+  let spanStarts = spans |> Array.map (fun (struct (range, _)) -> range.Min)
+
+  /// How far the spans up to each one reach at most, which bounds the search
+  /// for the spans that cover an address.
+  let spanReaches =
+    spans
+    |> Array.scan (fun reach (struct (range, _)) -> max reach range.Max) 0UL
+    |> Array.tail
+
+  /// Finds the instruction of the given built code that ends right at the
+  /// address.
+  let tryFindEndingIn (code: ARM32BuiltCode) (addr: Addr) =
+    match System.Array.BinarySearch(code.Ends, addr) with
+    | i when i >= 0 -> Some code.EndingInstructions[i]
+    | _ -> None
+
+  /// Returns the index of the last span that starts at or below the address,
+  /// or -1 if none does.
+  let lastSpanFrom (addr: Addr) =
+    let rec lastOf i =
+      let next = i + 1
+      if next < spanStarts.Length && spanStarts[next] = addr then lastOf next
+      else i
+    match System.Array.BinarySearch(spanStarts, addr) with
+    | i when i >= 0 -> lastOf i
+    | i -> ~~~i - 1
+
+  /// Finds the instruction that the recovery has built that ends right at the
+  /// address: that of the function that comes last in builtCode among those
+  /// with one there, as one dictionary of all their instructions would keep.
+  /// A function with an instruction that ends there covers the byte below.
+  let tryFindBuiltAbove (addr: Addr) =
+    let below = addr - 1UL
+    let rec find j bestIdx best =
+      if j < 0 || spanReaches[j] < below then
+        best
+      else
+        let struct (range, i) = spans[j]
+        if range.Max >= below && i > bestIdx then
+          match tryFindEndingIn builtCode[i] addr with
+          | Some ins -> find (j - 1) i (Some ins)
+          | None -> find (j - 1) bestIdx best
+        else
+          find (j - 1) bestIdx best
+    find (lastSpanFrom below) -1 None
 
   /// Returns the instruction that ends right at the address, telling whether
   /// the recovery has built it: the one built there, or else the one that
   /// decodes there.
   let tryFindAbove addr =
-    match instructionsByEnd.TryGetValue addr with
-    | true, ins ->
+    match tryFindBuiltAbove addr with
+    | Some ins ->
       Some(ins, true)
-    | false, _ ->
+    | None ->
       ARM32Code.tryDecodeAbove lu addr |> Option.map (fun ins -> ins, false)
 
   let returning =
