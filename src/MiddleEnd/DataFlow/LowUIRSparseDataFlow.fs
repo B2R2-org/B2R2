@@ -1189,9 +1189,27 @@ module internal AnalysisCore = begin
     | _ ->
       ()
 
-  /// Remove invalid constraints before looking for new ones. Both a pi
-  /// and the phi replacing it define the same variable at block entry.
-  let preparePis (g: IDiGraph<_, _>) (state: State<_>) =
+  /// A lost edge can make a join more precise or unnecessary. Retire its
+  /// definitions before placement so their users can start from bottom.
+  let discardStalePhis (g: IDiGraph<_, _>) (state: State<_>) v replace =
+    match state.PhiInfos.TryGetValue v with
+    | true, phis ->
+      let incoming = HashSet<ProgramPoint>()
+      for pred in g.GetPreds v do
+        let _, pp = state.PeekStmtInfos pred |> Array.last
+        incoming.Add pp |> ignore
+      let stale pp = not (incoming.Contains pp)
+      if phis.Values |> Seq.exists (fun defs -> Seq.exists stale defs.Keys) then
+        for vk in phis.Keys do replace v vk
+        removePhisOf state v
+        state.MutablePhiInfos.Remove v |> ignore
+      else
+        ()
+    | _ ->
+      ()
+
+  /// A pi and the phi replacing it define the same variable at block entry.
+  let prepareBlockEntries (g: IDiGraph<_, _>) (state: State<_>) =
     let mutable changed = []
     let mutable newDefs = []
     let replace (v: IVertex<LowUIRBasicBlock>) vk =
@@ -1216,6 +1234,7 @@ module internal AnalysisCore = begin
     for v in state.PendingVertices do
       if g.Contains v && not (state.PiInfos.ContainsKey v) then
         tryInstallPi g state v replace
+        discardStalePhis g state v replace
       else
         ()
     match changed, newDefs with
@@ -2296,7 +2315,7 @@ let private computeSettled g (state: State<_>) =
 let private computeChanges g (state: State<_>) =
   let dom = buildDominance g
   removeInvalidChains state
-  let changes = preparePis g state
+  let changes = prepareBlockEntries g state
   calculateChains g state dom (HashSet())
   (* When a pi replaces no phi, its uses only become visible once the
      chains have redirected reads from the previous reaching definition. *)

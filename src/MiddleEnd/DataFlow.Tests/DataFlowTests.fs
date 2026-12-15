@@ -1584,6 +1584,41 @@ type DataFlowTests() =
     Assert.AreEqual<ConstantDomain.Lattice>(ConstantDomain.NotAConst, ecx)
 
   [<TestMethod>]
+  member _.``Removing a back edge restores register and stack values``() =
+    let brew =
+      [ "b901000000" (* 00: mov ecx, 1 *)
+        "4883ec10" (* 05: sub rsp, 16 *)
+        "ffc1" (* 09: inc ecx *)
+        "85ff" (* 0b: test edi, edi *)
+        "75f6" (* 0d: jne 5 *)
+        "4889c8" (* 0f: mov rax, rcx *)
+        "4889e2" (* 12: mov rdx, rsp *)
+        "c3" ]
+      |> String.concat ""
+      |> Binaries.loadX64
+    let cfg = brew.Functions[0UL].CFG
+    let loop = cfg.FindVertexBy(fun v -> v.VData.Internals.PPoint.Address = 5UL)
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    let state = cp.State
+    let rcx = Regular(Register.toRegID Register.RCX)
+    let rsp = Register.toRegID Register.RSP
+    let reg = brew.BinHandle.RegisterFactory.GetRegVar rsp
+    let check count stack =
+      state.MarkVertexAsPending loop
+      (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+      let c = state.GetAbsValueOfUse(ProgramPoint(0xFUL, 1), rcx)
+      let sp = state.EvaluateAddressExpr(ProgramPoint(0x12UL, 1), reg)
+      Assert.AreEqual<ConstantDomain.Lattice>(count, c)
+      Assert.AreEqual<AddressDomain.Lattice>(stack, sp)
+    let label = cfg.FindEdge(loop, loop).Label
+    let slot = AddressDomain.StackAddr(BitVector(-16L, 64<rt>))
+    for _ in 1..2 do
+      check ConstantDomain.NotAConst AddressDomain.NotAConst
+      cfg.RemoveEdge(cfg.FindEdge(loop, loop))
+      check (mkConst 2u 64<rt>) slot
+      cfg.AddEdge(loop, loop, label)
+
+  [<TestMethod>]
   member _.``Sparse Data Flow reads late past a definition that left``() =
     let brew =
       [ "31c9" (* 00: xor ecx, ecx *)
