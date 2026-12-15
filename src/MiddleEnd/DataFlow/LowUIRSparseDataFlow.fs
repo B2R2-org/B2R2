@@ -140,8 +140,12 @@ type State<'Lattice when 'Lattice: equality>
   /// Clients can keep references to maps after first inspecting them.
   let mutable full = false
 
-  let ensureFull () =
-    if not full then
+  /// Per-block maps also describe variables that no statement reads.
+  let mutable boundaries = false
+
+  let ensureFull includeBoundaries =
+    if not full || (includeBoundaries && not boundaries) then
+      boundaries <- includeBoundaries
       full <- true
       match queries with
       | Some q -> q.Expand()
@@ -620,6 +624,7 @@ type State<'Lattice when 'Lattice: equality>
   let reset () =
     queries <- None
     full <- false
+    boundaries <- false
     stmtCache.Clear()
     piInfos.Clear()
     domain <- None
@@ -647,7 +652,7 @@ type State<'Lattice when 'Lattice: equality>
   /// Maps a CFG vertex to its phi information.
   member _.PhiInfos
     with get() =
-      ensureFull ()
+      ensureFull false
       phiInfos :> IReadOnlyDictionary<_, _>
 
   member internal _.MutablePhiInfos with get() = phiInfos
@@ -657,7 +662,7 @@ type State<'Lattice when 'Lattice: equality>
   /// Maps a CFG vertex to its incoming definitions.
   member _.PerVertexIncomingDefs
     with get() =
-      ensureFull ()
+      ensureFull true
       perVertexIncomingDefs :> IReadOnlyDictionary<_, _>
 
   member internal _.MutablePerVertexIncomingDefs
@@ -666,7 +671,7 @@ type State<'Lattice when 'Lattice: equality>
   /// Maps a CFG vertex to its outgoing definitions.
   member _.PerVertexOutgoingDefs
     with get() =
-      ensureFull ()
+      ensureFull true
       perVertexOutgoingDefs :> IReadOnlyDictionary<_, _>
 
   member internal _.MutablePerVertexOutgoingDefs
@@ -675,7 +680,7 @@ type State<'Lattice when 'Lattice: equality>
   /// Maps a variable def to its uses.
   member _.DefUseMap
     with get() =
-      ensureFull ()
+      ensureFull false
       defUseMap :> IReadOnlyDictionary<_, _>
 
   member internal _.MutableDefUseMap with get() = defUseMap
@@ -683,7 +688,7 @@ type State<'Lattice when 'Lattice: equality>
   /// Maps a variable use to its definition.
   member _.UseDefMap
     with get() =
-      ensureFull ()
+      ensureFull false
       useDefMap :> IReadOnlyDictionary<_, _>
 
   member internal _.MutableUseDefMap with get() = useDefMap
@@ -715,6 +720,8 @@ type State<'Lattice when 'Lattice: equality>
     and set value = queries <- value
 
   member internal _.NeedsFullChains = full
+
+  member internal _.NeedsBlockMaps = boundaries
 
   member internal _.Lattice = lattice
 
@@ -1547,7 +1554,9 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
         placePhi state v kind |> ignore
         let defs = state.MutablePhiInfos[v][kind]
         for pred in preds[v] do
-          defs[getEndPP state pred] <- outgoing pred kind
+          let def = outgoing pred kind
+          defs[getEndPP state pred] <- def
+          if state.NeedsFullChains then updateDefUseChain state id def else ()
       else
         ()
 
@@ -1653,12 +1662,10 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
   /// A map also exposes definitions with no local use. Follow each kind
   /// until it is overwritten. At a join, the same lookup as a point query
   /// determines the final definition regardless of traversal order.
-  let materialize (g: IDiGraph<_, _>) =
+  let buildBlockMaps (g: IDiGraph<_, _>) =
     let ins = state.MutablePerVertexIncomingDefs
     let outs = state.MutablePerVertexOutgoingDefs
     let work = Queue<_>()
-    state.MutableUseDefMap.Clear()
-    state.MutableDefUseMap.Clear()
     ins.Clear()
     outs.Clear()
     for v in g.Vertices do
@@ -1681,10 +1688,20 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
             work.Enqueue(succ, kind)
           else
             ()
+
+  /// Resolve actual reads first. Only explicit block map requests need
+  /// joins for variables with no uses. Retain any phi already queried.
+  let materialize (g: IDiGraph<_, _>) =
+    state.MutableUseDefMap.Clear()
+    state.MutableDefUseMap.Clear()
     for KeyValue(v, phis) in state.MutablePhiInfos do
       for KeyValue(kind, operands) in phis do
         let site = key v kind
         for def in operands.Values do updateDefUseChain state site def
+    if state.NeedsBlockMaps then
+      buildBlockMaps g
+    else
+      for v in g.Vertices do scanBlock g v |> ignore
 
   let resolve g v stmt (site: VarPoint) =
     let pp, kind = site.ProgramPoint, site.VarKind

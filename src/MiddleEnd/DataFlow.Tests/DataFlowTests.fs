@@ -1715,6 +1715,28 @@ type DataFlowTests() =
       Assert.AreEqual<bool>(true, state.SSAVarToVp.ContainsKey entry)
 
   [<TestMethod>]
+  member _.``Enumerating uses skips unread joins until queried``() =
+    let brew = Binaries.loadX64 "b901000000b90200000085ff75f7c3"
+    let cfg = brew.Functions[0UL].CFG
+    let loop = cfg.FindVertexBy(fun v -> v.VData.Internals.PPoint.Address = 5UL)
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    let state = cp.State
+    state.TracksCallClobbers <- false
+    state.UseDefMap |> ignore
+    (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+    let phi = irReg 5UL 0 Register.RCX
+    let entry = irReg 0UL 1 Register.RCX
+    let uses = state.DefUseMap
+    let phis = state.PhiInfos
+    let hasPhi () =
+      phis.ContainsKey loop && phis[loop].ContainsKey phi.VarKind
+    Assert.AreEqual<bool>(false, hasPhi ())
+    Assert.AreEqual<bool>(false, uses[entry].Contains phi)
+    Assert.AreEqual<bool>(true, state.TryGetPhiOperands(phi).IsSome)
+    Assert.AreEqual<bool>(true, hasPhi ())
+    Assert.AreEqual<bool>(true, uses[entry].Contains phi)
+
+  [<TestMethod>]
   member _.``Full maps keep a queried phi until its back edge leaves``() =
     let brew = Binaries.loadX64 "b901000000b90200000085ff75f7c3"
     let cfg = brew.Functions[0UL].CFG
