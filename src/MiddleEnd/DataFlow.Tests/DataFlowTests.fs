@@ -1715,6 +1715,36 @@ type DataFlowTests() =
       Assert.AreEqual<bool>(true, state.SSAVarToVp.ContainsKey entry)
 
   [<TestMethod>]
+  member _.``Full maps keep a queried phi until its back edge leaves``() =
+    let brew = Binaries.loadX64 "b901000000b90200000085ff75f7c3"
+    let cfg = brew.Functions[0UL].CFG
+    let loop = cfg.FindVertexBy(fun v -> v.VData.Internals.PPoint.Address = 5UL)
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    let state = cp.State
+    state.TracksCallClobbers <- false
+    let compute () =
+      state.MarkVertexAsPending loop
+      (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+    compute ()
+    let phi = irReg 5UL 0 Register.RCX
+    let entry = irReg 0UL 1 Register.RCX
+    let body = irReg 5UL 1 Register.RCX
+    Assert.AreEqual<bool>(true, state.TryGetPhiOperands(phi).IsSome)
+    let name = state.GetSSAVar phi
+    let ins, outs = state.PerVertexIncomingDefs, state.PerVertexOutgoingDefs
+    let uses = state.DefUseMap
+    Assert.AreEqual(phi, ins[loop][phi.VarKind])
+    Assert.AreEqual(body, outs[loop][phi.VarKind])
+    Assert.AreEqual<bool>(true, uses[entry].Contains phi)
+    Assert.AreEqual<bool>(true, uses[body].Contains phi)
+    Assert.AreEqual(name, state.GetSSAVar phi)
+    cfg.RemoveEdge(cfg.FindEdge(loop, loop))
+    compute ()
+    Assert.AreEqual(entry, ins[loop][phi.VarKind])
+    Assert.AreEqual<bool>(false, uses[entry].Contains phi)
+    Assert.AreEqual<bool>(false, state.SSAVarToVp.ContainsKey name)
+
+  [<TestMethod>]
   [<DataRow(true)>]
   [<DataRow(false)>]
   member _.``Removing a back edge restores register and stack values``(track) =
