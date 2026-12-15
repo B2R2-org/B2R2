@@ -22,6 +22,7 @@
     <Compile Include="ImmutableArrayTests.fs" />
     <Compile Include="SortedListTests.fs" />
     <Compile Include="PersistentQueueTests.fs" />
+    <Compile Include="UniqueQueueTests.fs" />
     <Compile Include="LoggingTests.fs" />
     <Compile Include="ISATests.fs" />
     <Compile Include="AddrTests.fs" />
