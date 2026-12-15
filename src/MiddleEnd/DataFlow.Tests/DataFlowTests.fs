@@ -785,6 +785,37 @@ type DataFlowTests() =
     let loaded = state.GetAbsValue { ProgramPoint = pp; VarKind = Regular v0 }
     Assert.AreEqual<ConstantDomain.Lattice>(ConstantDomain.NotAConst, loaded)
 
+  [<TestMethod>]
+  member _.``Evaluate a frame pointer definition only on demand``() =
+    (* mov ebp, ebx; mov ecx, ebp; ret *)
+    let code = ByteArray.ofHexString "89dd89e9c3"
+    let brew =
+      Binaries.Binary(code, Architecture.Intel, WordSize.Bit32)
+      |> Binaries.loadOne
+    let cfg = brew.Functions[0UL].CFG
+    let value = BitVector(42u, 32<rt>)
+    let mutable reads = 0
+    let provider =
+      { new IRegisterInitialValueProvider with
+          member _.TryGetInitialValue rid =
+            if rid = Register.toRegID Register.EBX then
+              reads <- reads + 1
+              Some value
+            else
+              None }
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices, provider)
+    let compute () =
+      (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+    let ebp = Register.toRegID Register.EBP
+    let reg = brew.BinHandle.RegisterFactory.GetRegVar ebp
+    let query () = cp.State.EvaluateAddressExpr(ProgramPoint(2UL, 1), reg)
+    compute ()
+    Assert.AreEqual(0, reads)
+    Assert.AreEqual(AddressDomain.Offset value, query ())
+    compute ()
+    Assert.AreEqual(AddressDomain.Offset value, query ())
+    Assert.AreEqual(1, reads)
+
   /// What a register holds on entry is no known address, so a register that
   /// holds either that or the address of a slot holds no known one, and the
   /// store through it names no slot.

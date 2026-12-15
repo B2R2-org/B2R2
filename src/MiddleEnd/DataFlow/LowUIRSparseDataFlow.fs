@@ -94,17 +94,8 @@ type private DemandSolver<'L when 'L: equality>
   member _.Read vp =
     let isQuery = pending.IsEmpty
     let cell = getOrEnqueue vp
-    if isQuery then
-      try
-        solve ()
-      with _ ->
-        (* Never expose a partial fixed point after a failed query. *)
-        pending.Clear()
-        cells.Clear()
-        owners.Clear()
-        reraise ()
-    else
-      cell.Uses.Add(pending.Peek()) |> ignore
+    if isQuery then solve ()
+    else cell.Uses.Add(pending.Peek()) |> ignore
     cell.Value
 
   /// A changed input can make a value more precise. Discard the entire
@@ -150,8 +141,7 @@ type State<'Lattice when 'Lattice: equality>
 
   let mutable domain: Lazy<DemandSolver<'Lattice>> option = None
 
-  /// Maps a VarPoint to its abstract value in the address domain.
-  let spAbsValues = Dictionary<VarPoint, AddressDomain.Lattice>()
+  let mutable addresses: DemandSolver<AddressDomain.Lattice> option = None
 
   let phiInfos = Dictionary<IVertex<LowUIRBasicBlock>, PhiInfo>()
 
@@ -174,11 +164,6 @@ type State<'Lattice when 'Lattice: equality>
   /// only grows: a vertex is scanned into it once, when it is first pending,
   /// and its statements never change afterwards.
   let everUsedVarKinds = HashSet<VarKind>()
-
-  /// Maps a program point to the stack slot whose address the statement there
-  /// puts in a register other than those that follow the stack, where a
-  /// callee may get it.
-  let stackAddrEscapes = Dictionary<ProgramPoint, int>()
 
   /// Maps a program point to the stack slot in which the statement there saves
   /// what a register holds on entry.
@@ -244,11 +229,19 @@ type State<'Lattice when 'Lattice: equality>
       | Some bv -> AddressDomain.Const bv
       | None -> AddressDomain.NotAConst
 
-  let spGetAbsValue vp =
-    match spAbsValues.TryGetValue vp with
-    | true, c -> c
-    | false, _ when vp.ProgramPoint.IsFake -> spGetInitialAbsValue vp.VarKind
-    | false, _ -> AddressDomain.Undef
+  let spGetAbsValue (vp: VarPoint) =
+    if vp.ProgramPoint.IsFake then
+      spGetInitialAbsValue vp.VarKind
+    else
+      match addresses with
+      | Some solver -> solver.Read vp
+      | None -> AddressDomain.Undef
+
+  let forgetValues v =
+    forgetDomain v
+    match addresses with
+    | Some solver -> solver.Invalidate v
+    | None -> ()
 
   let spEvaluateVar varKind pp =
     let vp = { ProgramPoint = pp; VarKind = varKind }
@@ -606,44 +599,11 @@ type State<'Lattice when 'Lattice: equality>
     let maxCopyDepth = 12
     LowUIRAddress.evalExpr (read maxCopyDepth) pp src
 
-  let spSubState =
-    let flowQueue = UniqueQueue()
-    let defSiteQueue = UniqueQueue()
-    let blockEntryQueue = Queue()
-    let executedFlows = HashSet()
-    let executedVertices = HashSet()
-    { new ISubState<AddressDomain.Lattice> with
-        member _.FlowQueue = flowQueue
-        member _.DefSiteQueue = defSiteQueue
-        member _.BlockEntryQueue = blockEntryQueue
-        member _.ExecutedFlows = executedFlows
-        member _.ExecutedVertices = executedVertices
-        member _.EvalPi(pp, src, peer) =
-          let eval e = evaluatePi pp e |> AddressDomain.holdInStackPointer
-          match src with
-          | Var(RegisterID = rid) when hdl.RegisterFactory.IsStackPointer rid ->
-            AddressDomain.meet (eval src) (eval peer)
-          | _ ->
-            AddressDomain.meet (spEvaluateExpr pp src) (spEvaluateExpr pp peer)
-        member _.Bottom = AddressDomain.Undef
-        member _.GetAbsValue vp = spGetAbsValue vp
-        member _.SetAbsValue(vp, absVal) = spAbsValues[vp] <- absVal
-        member _.Join(a, b) = AddressDomain.join a b
-        member _.Meet(a, b) = AddressDomain.meet a b
-        member _.Subsume(a, b) = AddressDomain.subsume a b }
-
-  let resetSubState (subState: ISubState<_>) =
-    subState.FlowQueue.Clear()
-    subState.DefSiteQueue.Clear()
-    subState.BlockEntryQueue.Clear()
-    subState.ExecutedFlows.Clear()
-    subState.ExecutedVertices.Clear()
-
   let reset () =
     stmtCache.Clear()
     piInfos.Clear()
     domain <- None
-    spAbsValues.Clear()
+    addresses <- None
     phiInfos.Clear()
     perVertexIncomingDefs.Clear()
     perVertexOutgoingDefs.Clear()
@@ -653,14 +613,12 @@ type State<'Lattice when 'Lattice: equality>
     verticesForRemoval.Clear()
     usedVarKindsMemo.Clear()
     everUsedVarKinds.Clear()
-    stackAddrEscapes.Clear()
     registerSaves.Clear()
     usedStackOffsets.Clear()
     callClobbers.Clear()
     vpToSSAVar.Clear()
     ssaVarCounter <- 0
     ssaVarToVp.Clear()
-    resetSubState spSubState
 
   /// Returns the binary handle associated with this state.
   member _.BinHandle with get() = hdl
@@ -703,8 +661,6 @@ type State<'Lattice when 'Lattice: equality>
 
   member internal _.EverUsedVarKinds with get() = everUsedVarKinds
 
-  member internal _.StackAddrEscapes with get() = stackAddrEscapes
-
   member internal _.RegisterSaves with get() = registerSaves
 
   member internal _.UsedStackOffsets with get() = usedStackOffsets
@@ -727,8 +683,10 @@ type State<'Lattice when 'Lattice: equality>
   /// statement and its corresponding vertex that contains the statement.
   member _.StmtOfBBLs with get() = stmtCache.StmtOfBBLs
 
-  /// Returns the sub-state for the address domain.
-  member internal _.StackPointerSubState with get() = spSubState
+  /// Defer address queries until the register definitions are linked.
+  member val internal RegistersOnly = false with get, set
+
+  member internal _.HasDomains = addresses.IsSome
 
   member internal _.Lattice = lattice
 
@@ -740,13 +698,23 @@ type State<'Lattice when 'Lattice: equality>
   member internal _.HasVerticesToProcess with get() =
     verticesForProcessing.Count > 0 || verticesForRemoval.Count > 0
 
-  member internal _.PrepareDomain evaluate =
-    if domain.IsNone then
-      domain <- Some(lazy (DemandSolver(lattice, stmtCache, evaluate)))
-    else
-      ()
+  member internal _.PrepareDomains(sp, evalAddress, evalDomain) =
+    addresses <- Some(DemandSolver(sp, stmtCache, evalAddress))
+    domain <- Some(lazy (DemandSolver(lattice, stmtCache, evalDomain)))
+
+  member internal _.ForgetValues v = forgetValues v
 
   member internal _.ForgetDomain v = forgetDomain v
+
+  member internal _.ReadAddress vp = spGetAbsValue vp
+
+  member internal _.EvalAddressPi(pp, src, peer) =
+    let eval e = evaluatePi pp e |> AddressDomain.holdInStackPointer
+    match src with
+    | Var(RegisterID = rid) when hdl.RegisterFactory.IsStackPointer rid ->
+      AddressDomain.meet (eval src) (eval peer)
+    | _ ->
+      AddressDomain.meet (spEvaluateExpr pp src) (spEvaluateExpr pp peer)
 
   member internal _.EvalPi(pp, src, peer) =
     let value = scheme.EvalExpr(pp, src)
@@ -779,11 +747,6 @@ type State<'Lattice when 'Lattice: equality>
   /// Clears the pending vertices.
   member _.ClearPendingVertices() = verticesForProcessing.Clear()
 
-  /// Enqueues the pending vertices to the given sub-state.
-  member internal _.EnqueuePendingVertices(subState: ISubState<_>) =
-    for v in verticesForProcessing do
-      subState.FlowQueue.Enqueue(null, v)
-
   /// Dequeues the vertex for removal. When there is no vertex to remove, it
   /// returns `false`.
   member _.DequeueVertexForRemoval() =
@@ -809,10 +772,14 @@ type State<'Lattice when 'Lattice: equality>
 
   /// A more precise input cannot be propagated by joining it with top.
   member internal _.ForgetValue vp =
-    spAbsValues.Remove vp |> ignore
     match stmtCache.StmtOfBBLs.TryGetValue vp.ProgramPoint with
-    | true, (_, v) -> forgetDomain v
-    | _ -> ()
+    | true, (_, v) ->
+      (* Address evaluation never follows the contents of a load. *)
+      match vp.VarKind with
+      | StackLocal _ | Global _ -> forgetDomain v
+      | _ -> forgetValues v
+    | _ ->
+      ()
 
   member internal _.DetachUse vp =
     match useDefMap.TryGetValue vp with
@@ -1028,12 +995,9 @@ module internal AnalysisCore = begin
     | false, _ ->
       ()
 
-  /// Forgets what the statements of the given vertex tell about the stack:
-  /// the slots whose addresses they hand on and those in which they save
-  /// registers.
+  /// Forgets register saves and call clobbers in the removed vertex.
   let forgetStackFacts (state: State<_>) v =
     for _, pp in state.GetStmtInfos v do
-      state.StackAddrEscapes.Remove pp |> ignore
       state.RegisterSaves.Remove pp |> ignore
     state.CallClobbers.Remove v |> ignore
 
@@ -1042,7 +1006,7 @@ module internal AnalysisCore = begin
   let rec removeInvalidChains (state: State<_>) =
     match state.DequeueVertexForRemoval() with
     | true, v when state.PerVertexIncomingDefs.ContainsKey v ->
-      state.ForgetDomain v
+      state.ForgetValues v
       forgetStackFacts state v
       state.RemoveStmtsOf v
       removePhisOf state v
@@ -1132,28 +1096,13 @@ module internal AnalysisCore = begin
   /// Gets the kind of the variable that names the memory at the address that
   /// the given expression gives at the given point, if that is a known one.
   let tryGetMemoryVarKind (state: State<_>) pp e =
-    state.EvaluateAddressExpr(pp, e)
-    |> LowUIRAddress.tryGetMemoryVarKind
+    if state.RegistersOnly then None
+    else LowUIRAddress.tryGetMemoryVarKind (state.EvaluateAddressExpr(pp, e))
 
-  /// Queues a phi operand that the chains have just added or replaced, since
-  /// the phi may belong to a vertex that has already run, and no flow is bound
-  /// to bring the operand in. Address evaluation reads the address of a
-  /// load but never the value at that address, so a memory phi has no
-  /// operand to revisit in the stack pointer pass.
-  let enqueuePhiOperand (state: State<_>) (phi: VarPoint) def =
-    match phi.VarKind with
-    | StackLocal _ | Global _ -> ()
-    | _ -> state.StackPointerSubState.BlockEntryQueue.Enqueue((phi, def))
-    match state.StmtOfBBLs.TryGetValue phi.ProgramPoint with
-    | true, (_, v) -> state.ForgetDomain v
-    | _ -> ()
-
-  /// Work deferred across the propagation passes when pi definitions change.
+  /// Rebuild affected memory accesses after a pi changes.
   type PiChanges =
     { /// Follow uses of new definitions once the chains have been rebuilt.
       NewDefs: VarPoint list
-      /// Retry affected puts still at bottom after the queues drain.
-      Puts: ResizeArray<VarPoint>
       /// Rebuild memory joins once stack addresses have settled.
       MemoryVertices: HashSet<IVertex<LowUIRBasicBlock>> }
 
@@ -1184,14 +1133,12 @@ module internal AnalysisCore = begin
         let vp = { ProgramPoint = pp; VarKind = VarKind.ofIRExpr dst }
         if add vp then
           noteLoads state loads pp src
-          changes.Puts.Add vp
         else
           ()
       | true, (Store(Addr = addr; Value = value), v) when stores.Add pp ->
         noteLoads state loads pp addr
         noteLoads state loads pp value
         changes.MemoryVertices.Add v |> ignore
-        state.StackPointerSubState.DefSiteQueue.Enqueue pp
         match tryGetMemoryVarKind state pp addr with
         | Some vk -> add { ProgramPoint = pp; VarKind = vk } |> ignore
         | None -> ()
@@ -1205,8 +1152,7 @@ module internal AnalysisCore = begin
     for load in loads do state.DetachUse load
     defs
 
-  /// Rejoin the unaffected inputs. The changed ones will reach the phi
-  /// through normal propagation when their definitions acquire a value.
+  /// Drop cached users and retire memory definitions that may change slots.
   let revisitPiUsers (state: State<_>) changes roots =
     let defs = collectPiUsers state changes roots
     for vp in defs do
@@ -1223,13 +1169,7 @@ module internal AnalysisCore = begin
         | None ->
           ()
       | _ ->
-        match state.TryGetPhiOperands vp with
-        | Some incoming ->
-          for def in incoming do
-            if not (defs.Contains def) then enqueuePhiOperand state vp def
-            else ()
-        | None ->
-          ()
+        ()
 
   let tryPiEdge (g: IDiGraph<_, _>) v =
     match g.GetPredEdges v with
@@ -1307,10 +1247,6 @@ module internal AnalysisCore = begin
         newDefs <- vp :: newDefs
       else
         changed <- vp :: changed
-      if g.Contains v then
-        state.StackPointerSubState.ExecutedFlows.Remove((null, v)) |> ignore
-      else
-        ()
     for KeyValue(v, pi) in state.PiInfos do
       if not (g.Contains v) || tryPiEdge g v <> Some pi.Edge then
         removePi state v pi
@@ -1330,7 +1266,6 @@ module internal AnalysisCore = begin
     | _ ->
       let changes =
         { NewDefs = newDefs
-          Puts = ResizeArray()
           MemoryVertices = HashSet() }
       match changed with
       | [] -> ()
@@ -1531,9 +1466,7 @@ module internal AnalysisCore = begin
 
   /// Checks if the given vertex defines any of the given kinds, as
   /// getDefinedVarKinds would tell, without collecting what it defines. What
-  /// its stores and its call define, which the stack pointer propagation
-  /// tells, matters only if the given flag says that the kinds hold a slot or
-  /// a global.
+  /// its stores and its call define matters only for slots and globals.
   let definesAny (state: State<_>) (kinds: HashSet<_>) readsMemory v =
     let stmts = state.GetStmtInfos v
     let mutable found = false
@@ -1811,7 +1744,8 @@ module internal AnalysisCore = begin
   let rec update g state domTree (visited: HashSet<_>) blk v ins =
     assert (not <| visited.Contains v)
     visited.Add v |> ignore
-    (state: State<_>).ForgetDomain v
+    if (state: State<_>).RegistersOnly then state.ForgetValues v
+    else state.ForgetDomain v
     let ins = updateIncomingDefsWithPhis state v ins
     let outs = updateChainsWithBBLStmts g state blk v ins
     for child in (domTree: DominatorTree<_>).GetChildren v do
@@ -1869,11 +1803,11 @@ module internal AnalysisCore = begin
       inDefs[incomingPP] <- incomingDef
       removePhiUse state inDefs oldDef useSite
       updateDefUseChain state useSite incomingDef
-      enqueuePhiOperand state useSite incomingDef
+      state.ForgetValue useSite
     | false, _ ->
       inDefs[incomingPP] <- incomingDef
       updateDefUseChain state useSite incomingDef
-      enqueuePhiOperand state useSite incomingDef
+      state.ForgetValue useSite
 
   /// Updates the operands of the phis of the given vertex with what its
   /// predecessors define.
@@ -1920,39 +1854,11 @@ module internal AnalysisCore = begin
     for root in dom.DominatorTree.Roots do
       incrementalUpdate g state visited blk dom root
     updatePhis g state visited
+    visited
 
   let isStackRelatedRegister (hdl: BinHandle) rid =
     hdl.RegisterFactory.IsStackPointer rid
     || hdl.RegisterFactory.IsFramePointer rid
-
-  /// At position zero a changed input wakes a pi or one operand of a phi.
-  /// Queue ordinary statements by program point.
-  let enqueueUse (subState: ISubState<_>) def (useVp: VarPoint) =
-    if useVp.ProgramPoint.Position = 0 then
-      subState.BlockEntryQueue.Enqueue((useVp, def))
-    else
-      subState.DefSiteQueue.Enqueue useVp.ProgramPoint
-
-  let updateAbsValue subState defUseMap vp prev curr =
-    if (subState: ISubState<_>).Subsume(prev, curr) then
-      ()
-    else
-      subState.SetAbsValue(vp, subState.Join(prev, curr))
-      match (defUseMap: IReadOnlyDictionary<_, _>).TryGetValue vp with
-      | false, _ ->
-        ()
-      | true, uses ->
-        uses |> Seq.iter (enqueueUse subState vp)
-
-  /// Notes whether the given value, which the statement at pp puts in a
-  /// register other than those that follow the stack, is the address of a
-  /// stack slot.
-  let noteStackAddrEscape (state: State<_>) pp value =
-    match value with
-    | AddressDomain.OnStack off ->
-      state.StackAddrEscapes[pp] <- LowUIRAddress.toFrameOffset off
-    | _ ->
-      state.StackAddrEscapes.Remove pp |> ignore
 
   /// Checks if no definition in the function reaches the given use of a
   /// variable at pp, which then holds what it held on entry.
@@ -1976,8 +1882,13 @@ module internal AnalysisCore = begin
   /// Notes whether the store at pp saves in a stack slot what a register holds
   /// on entry.
   let noteRegisterSave (state: State<_>) pp addr value =
-    match state.EvaluateAddressExpr(pp, addr) with
-    | AddressDomain.OnStack off when isEntryValueOfRegister state pp value ->
+    let slot =
+      if isEntryValueOfRegister state pp value then
+        state.EvaluateAddressExpr(pp, addr)
+      else
+        AddressDomain.Undef
+    match slot with
+    | AddressDomain.OnStack off ->
       state.RegisterSaves[pp] <- LowUIRAddress.toFrameOffset off
     | _ ->
       state.RegisterSaves.Remove pp |> ignore
@@ -2013,43 +1924,36 @@ module internal AnalysisCore = begin
     | _ ->
       AddressDomain.hold value
 
-  let spTransfer (state: State<_>) (stmt, pp) =
+  let evalAddressStatement (state: State<_>) (vp: VarPoint) stmt =
+    let pp = vp.ProgramPoint
     match stmt with
-    | Put(Dst = dst; Src = src) ->
-      let varKind = VarKind.ofIRExpr dst
-      let currConst =
-        match varKind with
-        | Regular _ when src = dst ->
-          (* A register that the code puts onto itself keeps what it holds,
-             as the zero register of RISCV does at every jump that links
-             nothing, where the lifter puts it onto itself. *)
-          state.EvaluateAddressExpr(pp, src) |> Some
-        | Regular rid when isStackRelatedRegister state.BinHandle rid ->
-          state.EvaluateAddressExpr(pp, src)
-          |> AddressDomain.holdInStackPointer
-          |> recoverStackPointer state rid pp
-          |> Some
-        | Regular _ ->
-          let value = state.EvaluateAddressExpr(pp, src)
-          noteStackAddrEscape state pp value
-          holdInRegister state src value |> Some
-        | Temporary _ ->
-          state.EvaluateAddressExpr(pp, src) |> Some
-        | _ ->
-          None
-      match currConst with
-      | None ->
-        ()
-      | Some currConst ->
-        let vp = { ProgramPoint = pp; VarKind = varKind }
-        let subState = state.StackPointerSubState
-        let prevConst = subState.GetAbsValue vp
-        let defUseMap = state.DefUseMap
-        updateAbsValue subState defUseMap vp prevConst currConst
-    | Store(Addr = addr; Value = value) ->
-      noteRegisterSave state pp addr value
+    | Put(Dst = dst; Src = src) when VarKind.ofIRExpr dst = vp.VarKind ->
+      let value = state.EvaluateAddressExpr(pp, src)
+      match vp.VarKind with
+      | Regular _ when src = dst ->
+        (* A self-copy preserves even the zero register of RISC-V. *)
+        value
+      | Regular rid when isStackRelatedRegister state.BinHandle rid ->
+        value
+        |> AddressDomain.holdInStackPointer
+        |> recoverStackPointer state rid pp
+      | Regular _ ->
+        holdInRegister state src value
+      | _ ->
+        value
     | _ ->
-      ()
+      AddressDomain.Undef
+
+  /// A store has no address-domain result to query. Check saves separately
+  /// because they limit what a callee can write through a stack pointer.
+  let findRegisterSaves (state: State<_>) visited =
+    for v in visited do
+      for stmt, pp in state.GetStmtInfos v do
+        match stmt with
+        | Store(Addr = addr; Value = value) ->
+          noteRegisterSave state pp addr value
+        | _ ->
+          ()
 
   /// Gets the stack slots that a call defines at the statement at pp, if it
   /// is the one at which the call lets its callee write them.
@@ -2081,194 +1985,54 @@ module internal AnalysisCore = begin
       | _ ->
         state.Lattice.Bottom
 
-  let evalDomain (state: State<_>) (vp: VarPoint) =
+  /// Both domains follow the same definitions, with separate transfer
+  /// functions and separate worklists for cyclic dependencies.
+  let evalDefinition (state: State<_>) evalPi evalPhi evalStmt (vp: VarPoint) =
     let pp = vp.ProgramPoint
     let stmt, v = state.StmtOfBBLs[pp]
     match state.ClassifyDefSite(v, pp) with
     | PiDef pi when pi.Target = vp.VarKind ->
-      state.EvalPi(pp, pi.Source, pi.Peer)
+      evalPi (pp, pi.Source, pi.Peer)
     | PiDef pi when pi.Other = vp.VarKind ->
-      state.EvalPi(pp, pi.Peer, pi.Source)
+      evalPi (pp, pi.Peer, pi.Source)
     | PhiDef | PiDef _ ->
       match state.TryGetPhiOperands vp with
-      | Some defs ->
-        let mutable value = state.Lattice.Bottom
-        for def in defs do
-          value <- state.Lattice.Join(value, state.GetAbsValue def)
-        value
-      | None ->
-        evalStatement state vp stmt
+      | Some defs -> evalPhi defs
+      | None -> evalStmt vp stmt
     | StatementDef ->
-      evalStatement state vp stmt
+      evalStmt vp stmt
 
-  let transferPhi state subState phiInfo defPp =
-    phiInfo
-    |> Seq.iter (fun (KeyValue(varKind, defs: Dictionary<_, _>)) ->
-      let vp = { ProgramPoint = defPp; VarKind = varKind }
-      let prev = (subState: ISubState<_>).GetAbsValue vp
-      let curr =
-        defs.Values |> Seq.fold (fun c (def: VarPoint) ->
-          subState.Join(c, subState.GetAbsValue def)) subState.Bottom
-      let defUseMap = (state: State<_>).DefUseMap
-      updateAbsValue subState defUseMap vp prev curr)
+  let evalPhi (lattice: ILattice<_>) read (defs: VarPoint[]) =
+    let mutable value = lattice.Bottom
+    for def in defs do value <- lattice.Join(value, read def)
+    value
 
-  /// Joins into each phi of a vertex the operand that comes from `pred`.
-  let transferPhiFrom state subState phiInfo defPp pred =
-    let predPp = getEndPP state pred
-    phiInfo
-    |> Seq.iter (fun (KeyValue(varKind, defs: Dictionary<_, _>)) ->
-      match defs.TryGetValue predPp with
-      | true, def ->
-        let vp = { ProgramPoint = defPp; VarKind = varKind }
-        let prev = (subState: ISubState<_>).GetAbsValue vp
-        let curr = subState.GetAbsValue def
-        updateAbsValue subState (state: State<_>).DefUseMap vp prev curr
-      | false, _ ->
-        ())
+  let prepareDomains (state: State<_>) =
+    let sp = AddressDomain.createLattice ()
+    let spPhi = evalPhi sp state.ReadAddress
+    let phi = evalPhi state.Lattice state.GetAbsValue
+    let address = evalDefinition state state.EvalAddressPi spPhi
+    let domain = evalDefinition state state.EvalPi phi
+    state.PrepareDomains(sp,
+                         address (evalAddressStatement state),
+                         domain (evalStatement state))
 
-  let isExecuted state (subState: ISubState<_>) defPp =
-    match (state: State<_>).StmtOfBBLs.TryGetValue defPp with
-    | false, _ -> false
-    | true, (_, v) -> subState.ExecutedVertices.Contains v
-
-  /// Joins again every operand of the phis at the given program point, if it
-  /// starts a vertex. The phis of a vertex inside an instruction share the
-  /// program point of the label. A changed operand queues the label instead.
-  let transferPhisAt state subState v defPp =
-    match (state: State<_>).PhiInfos.TryGetValue v with
-    | true, phiInfo when v.VData.Internals.PPoint = defPp ->
-      transferPhi state subState phiInfo defPp
-    | _ ->
-      ()
-
-  let processDefSite state (subState: ISubState<_>) fnTransfer =
-    match subState.DefSiteQueue.TryDequeue() with
-    | true, defPp when isExecuted state subState defPp ->
-      let stmt, v = (state: State<_>).StmtOfBBLs[defPp]
-      transferPhisAt state subState v defPp
-      fnTransfer state (stmt, defPp)
-    | _ ->
-      ()
-
-  /// Ignore inputs that have been detached or whose block has yet to run.
-  let isLiveEntryUse state subState (useVp: VarPoint) def =
-    isExecuted state subState useVp.ProgramPoint
-    && (state: State<_>).DefUseMap[def].Contains useVp
-
-  /// Join only the changed input, avoiding a scan of all predecessors.
-  let transferPhiOperand (state: State<_>) (sub: ISubState<_>) phi def =
-    let prev = sub.GetAbsValue phi
-    let curr = sub.GetAbsValue def
-    updateAbsValue sub state.DefUseMap phi prev curr
-
-  let transferPi (state: State<_>) (sub: ISubState<_>) pp (pi: PiInfo) =
-    let write src peer =
-      let dst = { ProgramPoint = pp; VarKind = VarKind.ofIRExpr src }
-      let value = sub.EvalPi(pp, src, peer)
-      updateAbsValue sub state.DefUseMap dst (sub.GetAbsValue dst) value
-    write pi.Source pi.Peer
-    write pi.Peer pi.Source
-
-  /// Revisit a block-entry definition when one of its inputs changes.
-  let processBlockEntry state (sub: ISubState<_>) =
-    match sub.BlockEntryQueue.TryDequeue() with
-    | true, (useVp, def) when isLiveEntryUse state sub useVp def ->
-      let pp = useVp.ProgramPoint
-      let _, v = state.StmtOfBBLs[pp]
-      match state.ClassifyDefSite(v, pp) with
-      | PhiDef -> transferPhiOperand state sub useVp def
-      | PiDef pi -> transferPi state sub pp pi
-      | StatementDef -> Terminator.impossible ()
-    | _ ->
-      ()
-
-  /// Join all inputs on the first flow and only the incoming operand on
-  /// later flows. The block-entry queue handles changes to other inputs.
-  /// Phis inside an instruction bypass that queue and join all inputs.
-  let transferPhis state subState isFirstRun src v =
-    match (state: State<_>).PhiInfos.TryGetValue v with
-    | false, _ ->
-      ()
-    | true, phiInfo ->
-      let defPp = (v: IVertex<LowUIRBasicBlock>).VData.Internals.PPoint
-      match src with
-      | NonNull pred when not isFirstRun && defPp.Position = 0 ->
-        transferPhiFrom state subState phiInfo defPp pred
-      | _ ->
-        transferPhi state subState phiInfo defPp
-
-  let transferFlow state subState g src v fnTransfer =
-    let isFirstRun = (subState: ISubState<_>).ExecutedVertices.Add v
-    (* Execute phis first. *)
-    transferPhis state subState isFirstRun src v
-    match state.PiInfos.TryGetValue v with
-    | true, pi -> transferPi state subState v.VData.Internals.PPoint pi
-    | false, _ -> ()
-    for stmt in state.GetStmtInfos v do fnTransfer state stmt done
-    (g: IDiGraph<_, _>).GetSuccs v
-    |> Array.map (fun succ -> v, succ)
-    |> Array.iter subState.FlowQueue.Enqueue
-
-  let processFlow g state subState fnTransfer =
-    match (subState: ISubState<_>).FlowQueue.TryDequeue() with
-    | false, _ ->
-      ()
-    | true, (src, dst) ->
-      (* A flow queued before the graph was rebuilt can name a vertex the
-         graph no longer holds, and such a flow leads nowhere. *)
-      if not <| subState.ExecutedFlows.Add(src, dst) then
-        ()
-      elif not <| (g: IDiGraph<_, _>).Contains dst then
-        ()
-      else
-        transferFlow state subState g src dst fnTransfer
-
-  let drainQueues g state (subState: ISubState<_>) fnTransfer =
-    while not subState.FlowQueue.IsEmpty
-          || not subState.DefSiteQueue.IsEmpty
-          || subState.BlockEntryQueue.Count > 0 do
-      processFlow g state subState fnTransfer
-      processDefSite state subState fnTransfer
-      processBlockEntry state subState
-
-  /// A removed definition or a bottom input need not notify its uses.
-  /// Only seed statements still waiting after the ordinary queues drain.
-  let propagate g state sub transfer pending =
-    (state: State<_>).EnqueuePendingVertices sub
-    drainQueues g state sub transfer
-    match pending with
-    | Some(changes: PiChanges) ->
-      for vp in changes.Puts do
-        if sub.GetAbsValue vp = sub.Bottom then
-          sub.DefSiteQueue.Enqueue vp.ProgramPoint
-        else
-          ()
-      if not sub.DefSiteQueue.IsEmpty then drainQueues g state sub transfer
-      else ()
-    | None ->
-      ()
-
-  let propagateStackPointer g state pending =
-    propagate g state state.StackPointerSubState spTransfer pending
-    (* A copy behind a pi can change even when its register still holds
-       NotAConst in the address domain. Recheck it after propagation. *)
-    if state.PiInfos.Count > 0 then
-      let sub = state.StackPointerSubState
-      for KeyValue(v, pi) in state.PiInfos do
-        transferPi state sub v.VData.Internals.PPoint pi
-      drainQueues g state sub spTransfer
-    else
-      ()
-
-  /// Gets the stack slot whose address the given register holds as the call
-  /// at a vertex with the given incoming definitions starts.
+  /// Inspect the argument before holdInRegister discards its stack address.
   let tryGetSlotAtCall (state: State<_>) defs rid =
     match Map.tryFind (Regular rid) defs with
-    | Some def ->
-      match state.StackAddrEscapes.TryGetValue def.ProgramPoint with
-      | true, start -> Some start
-      | false, _ -> None
-    | None ->
+    | Some(def: VarPoint) when not def.ProgramPoint.IsFake ->
+      let pp = def.ProgramPoint
+      match state.StmtOfBBLs.TryGetValue pp with
+      | true, (Put(Dst = dst; Src = src), _)
+        when dst <> src
+             && VarKind.ofIRExpr dst = def.VarKind
+             && not (isStackRelatedRegister state.BinHandle rid) ->
+        match state.EvaluateAddressExpr(pp, src) with
+        | AddressDomain.OnStack off -> Some(LowUIRAddress.toFrameOffset off)
+        | _ -> None
+      | _ ->
+        None
+    | _ ->
       None
 
   /// Finds what the given summary says that its function writes through the
@@ -2306,10 +2070,10 @@ module internal AnalysisCore = begin
       | false, _ -> Map.empty
     let clobbered = SortedSet<int>()
     for rid in state.ArgRegisters do
-      tryGetSlotAtCall state defs rid
-      |> Option.bind (fun start ->
-        tryGetExtent summary.PointerWrites rid
-        |> Option.bind (tryGetWrittenRange saves start))
+      tryGetExtent summary.PointerWrites rid
+      |> Option.bind (fun extent ->
+        tryGetSlotAtCall state defs rid
+        |> Option.bind (fun start -> tryGetWrittenRange saves start extent))
       |> Option.iter (fun (lo, hi) ->
         if lo < hi then
           clobbered.UnionWith(state.UsedStackOffsets.GetViewBetween(lo, hi - 1))
@@ -2317,12 +2081,7 @@ module internal AnalysisCore = begin
           ())
     Seq.toArray clobbered
 
-  /// Updates the stack slots that each call may write, once the stack pointer
-  /// propagation has found the slots whose addresses the function puts in
-  /// registers. A call whose slots change defines new ones, so it is pending
-  /// again, as a new vertex would be, and writes its slots again if it has
-  /// run. Returns the variable kinds that it has found read for the first
-  /// time.
+  /// Mark calls with changed clobbers pending to rebuild their memory chains.
   let updateCallClobbers g (state: State<_>) =
     let newlyUsed = noteUsedVarKinds state
     let saves = SortedSet(state.RegisterSaves.Values)
@@ -2341,24 +2100,12 @@ module internal AnalysisCore = begin
         ()
     newlyUsed
 
-  /// Checks if the given sub-state has nothing queued to propagate.
-  let hasNothingQueued (subState: ISubState<_>) =
-    subState.FlowQueue.IsEmpty
-    && subState.DefSiteQueue.IsEmpty
-    && subState.BlockEntryQueue.Count = 0
-
-  /// The second chain pass can still queue stack pointer operands.
-  let isSettled (state: State<_>) =
-    not state.HasVerticesToProcess
-    && hasNothingQueued state.StackPointerSubState
-
 end (* end of AnalysisCore *)
 
 /// Updates the stack slots that each call may write, returning the variable
 /// kinds that it has found read for the first time.
 let private updateClobbers g (state: State<_>) =
-  (* Stack pointer propagation lets us recognize stack slot reads that the
-     first pass could not, so the memoized used variable kinds are stale. *)
+  (* The first pass did not consider stack slot reads. *)
   state.UsedVarKindsMemo.Clear()
   if state.TracksCallClobbers then updateCallClobbers g state
   else HashSet()
@@ -2367,8 +2114,7 @@ let private updateClobbers g (state: State<_>) =
 /// been read for the first time, and leaves domain evaluation to queries.
 let private finishCompute g (state: State<_>) dom newlyUsed changes =
   if Option.isSome changes then includePiJoins g state dom else ()
-  calculateChains g state dom newlyUsed
-  state.PrepareDomain(evalDomain state)
+  calculateChains g state dom newlyUsed |> ignore
   state.ClearPendingVertices()
   state
 
@@ -2377,22 +2123,24 @@ let private buildDominance g =
   let df = Dominance.CooperDominanceFrontier()
   Dominance.LengauerTarjanDominance.create g df
 
-/// Computes the data flow of a settled state, on which the first pass of the
-/// chains and the stack pointer propagation would do nothing, so that only
-/// the update of what calls clobber may leave the rest anything to do, as
-/// rules often ask for a computation only to read a value, with nothing new
-/// since the last one, while building the dominance alone walks the graph.
+/// Only a new call summary can require new chains on a settled graph.
 let private computeSettled g (state: State<_>) =
   let newlyUsed = updateClobbers g state
-  if isSettled state && newlyUsed.Count = 0 then state
+  if not state.HasVerticesToProcess && newlyUsed.Count = 0 then state
   else finishCompute g state (buildDominance g) newlyUsed None
 
 /// Computes the data flow of a state that has something to do.
 let private computeChanges g (state: State<_>) =
   let dom = buildDominance g
+  if not state.HasDomains then prepareDomains state else ()
   removeInvalidChains state
   let changes = prepareBlockEntries g state
-  calculateChains g state dom (HashSet())
+  let visited =
+    state.RegistersOnly <- true
+    try
+      calculateChains g state dom (HashSet())
+    finally
+      state.RegistersOnly <- false
   (* When a pi replaces no phi, its uses only become visible once the
      chains have redirected reads from the previous reaching definition. *)
   match changes with
@@ -2400,13 +2148,17 @@ let private computeChanges g (state: State<_>) =
     revisitPiUsers state c c.NewDefs
   | _ ->
     ()
-  propagateStackPointer g state changes
   match changes with
-  | Some c -> for v in c.MemoryVertices do state.MarkVertexAsPending v
-  | None -> ()
+  | Some c ->
+    for v in c.MemoryVertices do state.MarkVertexAsPending v
+    visited.UnionWith c.MemoryVertices
+  | None ->
+    ()
+  if state.TracksCallClobbers then findRegisterSaves state visited else ()
   finishCompute g state dom (updateClobbers g state) changes
 
 /// Computes the data flow incrementally.
 [<CompiledName "Compute">]
 let compute g (state: State<_>) =
-  if isSettled state then computeSettled g state else computeChanges g state
+  if state.HasVerticesToProcess then computeChanges g state
+  else computeSettled g state
