@@ -1438,6 +1438,10 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
   /// Cache the absence of a definition as well as the last definition.
   let local = Dictionary<VarPoint, VarPoint option>()
 
+  /// A full scan already knows the last definition of every block.
+  /// Reuse it for frontier queries instead of rescanning each store.
+  let scanned = Dictionary<IVertex<LowUIRBasicBlock>, Map<VarKind, VarPoint>>()
+
   /// Index both caches by owner for invalidation.
   let keys = Dictionary<_, HashSet<VarPoint>>()
 
@@ -1481,7 +1485,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
           loop (i - 1)
     loop limit
 
-  let tryLocal v kind =
+  let findLocal v kind =
     let id = key v kind
     match local.TryGetValue id with
     | true, def ->
@@ -1499,6 +1503,11 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
       remember v id
       local[id] <- def
       def
+
+  let tryLocal v kind =
+    match scanned.TryGetValue v with
+    | true, defs when not (VarKind.isTemporary kind) -> Map.tryFind kind defs
+    | _ -> findLocal v kind
 
   (* A provisional name breaks a cycle. Forwarding blocks can still refer to
      it after the join has collapsed, so follow their forwarding chain. *)
@@ -1657,12 +1666,13 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
       for off in offsets do define pp (StackLocal off)
     | None ->
       ()
+    scanned[v] <- defs
     defs
 
-  /// A map also exposes definitions with no local use. Follow each kind
-  /// until it is overwritten. At a join, the same lookup as a point query
-  /// determines the final definition regardless of traversal order.
-  let buildBlockMaps (g: IDiGraph<_, _>) =
+  /// A definition only changes the inherited map at its dominance
+  /// frontier. Ask the point resolver for those entries, including joins
+  /// without reads. Temporaries follow only intra-instruction paths.
+  let collectChanges (g: IDiGraph<_, _>) frontier =
     let ins = state.MutablePerVertexIncomingDefs
     let outs = state.MutablePerVertexOutgoingDefs
     let work = Queue<_>()
@@ -1674,20 +1684,53 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
       for KeyValue(kind, _) in outs[v] do work.Enqueue(v, kind)
     while work.Count > 0 do
       let v, kind = work.Dequeue()
-      for succ in g.GetSuccs v do
+      let targets =
+        if VarKind.isTemporary kind then g.GetSuccs v :> seq<_>
+        else frontier v
+      for succ in targets do
         if isInnerScopeVarKind succ kind || ins[succ].ContainsKey kind then
           ()
         else
-          let def =
-            match g.GetPreds succ with
-            | [| _ |] -> outs[v][kind]
-            | _ -> readEntry g succ kind
+          let def = readEntry g succ kind
           ins[succ] <- Map.add kind def ins[succ]
-          if not (outs[succ].ContainsKey kind) then
-            outs[succ] <- Map.add kind def outs[succ]
-            work.Enqueue(succ, kind)
-          else
-            ()
+          if not (outs[succ].ContainsKey kind) then work.Enqueue(succ, kind)
+          else ()
+
+  /// Share the dominator's persistent map. Temporary names are already
+  /// supplied by collectChanges and must not cross instruction boundaries.
+  let inheritMaps (tree: DominatorTree<_>) =
+    let ins = state.MutablePerVertexIncomingDefs
+    let outs = state.MutablePerVertexOutgoingDefs
+    let overlay defs changes =
+      Map.fold (fun m k v -> Map.add k v m) defs changes
+    let stripTemps defs changes =
+      Map.fold (fun m k _ ->
+        if VarKind.isTemporary k then Map.remove k m else m) defs changes
+    let work = Stack<_>()
+    for root in tree.Roots do work.Push(root, Map.empty)
+    while work.Count > 0 do
+      let v, inherited = work.Pop()
+      let changes, locals = ins[v], outs[v]
+      ins[v] <- overlay inherited changes
+      outs[v] <- overlay ins[v] locals
+      let shared = stripTemps (stripTemps outs[v] changes) locals
+      for child in tree.GetChildren v do work.Push(child, shared)
+
+  let buildBlockMaps (g: IDiGraph<_, _>) =
+    let reachable =
+      Traversal.DFS.foldPreorderWithRoots g g.Roots (fun n _ -> n + 1) 0
+    if reachable = g.VertexCount then
+      let df = Dominance.CooperDominanceFrontier()
+      let dom = Dominance.LengauerTarjanDominance.create g df
+      collectChanges g dom.DominanceFrontier
+      inheritMaps dom.DominatorTree
+    else
+      (* Unreachable predecessors have no dominance information. *)
+      collectChanges g (fun v -> g.GetSuccs v :> seq<_>)
+      let ins = state.MutablePerVertexIncomingDefs
+      let outs = state.MutablePerVertexOutgoingDefs
+      for v in g.Vertices do
+        outs[v] <- Map.fold (fun m k d -> Map.add k d m) ins[v] outs[v]
 
   /// Resolve actual reads first. Only explicit block map requests need
   /// joins for variables with no uses. Retain any phi already queried.
@@ -1736,6 +1779,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
 
   let forget v =
     state.ForgetValues v
+    scanned.Remove v |> ignore
     uses.Remove v |> ignore
     match keys.TryGetValue v with
     | true, ids ->

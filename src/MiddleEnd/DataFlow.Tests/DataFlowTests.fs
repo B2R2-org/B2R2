@@ -1737,6 +1737,28 @@ type DataFlowTests() =
     Assert.AreEqual<bool>(true, uses[entry].Contains phi)
 
   [<TestMethod>]
+  member _.``Block maps share straight edges and merge unread definitions``() =
+    let brew = Binaries.loadX64 "b90100000085ff7407ba02000000eb05ba03000000c3"
+    let cfg = brew.Functions[0UL].CFG
+    let block addr =
+      cfg.FindVertexBy(fun v -> v.VData.Internals.PPoint.Address = addr)
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    let state = cp.State
+    state.TracksCallClobbers <- false
+    (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+    let uses = state.DefUseMap
+    let ins = state.PerVertexIncomingDefs
+    let outs = state.PerVertexOutgoingDefs
+    let common = irReg 0UL 1 Register.RCX
+    let left = irReg 9UL 1 Register.RDX
+    let phi = irReg 21UL 0 Register.RDX
+    let merged = ins[block 21UL]
+    Assert.AreEqual<VarPoint>(common, merged[common.VarKind])
+    Assert.AreEqual<VarPoint>(phi, merged[phi.VarKind])
+    Assert.AreEqual<bool>(true, uses[left].Contains phi)
+    Assert.AreSame(outs[block 0UL], ins[block 9UL])
+
+  [<TestMethod>]
   member _.``Full maps keep a queried phi until its back edge leaves``() =
     let brew = Binaries.loadX64 "b901000000b90200000085ff75f7c3"
     let cfg = brew.Functions[0UL].CFG
