@@ -501,6 +501,33 @@ type DataFlowTests() =
 #endif
 
   [<TestMethod>]
+  member _.``Evaluate only the queried definition and reuse its value``() =
+    (* mov eax, 1; mov ebx, 2; ret *)
+    let code = ByteArray.ofHexString "b801000000bb02000000c3"
+    let brew =
+      Binaries.Binary(code, Architecture.Intel, WordSize.Bit32)
+      |> Binaries.loadOne
+    let cfg = brew.Functions[0UL].CFG
+    let mutable evaluations = []
+    let scheme =
+      { new LowUIRSparseDataFlow.IScheme<ConstantDomain.Lattice> with
+          member _.GetBaseCase _ = ConstantDomain.NotAConst
+          member _.EvalExpr(pp, _) =
+            evaluations <- pp :: evaluations
+            ConstantDomain.NotAConst }
+    let lattice = ConstantDomain.createLattice ()
+    let state =
+      LowUIRSparseDataFlow.State(brew.BinHandle, lattice, scheme, true)
+    for v in cfg.Vertices do state.MarkVertexAsPending v
+    LowUIRSparseDataFlow.compute cfg state |> ignore
+    Assert.AreEqual<ProgramPoint list>([], evaluations)
+    let vp = irReg 0x5UL 1 Register.EBX
+    Assert.AreEqual(ConstantDomain.NotAConst, state.GetAbsValue vp)
+    LowUIRSparseDataFlow.compute cfg state |> ignore
+    Assert.AreEqual(ConstantDomain.NotAConst, state.GetAbsValue vp)
+    Assert.AreEqual<ProgramPoint list>([ vp.ProgramPoint ], evaluations)
+
+  [<TestMethod>]
   member _.``Constant Propagation Test 3``() =
     let brew = Binaries.loadOne Binaries.sample9
     let cfg = brew.Functions[0UL].CFG
