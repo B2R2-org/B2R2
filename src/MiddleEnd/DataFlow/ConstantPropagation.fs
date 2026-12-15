@@ -29,10 +29,13 @@ open B2R2.BinIR.LowUIR
 open B2R2.MiddleEnd.DataFlow
 open B2R2.MiddleEnd.ControlFlowGraph
 
-/// Performs sparse constant propagation over the LowUIR representation.
-type ConstantPropagation(hdl, vs, ?initialValueProvider, ?entryPoint) =
-  let initialValueProvider =
-    defaultArg initialValueProvider (RegisterInitialValueProvider.create hdl)
+/// Performs sparse constant propagation over the LowUIR representation, over
+/// the given chains of a function, which it may share with the analyses of
+/// other domains.
+type ConstantPropagation(chains: LowUIRSparseDataFlow.Chains, vs) =
+  let hdl = chains.BinHandle
+
+  let initialValueProvider = chains.InitialValueProvider
 
   /// Returns what the given variable holds on entry. A slot of the frame of
   /// the function, below where the stack pointer points on entry, holds
@@ -155,15 +158,20 @@ type ConstantPropagation(hdl, vs, ?initialValueProvider, ?entryPoint) =
         member _.EvalExpr(pp, expr) = evaluateExpr state pp expr }
 
   and state =
-    LowUIRSparseDataFlow.State(hdl,
-                               lattice,
-                               scheme,
-                               refineWithPi = true,
-                               initialValueProvider = initialValueProvider,
-                               ?entryPoint = entryPoint)
+    LowUIRSparseDataFlow.State(chains, lattice, scheme, refineWithPi = true)
     |> fun state ->
       for v in vs do state.MarkVertexAsPending v done
       state
+
+  /// Performs constant propagation over chains of its own, which the given
+  /// initial value provider and entry point tell what the function gets on
+  /// entry.
+  new(hdl, vs, ?initialValueProvider, ?entryPoint) =
+    let chains =
+      LowUIRSparseDataFlow.Chains(hdl,
+                                  ?initialValueProvider = initialValueProvider,
+                                  ?entryPoint = entryPoint)
+    ConstantPropagation(chains, vs)
 
   /// Returns the underlying state of this analysis.
   member _.State with get() = state

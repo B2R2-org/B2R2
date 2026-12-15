@@ -40,8 +40,10 @@ open B2R2.MiddleEnd.BinGraph
 /// and the pis that they go through, the values of the address domain, which
 /// name the memory that the code reads and writes, and the stack slots that
 /// calls may write. The states of the domains over the chains learn from them
-/// what changes.
-type internal Chains(hdl, ?initialValueProvider, ?entryPoint: Addr) =
+/// what changes. The analyses of several domains over a function can share
+/// its chains, as long as they take the same view of what the function gets
+/// on entry, so that they build the chains once.
+type Chains(hdl, ?initialValueProvider, ?entryPoint: Addr) =
 
   /// Holds the initial stack pointer value in the address domain.
   let spInitial = LowUIRAddress.initialValue hdl
@@ -561,6 +563,9 @@ type internal Chains(hdl, ?initialValueProvider, ?entryPoint: Addr) =
   /// Returns the binary handle associated with these chains.
   member internal _.BinHandle with get() = hdl
 
+  /// Returns what the registers hold on entry, as these chains take it.
+  member internal _.InitialValueProvider with get() = initialValueProvider
+
   /// Maps a CFG vertex to its phi information.
   member internal _.PhiInfos with get() = phiInfos :> IReadOnlyDictionary<_, _>
 
@@ -795,22 +800,15 @@ type internal Chains(hdl, ?initialValueProvider, ?entryPoint: Addr) =
   member internal _.Reset() = reset ()
 
 /// Represents a state used in LowUIR-based sparse dataflow analysis: the
-/// abstract values of a domain over the chains of a function, which it builds
-/// along with them. Set refineWithPi to meet equal operands. Leave it false
-/// when tracking register origins, since equal values can have different
-/// origins.
+/// abstract values of a domain over the given chains of a function, which it
+/// builds along with them, and which the states of other domains may share.
+/// Set refineWithPi to meet equal operands. Leave it false when tracking
+/// register origins, since equal values can have different origins.
 and State<'Lattice when 'Lattice: equality>
-  public(hdl: BinHandle,
+  public(chains: Chains,
          lattice: ILattice<'Lattice>,
          scheme: IScheme<'Lattice>,
-         refineWithPi: bool,
-         ?initialValueProvider,
-         ?entryPoint: Addr) =
-
-  let chains =
-    Chains(hdl,
-           ?initialValueProvider = initialValueProvider,
-           ?entryPoint = entryPoint)
+         refineWithPi: bool) =
 
   /// Maps a VarPoint to its abstract value in the user's domain.
   let domainAbsValues = Dictionary<VarPoint, 'Lattice>()
@@ -844,6 +842,13 @@ and State<'Lattice when 'Lattice: equality>
         member _.Meet(a, b) = lattice.Meet(a, b)
         member _.Subsume(a, b) = lattice.Subsume(a, b) }
 
+  /// Holds the definitions that pis have changed, which the propagation is
+  /// to retry once its queues drain.
+  let piPuts = ResizeArray<VarPoint>()
+
+  /// Tells whether this state has attached itself to its chains.
+  let mutable isAttached = false
+
   /// Takes what the chains tell this state as they change.
   let layer =
     { new IValueLayer with
@@ -854,18 +859,32 @@ and State<'Lattice when 'Lattice: equality>
         member _.ForgetFlowInto v =
           domainSubState.ExecutedFlows.Remove((null, v)) |> ignore
         member _.ForgetValue vp = domainAbsValues.Remove vp |> ignore
+        member _.NotePiPuts puts = piPuts.AddRange puts
         member _.Reset() =
           domainAbsValues.Clear()
+          piPuts.Clear()
           domainSubState.FlowQueue.Clear()
           domainSubState.DefSiteQueue.Clear()
           domainSubState.BlockEntryQueue.Clear()
           domainSubState.ExecutedFlows.Clear()
           domainSubState.ExecutedVertices.Clear() }
 
-  do chains.Attach layer
+  /// Creates a state over chains of its own, which the given initial value
+  /// provider and entry point tell what the function gets on entry.
+  new(hdl: BinHandle,
+      lattice: ILattice<'Lattice>,
+      scheme: IScheme<'Lattice>,
+      refineWithPi,
+      ?initialValueProvider,
+      ?entryPoint: Addr) =
+    let chains =
+      Chains(hdl,
+             ?initialValueProvider = initialValueProvider,
+             ?entryPoint = entryPoint)
+    State(chains, lattice, scheme, refineWithPi)
 
   /// Returns the binary handle associated with this state.
-  member _.BinHandle with get() = hdl
+  member _.BinHandle with get() = chains.BinHandle
 
   /// Returns the scheme used for this data flow analysis.
   member _.Scheme with get() = scheme
@@ -907,8 +926,25 @@ and State<'Lattice when 'Lattice: equality>
   /// Returns the sub-state for the user's domain.
   member internal _.DomainSubState with get() = domainSubState
 
+  /// Returns the definitions that pis have changed, which the propagation is
+  /// to retry once its queues drain.
+  member internal _.PendingPiPuts with get() = piPuts
+
   /// Returns the vertices that are currently pending for processing.
   member _.PendingVertices with get() = chains.PendingVertices
+
+  /// Attaches this state to its chains, unless it has already, so that it
+  /// learns from them what changes from now on, along with the vertices whose
+  /// chains they have built so far, which it has yet to flow into. A state
+  /// takes nothing from its chains until it first computes, as the analysis
+  /// of its domain may never be needed.
+  member internal _.AttachToChains() =
+    if isAttached then
+      ()
+    else
+      isAttached <- true
+      for v in chains.PerVertexIncomingDefs.Keys do layer.EnqueueFlowInto v
+      chains.Attach layer
 
   /// Evaluates the given expression at the given program point in the address
   /// domain, telling an address on the stack from a constant.
@@ -998,7 +1034,8 @@ and State<'Lattice when 'Lattice: equality>
     | false, _ ->
       None
 
-  /// Resets this state, along with its chains.
+  /// Resets this state, along with its chains and the states of the other
+  /// domains over them.
   member _.Reset() = chains.Reset()
 
   interface IAbsValProvider<VarPoint, 'Lattice> with
@@ -1096,6 +1133,10 @@ and internal IValueLayer =
 
   /// Forgets the value at the given variable point.
   abstract ForgetValue: VarPoint -> unit
+
+  /// Notes the definitions that pis have changed, to retry once the queues of
+  /// the propagation drain.
+  abstract NotePiPuts: ResizeArray<VarPoint> -> unit
 
   /// Forgets every value, along with everything queued and run.
   abstract Reset: unit -> unit
@@ -2306,26 +2347,27 @@ module internal AnalysisCore = begin
       processBlockEntry chains subState
 
   /// A removed definition or a bottom input need not notify its uses.
-  /// Only seed statements still waiting after the ordinary queues drain.
-  let propagate g chains sub transfer pending =
+  /// Only seed the given statements, which pis have changed, if they are
+  /// still waiting after the ordinary queues drain.
+  let propagate g chains sub transfer (puts: seq<VarPoint>) =
     drainQueues g chains sub transfer
-    match pending with
-    | Some(changes: PiChanges) ->
-      for vp in changes.Puts do
-        if sub.GetAbsValue vp = sub.Bottom then
-          sub.DefSiteQueue.Enqueue vp.ProgramPoint
-        else
-          ()
-      if not sub.DefSiteQueue.IsEmpty then drainQueues g chains sub transfer
-      else ()
-    | None ->
-      ()
+    for vp in puts do
+      if sub.GetAbsValue vp = sub.Bottom then
+        sub.DefSiteQueue.Enqueue vp.ProgramPoint
+      else
+        ()
+    if not sub.DefSiteQueue.IsEmpty then drainQueues g chains sub transfer
+    else ()
 
   let propagateStackPointer g (chains: Chains) pending =
     let sub = chains.StackPointerSubState
     let transfer = spTransfer chains
+    let puts =
+      match pending with
+      | Some(changes: PiChanges) -> changes.Puts :> seq<_>
+      | None -> Seq.empty
     chains.EnqueuePendingVertices sub
-    propagate g chains sub transfer pending
+    propagate g chains sub transfer puts
     (* A copy behind a pi can change even when its register still holds
        NotAConst in the address domain. Recheck it after propagation. *)
     if chains.PiInfos.Count > 0 then
@@ -2335,10 +2377,12 @@ module internal AnalysisCore = begin
     else
       ()
 
-  /// Propagates the values of the domain of the given state, from the
-  /// vertices that the chains have handed it as having changed.
-  let propagateDomain g (state: State<_>) pending =
-    propagate g state.Chains state.DomainSubState (domainTransfer state) pending
+  /// Propagates the values of the domain of the given state, from what the
+  /// chains have handed it as having changed.
+  let propagateDomain g (state: State<_>) =
+    let puts = state.PendingPiPuts
+    propagate g state.Chains state.DomainSubState (domainTransfer state) puts
+    puts.Clear()
 
   /// Gets the stack slot whose address the given register holds as the call
   /// at a vertex with the given incoming definitions starts.
@@ -2431,14 +2475,18 @@ module internal AnalysisCore = begin
     && subState.DefSiteQueue.IsEmpty
     && subState.BlockEntryQueue.Count = 0
 
-  /// Checks if the given state leaves the chains and both propagations nothing
-  /// to do: no vertex is pending or leaving, and neither propagation has
-  /// anything queued, as the stack pointer one may have the phi operands that
-  /// the second pass of the chains added after it ran.
-  let isSettled (state: State<_>) =
-    not state.Chains.HasVerticesToProcess
-    && hasNothingQueued state.Chains.StackPointerSubState
-    && hasNothingQueued state.DomainSubState
+  /// Checks if the given chains leave themselves nothing to do: no vertex is
+  /// pending or leaving, and the stack pointer propagation has nothing queued,
+  /// as it may have the phi operands that the second pass of the chains added
+  /// after it ran.
+  let areSettled (chains: Chains) =
+    not chains.HasVerticesToProcess
+    && hasNothingQueued chains.StackPointerSubState
+
+  /// Checks if the given state has nothing to propagate over its chains,
+  /// which the analysis of another domain over them may have changed since.
+  let hasNothingToPropagate (state: State<_>) =
+    hasNothingQueued state.DomainSubState && state.PendingPiPuts.Count = 0
 
 end (* end of AnalysisCore *)
 
@@ -2459,12 +2507,15 @@ let private finishChains g (chains: Chains) dom newlyUsed changes =
   calculateChains g chains dom newlyUsed
   chains.EnqueuePendingVerticesToLayers()
   chains.ClearPendingVertices()
+  match changes with
+  | Some(c: PiChanges) -> for layer in chains.Layers do layer.NotePiPuts c.Puts
+  | None -> ()
 
 /// Calculates the chains again, along with the given variable kinds that have
 /// been read for the first time, and propagates the values of the domain.
 let private finishCompute g (state: State<_>) dom newlyUsed changes =
   finishChains g state.Chains dom newlyUsed changes
-  propagateDomain g state changes
+  propagateDomain g state
   state
 
 /// Builds the dominance of the given graph.
@@ -2472,15 +2523,22 @@ let private buildDominance g =
   let df = Dominance.CooperDominanceFrontier()
   Dominance.LengauerTarjanDominance.create g df
 
-/// Computes the data flow of a settled state, on which the first pass of the
-/// chains and the stack pointer propagation would do nothing, so that only
-/// the update of what calls clobber may leave the rest anything to do, as
-/// rules often ask for a computation only to read a value, with nothing new
-/// since the last one, while building the dominance alone walks the graph.
+/// Computes the data flow of a state over settled chains, on which the first
+/// pass of the chains and the stack pointer propagation would do nothing, so
+/// that only the update of what calls clobber may leave the rest of the
+/// chains anything to do, as rules often ask for a computation only to read a
+/// value, with nothing new since the last one, while building the dominance
+/// alone walks the graph. The state may still have to propagate what the
+/// analysis of another domain has changed in the chains that they share.
 let private computeSettled g (state: State<_>) =
   let newlyUsed = updateClobbers g state.Chains
-  if isSettled state && newlyUsed.Count = 0 then state
-  else finishCompute g state (buildDominance g) newlyUsed None
+  if not (areSettled state.Chains) || newlyUsed.Count > 0 then
+    finishCompute g state (buildDominance g) newlyUsed None
+  elif hasNothingToPropagate state then
+    state
+  else
+    propagateDomain g state
+    state
 
 /// Computes the data flow of a state that has something to do.
 let private computeChanges g (state: State<_>) =
@@ -2505,4 +2563,6 @@ let private computeChanges g (state: State<_>) =
 /// Computes the data flow incrementally.
 [<CompiledName "Compute">]
 let compute g (state: State<_>) =
-  if isSettled state then computeSettled g state else computeChanges g state
+  state.AttachToChains()
+  if areSettled state.Chains then computeSettled g state
+  else computeChanges g state

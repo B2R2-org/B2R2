@@ -1391,6 +1391,28 @@ type DataFlowTests() =
       |> UntouchedValueDomain.Untouched
     Assert.AreEqual<UntouchedValueDomain.Lattice>(a0, state.GetAbsValue vp)
 
+  /// Constant propagation and untouched value analysis of a function build the
+  /// same chains, so they can share them: once one of them computes, the other
+  /// finds the chains built and only propagates its own values over them.
+  [<TestMethod>]
+  member _.``Untouched Value Analysis shares chains with CP``() =
+    let brew = Binaries.loadOne Binaries.sample3
+    let cfg = brew.Functions[0UL].CFG
+    let chains = LowUIRSparseDataFlow.Chains(brew.BinHandle)
+    let cp = ConstantPropagation(chains, cfg.Vertices)
+    let uva = UntouchedValueAnalysis(chains, cfg.Vertices)
+    (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+    Assert.AreEqual<bool>(true, Seq.isEmpty uva.State.PendingVertices)
+    let state = (uva :> IDataFlowComputable<_, _, _>).Compute cfg
+    let rbp = -8 (* stack offset of old rbp *)
+    [ irStk 0xcUL 1 (rbp - 0x14) |> cmp <| mkUntouchedReg Register.RDI
+      irStk 0xfUL 1 (rbp - 0x18) |> cmp <| mkUntouchedReg Register.RSI
+      irStk 0x1eUL 1 (rbp - 0xc) |> cmp <| UntouchedValueDomain.Touched
+      irReg 0x3bUL 1 Register.RAX |> cmp <| mkUntouchedReg Register.RDI ]
+    |> List.iter (fun (vp, ans) ->
+      let out = state.GetAbsValue vp
+      Assert.AreEqual<UntouchedValueDomain.Lattice>(ans, out))
+
   [<TestMethod>]
   member _.``Sensitive Constant Propagation EvalExpr 1``() =
     let brew = Binaries.loadOne Binaries.sample1

@@ -43,12 +43,14 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   let mutable cfg = LowUIRCFG.create Mutable
 
   (* Both analyses take the same view of what the function gets on entry, so
-     that they name the same memory. *)
-  let provider = RegisterInitialValueProvider.createForFunction hdl entryPoint
+     that they name the same memory, and they share the chains they build. *)
+  let chains =
+    let provider = RegisterInitialValueProvider.createForFunction hdl entryPoint
+    LowUIRSparseDataFlow.Chains(hdl, provider, entryPoint)
 
-  let cp = ConstantPropagation(hdl, cfg.Vertices, provider, entryPoint)
+  let cp = ConstantPropagation(chains, cfg.Vertices)
 
-  let uva = UntouchedValueAnalysis(hdl, cfg.Vertices, provider, entryPoint)
+  let uva = UntouchedValueAnalysis(chains, cfg.Vertices)
 
   let mutable noretStatus = UnknownNoRet
 
@@ -304,11 +306,10 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   /// Tells whether the data flow of this function lets each call write the
   /// stack slots that its callee may write through the pointers that it gets,
   /// as the summary of the callee tells. The rules of the architecture decide.
+  /// The chains that both analyses share hold it.
   member internal _.ForgetsWrittenSlots
     with get() = cp.State.TracksCallClobbers
-     and set v =
-       cp.State.TracksCallClobbers <- v
-       uva.State.TracksCallClobbers <- v
+     and set v = cp.State.TracksCallClobbers <- v
 
   /// Tells whether the recovery summarizes what this function writes through
   /// the pointers that it gets, for the callers that forget the stack slots
@@ -392,8 +393,8 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   member internal this.Reset() =
     this.Vertices.Clear()
     this.CFG <- LowUIRCFG.create this.CFG.ImplementationType
+    (* This resets the chains that both analyses share, with their values. *)
     this.CP.State.Reset()
-    this.UVA.State.Reset()
     (* N.B. We should keep the value of `NonReturningStatus` (i.e., leave the
        below line commented out) because we should be able to compare the
        difference before/after rebuilding the CFG. *)

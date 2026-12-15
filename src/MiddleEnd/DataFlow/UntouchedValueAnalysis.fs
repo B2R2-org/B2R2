@@ -32,12 +32,13 @@ open B2R2.MiddleEnd.DataFlow
 open B2R2.MiddleEnd.ControlFlowGraph
 
 /// Performs sparse data-flow analysis to identify untouched values in a
-/// function. The given initial value provider and entry point tell the
-/// address domain what the function gets on entry and where its stack pointer
-/// lies, as they tell constant propagation, so that both name the same memory.
-type UntouchedValueAnalysis(hdl, vs, ?initialValueProvider, ?entryPoint) =
+/// function, over the given chains of the function, which it may share with
+/// constant propagation.
+type UntouchedValueAnalysis(chains: LowUIRSparseDataFlow.Chains, vs) =
+  let hdl = chains.BinHandle
+
   let isStackPointer rid =
-    match (hdl: BinHandle).RegisterFactory.StackPointer with
+    match hdl.RegisterFactory.StackPointer with
     | Some spRid -> rid = spRid
     | None -> false
 
@@ -99,15 +100,21 @@ type UntouchedValueAnalysis(hdl, vs, ?initialValueProvider, ?entryPoint) =
         member _.EvalExpr(pp, expr) = evaluateExpr state pp expr }
 
   and state =
-    LowUIRSparseDataFlow.State(hdl,
-                               lattice,
-                               scheme,
-                               refineWithPi = false,
-                               ?initialValueProvider = initialValueProvider,
-                               ?entryPoint = entryPoint)
+    LowUIRSparseDataFlow.State(chains, lattice, scheme, refineWithPi = false)
     |> fun state ->
       for v in vs do state.MarkVertexAsPending v done
       state
+
+  /// Performs the analysis over chains of its own. The given initial value
+  /// provider and entry point tell the address domain what the function gets
+  /// on entry and where its stack pointer lies, as they tell constant
+  /// propagation, so that both name the same memory.
+  new(hdl, vs, ?initialValueProvider, ?entryPoint) =
+    let chains =
+      LowUIRSparseDataFlow.Chains(hdl,
+                                  ?initialValueProvider = initialValueProvider,
+                                  ?entryPoint = entryPoint)
+    UntouchedValueAnalysis(chains, vs)
 
   /// Returns the underlying state of this analysis.
   member _.State with get() = state
