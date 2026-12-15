@@ -116,6 +116,13 @@ type private DemandSolver<'L when 'L: equality>
     | _ ->
       ()
 
+/// Point queries use partial chains. Enumerating a map needs all chains.
+type internal ChainQueries =
+  { Resolve: VarPoint -> bool * VarPoint
+    EnsureJoin: IVertex<LowUIRBasicBlock> -> VarKind -> unit
+    Update: IDiGraph<LowUIRBasicBlock, CFGEdgeKind> -> unit
+    Expand: unit -> unit }
+
 /// Represents a state used in LowUIR-based sparse dataflow analysis.
 /// Set refineWithPi to meet equal operands. Leave it false when tracking
 /// register origins, since equal values can have different origins.
@@ -126,6 +133,21 @@ type State<'Lattice when 'Lattice: equality>
          refineWithPi: bool,
          ?initialValueProvider,
          ?entryPoint: Addr) =
+
+  /// Available while clients only request individual definitions.
+  let mutable queries: ChainQueries option = None
+
+  /// Clients can keep references to maps after first inspecting them.
+  let mutable full = false
+
+  let ensureFull () =
+    full <- true
+    match queries with
+    | Some q ->
+      queries <- None
+      q.Expand()
+    | None ->
+      ()
 
   /// Holds the initial stack pointer value in the address domain.
   let spInitial = LowUIRAddress.initialValue hdl
@@ -243,9 +265,14 @@ type State<'Lattice when 'Lattice: equality>
     | Some solver -> solver.Invalidate v
     | None -> ()
 
+  let tryFindReachingDef vp =
+    match queries with
+    | Some q -> q.Resolve vp
+    | None -> useDefMap.TryGetValue vp
+
   let spEvaluateVar varKind pp =
     let vp = { ProgramPoint = pp; VarKind = varKind }
-    match useDefMap.TryGetValue vp with
+    match tryFindReachingDef vp with
     | true, defVp -> spGetAbsValue defVp
     | false, _ -> AddressDomain.Undef
 
@@ -363,7 +390,7 @@ type State<'Lattice when 'Lattice: equality>
   /// Returns an SSA variable for the given use.
   let getSSAVarFromUse pp vk =
     let vp = { ProgramPoint = pp; VarKind = vk }
-    match useDefMap.TryGetValue vp with
+    match tryFindReachingDef vp with
     | false, _ -> Terminator.impossible ()
     | true, defVp -> getSSAVar defVp
 
@@ -517,11 +544,16 @@ type State<'Lattice when 'Lattice: equality>
     | SSA.PCVar _ -> None
     |> Option.map (fun vk -> { ProgramPoint = ProgramPoint.Fake; VarKind = vk })
 
-  /// Gets the definitions that the phi defining the given variable point
-  /// joins, if a phi defines it.
+  let ensureJoin v kind =
+    match queries with
+    | Some q -> q.EnsureJoin v kind
+    | None -> ()
+
+  /// Gets the definitions that the phi at the given variable point joins.
   let tryGetPhiOperands vp =
     match stmtCache.StmtOfBBLs.TryGetValue vp.ProgramPoint with
     | true, (_, v) when v.VData.Internals.PPoint = vp.ProgramPoint ->
+      ensureJoin v vp.VarKind
       match phiInfos.TryGetValue v with
       | true, phiInfo when phiInfo.ContainsKey vp.VarKind ->
         Some(Seq.toArray phiInfo[vp.VarKind].Values)
@@ -576,7 +608,7 @@ type State<'Lattice when 'Lattice: equality>
   let evaluatePi pp src =
     let rec read depth vk usePp =
       let useVp = { ProgramPoint = usePp; VarKind = vk }
-      match useDefMap.TryGetValue useVp with
+      match tryFindReachingDef useVp with
       | false, _ ->
         AddressDomain.Undef
       | true, def ->
@@ -600,6 +632,8 @@ type State<'Lattice when 'Lattice: equality>
     LowUIRAddress.evalExpr (read maxCopyDepth) pp src
 
   let reset () =
+    queries <- None
+    full <- false
     stmtCache.Clear()
     piInfos.Clear()
     domain <- None
@@ -627,7 +661,10 @@ type State<'Lattice when 'Lattice: equality>
   member _.Scheme with get() = scheme
 
   /// Maps a CFG vertex to its phi information.
-  member _.PhiInfos with get() = phiInfos :> IReadOnlyDictionary<_, _>
+  member _.PhiInfos
+    with get() =
+      ensureFull ()
+      phiInfos :> IReadOnlyDictionary<_, _>
 
   member internal _.MutablePhiInfos with get() = phiInfos
 
@@ -635,25 +672,35 @@ type State<'Lattice when 'Lattice: equality>
 
   /// Maps a CFG vertex to its incoming definitions.
   member _.PerVertexIncomingDefs
-    with get() = perVertexIncomingDefs :> IReadOnlyDictionary<_, _>
+    with get() =
+      ensureFull ()
+      perVertexIncomingDefs :> IReadOnlyDictionary<_, _>
 
   member internal _.MutablePerVertexIncomingDefs
     with get() = perVertexIncomingDefs
 
   /// Maps a CFG vertex to its outgoing definitions.
   member _.PerVertexOutgoingDefs
-    with get() = perVertexOutgoingDefs :> IReadOnlyDictionary<_, _>
+    with get() =
+      ensureFull ()
+      perVertexOutgoingDefs :> IReadOnlyDictionary<_, _>
 
   member internal _.MutablePerVertexOutgoingDefs
     with get() = perVertexOutgoingDefs
 
   /// Maps a variable def to its uses.
-  member _.DefUseMap with get() = defUseMap :> IReadOnlyDictionary<_, _>
+  member _.DefUseMap
+    with get() =
+      ensureFull ()
+      defUseMap :> IReadOnlyDictionary<_, _>
 
   member internal _.MutableDefUseMap with get() = defUseMap
 
   /// Maps a variable use to its definition.
-  member _.UseDefMap with get() = useDefMap :> IReadOnlyDictionary<_, _>
+  member _.UseDefMap
+    with get() =
+      ensureFull ()
+      useDefMap :> IReadOnlyDictionary<_, _>
 
   member internal _.MutableUseDefMap with get() = useDefMap
 
@@ -686,6 +733,12 @@ type State<'Lattice when 'Lattice: equality>
   /// Defer address queries until the register definitions are linked.
   member val internal RegistersOnly = false with get, set
 
+  member internal _.Queries
+    with get() = queries
+    and set value = queries <- value
+
+  member internal this.NeedsFullChains = full || this.TracksCallClobbers
+
   member internal _.HasDomains = addresses.IsSome
 
   member internal _.Lattice = lattice
@@ -697,6 +750,10 @@ type State<'Lattice when 'Lattice: equality>
   /// Checks if any vertex is pending for processing or for removal.
   member internal _.HasVerticesToProcess with get() =
     verticesForProcessing.Count > 0 || verticesForRemoval.Count > 0
+
+  member internal _.TryFindReachingDef vp = tryFindReachingDef vp
+
+  member internal _.EnsureFullChains() = ensureFull ()
 
   member internal _.PrepareDomains(sp, evalAddress, evalDomain) =
     addresses <- Some(DemandSolver(sp, stmtCache, evalAddress))
@@ -827,7 +884,9 @@ type State<'Lattice when 'Lattice: equality>
         | SSA.Def(defined, _) as s when defined = var -> Some s
         | _ -> None
       | PhiDef ->
-        Some(generatePhiSSAStmt vp)
+        match tryGetPhiOperands vp with
+        | Some _ -> Some(generatePhiSSAStmt vp)
+        | None -> None
       | PiDef pi when pi.Defines vp.VarKind ->
         let src = getSSAVarFromUse pp vp.VarKind
         let peer = if pi.Target = vp.VarKind then pi.Peer else pi.Source
@@ -844,6 +903,7 @@ type State<'Lattice when 'Lattice: equality>
   member _.TryGetSSAPhiOperand(var, pred, v: IVertex<LowUIRBasicBlock>) =
     match ssaVarToVp.TryGetValue var with
     | true, vp when vp.ProgramPoint = v.VData.Internals.PPoint ->
+      ensureJoin v vp.VarKind
       let _, endPP = getStatements pred |> Array.last
       match phiInfos.TryGetValue v with
       | true, phiInfo when phiInfo.ContainsKey vp.VarKind ->
@@ -881,7 +941,7 @@ type State<'Lattice when 'Lattice: equality>
   /// Returns the abstract value of the definition that reaches the given use,
   /// or the bottom of the lattice when no definition reaches it.
   member _.GetAbsValueOfUse(pp, varKind) =
-    match useDefMap.TryGetValue { ProgramPoint = pp; VarKind = varKind } with
+    match tryFindReachingDef { ProgramPoint = pp; VarKind = varKind } with
     | true, defVp -> domainGetAbsValue defVp
     | false, _ -> lattice.Bottom
 
@@ -1184,7 +1244,7 @@ module internal AnalysisCore = begin
   let installPi (state: State<_>) v pi replace =
     state.PiInfos[v] <- pi
     state.UsedVarKindsMemo.Remove v |> ignore
-    if state.PerVertexIncomingDefs.ContainsKey v then
+    if state.MutablePerVertexIncomingDefs.ContainsKey v then
       match state.PhiInfos.TryGetValue v with
       | true, phis ->
         for vk in phis.Keys do replace v vk
@@ -1864,7 +1924,7 @@ module internal AnalysisCore = begin
   /// variable at pp, which then holds what it held on entry.
   let readsEntryValue (state: State<_>) pp e =
     let vp = { ProgramPoint = pp; VarKind = VarKind.ofIRExpr e }
-    match state.UseDefMap.TryGetValue vp with
+    match state.TryFindReachingDef vp with
     | true, def -> def.ProgramPoint.IsFake
     | false, _ -> false
 
@@ -2157,8 +2217,356 @@ let private computeChanges g (state: State<_>) =
   if state.TracksCallClobbers then findRegisterSaves state visited else ()
   finishCompute g state dom (updateClobbers g state) changes
 
+let private isRead (state: State<_>) (vp: VarPoint) stmt =
+  let mutable found = false
+  let note kind = if kind = vp.VarKind then found <- true else ()
+  let memory addr =
+    match vp.VarKind with
+    | StackLocal _ | Global _ -> tryGetMemoryVarKind state vp.ProgramPoint addr
+    | _ -> None
+  let visit e = VarKind.iterUses note memory e
+  match stmt with
+  | Put(Src = src) | Jmp(Target = src) | InterJmp(Target = src) ->
+    visit src
+  | Store(Addr = addr; Value = value) ->
+    visit addr
+    visit value
+  | CJmp(Cond = c; TrueTarget = t; FalseTarget = f)
+  | InterCJmp(Cond = c; TrueTarget = t; FalseTarget = f) ->
+    visit c
+    visit t
+    visit f
+  | _ ->
+    ()
+  found
+
+let private defines (state: State<_>) kind pp stmt =
+  match kind, stmt with
+  | (Temporary _ | Regular _), Put(Dst = dst) ->
+    VarKind.ofIRExpr dst = kind
+  | (StackLocal _ | Global _), Store(Addr = addr) ->
+    tryGetMemoryVarKind state pp addr = Some kind
+  | _ ->
+    false
+
+/// Cache only the paths traversed by queries. Even a block that forwards
+/// its sole input depends on the predecessor set seen during the lookup.
+type private DemandChains<'L when 'L: equality>(state: State<'L>) =
+  let preds = Dictionary<IVertex<LowUIRBasicBlock>, _>()
+  let dependents = Dictionary<_, HashSet<IVertex<LowUIRBasicBlock>>>()
+  /// Resolved block entries, including copies and provisional loop names.
+  let incoming = Dictionary<VarPoint, VarPoint>()
+
+  /// Cache the absence of a definition as well as the last definition.
+  let local = Dictionary<VarPoint, VarPoint option>()
+
+  /// Index both caches by owner for invalidation.
+  let keys = Dictionary<_, HashSet<VarPoint>>()
+
+  /// Reaching definitions at individual uses, grouped by block.
+  let uses = Dictionary<_, Dictionary<VarPoint, VarPoint>>()
+
+  let key (v: IVertex<LowUIRBasicBlock>) kind =
+    { ProgramPoint = v.VData.Internals.PPoint; VarKind = kind }
+
+  let remember v id =
+    match keys.TryGetValue v with
+    | true, ids -> ids.Add id |> ignore
+    | _ -> keys[v] <- HashSet [ id ]
+
+  let predecessors (g: IDiGraph<LowUIRBasicBlock, CFGEdgeKind>) v =
+    match preds.TryGetValue v with
+    | true, ps ->
+      ps
+    | _ ->
+      let ps = g.GetPreds v
+      preds[v] <- ps
+      for pred in ps do
+        match dependents.TryGetValue pred with
+        | true, vs -> vs.Add v |> ignore
+        | _ -> dependents[pred] <- HashSet [ v ]
+      ps
+
+  let scan v kind (stmts: StmtInfo[]) limit addr =
+    let rec loop i =
+      if i < 0 then
+        match state.PiInfos.TryGetValue v with
+        | true, pi when pi.Defines kind -> Some(key v kind)
+        | _ -> None
+      else
+        let stmt, pp = stmts[i]
+        if VarKind.isTemporary kind && pp.Address <> addr then
+          None
+        elif defines state kind pp stmt then
+          Some { ProgramPoint = pp; VarKind = kind }
+        else
+          loop (i - 1)
+    loop limit
+
+  let tryLocal v kind =
+    let id = key v kind
+    match local.TryGetValue id with
+    | true, def ->
+      def
+    | _ ->
+      let stmts = state.GetStmtInfos v
+      let last = stmts.Length - 1
+      let addr = if last < 0 then 0UL else (snd stmts[last]).Address
+      let def = scan v kind stmts last addr
+      remember v id
+      local[id] <- def
+      def
+
+  (* A provisional name breaks a cycle. Forwarding blocks can still refer to
+     it after the join has collapsed, so follow their forwarding chain. *)
+  let rec canonical def =
+    match incoming.TryGetValue def with
+    | true, next when next <> def -> canonical next
+    | _ -> def
+
+  let outgoing v kind =
+    match tryLocal v kind with
+    | Some def -> def
+    | None -> canonical (key v kind)
+
+  /// Following Braun et al., "Simple and Efficient SSA Construction"
+  /// (CC 2013), solve sets incoming[id] to id before visiting predecessors
+  /// to break cycles. Ignore that self-reference when deciding whether
+  /// the other operands require a phi.
+  let join v kind =
+    let id = key v kind
+    let mutable first = ValueNone
+    let mutable distinct = false
+    for pred in preds[v] do
+      let def = outgoing pred kind
+      if def <> id then
+        match first with
+        | ValueNone -> first <- ValueSome def
+        | ValueSome old -> distinct <- distinct || old <> def
+      else
+        ()
+    if distinct then id
+    else ValueOption.defaultValue (getFakeVarPoint kind) first
+
+  (* Closing a back edge can turn a pending join into a copy of its only
+     non-self operand. Collapse these before exposing any phi to callers. *)
+  let finishJoins (joins: ResizeArray<_>) kind =
+    let mutable changed = true
+    while changed do
+      changed <- false
+      for v in joins do
+        let id = key v kind
+        if incoming[id] = id then
+          let def = join v kind
+          if def <> id then
+            incoming[id] <- def
+            changed <- true
+          else
+            ()
+        else
+          ()
+    for v in joins do
+      let id = key v kind
+      if incoming[id] = id then
+        placePhi state v kind |> ignore
+        let defs = state.MutablePhiInfos[v][kind]
+        for pred in preds[v] do
+          defs[getEndPP state pred] <- outgoing pred kind
+      else
+        ()
+
+  (* Visit predecessors in postorder without consuming the process stack. *)
+  let solve g root kind =
+    let work = Stack<_>()
+    let joins = ResizeArray<_>()
+    work.Push(root, false)
+    while work.Count > 0 do
+      let v, finish = work.Pop()
+      let id = key v kind
+      remember v id
+      if finish then
+        let def = join v kind
+        incoming[id] <- def
+        if def = id then joins.Add v else ()
+      elif incoming.ContainsKey id then
+        ()
+      elif isInnerScopeVarKind v kind || (predecessors g v).Length = 0 then
+        incoming[id] <- getFakeVarPoint kind
+      else
+        incoming[id] <- id
+        work.Push(v, true)
+        for pred in preds[v] do
+          if (tryLocal pred kind).IsNone then work.Push(pred, false)
+          else ()
+    finishJoins joins kind
+
+  let lookup g v kind =
+    let id = key v kind
+    if not (incoming.ContainsKey id) then solve g v kind
+    else ()
+    canonical id
+
+  let resolve g v stmt (site: VarPoint) =
+    let pp, kind = site.ProgramPoint, site.VarKind
+    let cache =
+      match uses.TryGetValue v with
+      | true, cache ->
+        cache
+      | _ ->
+        let cache = Dictionary()
+        uses[v] <- cache
+        cache
+    match cache.TryGetValue site with
+    | true, def ->
+      true, def
+    | _ ->
+      match state.PiInfos.TryGetValue v with
+      | true, pi when pp = v.VData.Internals.PPoint && pi.Defines kind ->
+        let pred = (predecessors g v)[0]
+        let def =
+          match tryLocal pred kind with
+          | Some def -> def
+          | None -> lookup g pred kind
+        cache[site] <- def
+        true, def
+      | _ when isRead state site stmt ->
+        let stmts = state.GetStmtInfos v
+        let index = Array.findIndex (fun (_, p) -> p = pp) stmts
+        let def =
+          match scan v kind stmts (index - 1) pp.Address with
+          | Some def -> def
+          | None -> lookup g v kind
+        cache[site] <- def
+        true, def
+      | _ ->
+        false, site
+
+  let forget v =
+    state.ForgetValues v
+    uses.Remove v |> ignore
+    match keys.TryGetValue v with
+    | true, ids ->
+      for id in ids do
+        incoming.Remove id |> ignore
+        local.Remove id |> ignore
+      keys.Remove v |> ignore
+    | _ ->
+      ()
+    match state.MutablePhiInfos.TryGetValue v with
+    | true, phis ->
+      for kind in phis.Keys do state.RetireDefinition(key v kind)
+      state.MutablePhiInfos.Remove v |> ignore
+    | _ ->
+      ()
+    match preds.TryGetValue v with
+    | true, ps ->
+      for pred in ps do
+        let vs = dependents[pred]
+        vs.Remove v |> ignore
+        if vs.Count = 0 then dependents.Remove pred |> ignore else ()
+      preds.Remove v |> ignore
+    | _ ->
+      ()
+
+  /// CFG recovery can add or remove predecessors after a query. Follow
+  /// the old dependencies even where no phi was needed, so the next query
+  /// recomputes affected definitions and values against the new CFG.
+  /// A path can change a stack address, so forget every kind in the block.
+  let invalidate roots =
+    let work = Queue<_>()
+    let seen = HashSet<_>()
+    for v in roots do work.Enqueue v
+    while work.Count > 0 do
+      let v = work.Dequeue()
+      if seen.Add v then
+        match dependents.TryGetValue v with
+        | true, vs -> for user in vs do work.Enqueue user
+        | _ -> ()
+      else
+        ()
+    for v in seen do forget v
+
+  let retireRemoved removed =
+    if state.SSAVarToVp.Count > 0 then
+      let gone = HashSet<_>(removed: seq<_>)
+      for vp in state.SSAVarToVp.Values do
+        match state.StmtOfBBLs.TryGetValue vp.ProgramPoint with
+        | true, (_, owner) when gone.Contains owner -> state.RetireDefinition vp
+        | _ -> ()
+    else
+      ()
+    for v in removed do state.RemoveStmtsOf v
+
+  member _.Update(g: IDiGraph<_, CFGEdgeKind>) =
+    let removed = ResizeArray()
+    let rec collect () =
+      match state.DequeueVertexForRemoval() with
+      | true, v ->
+        removed.Add v
+        collect ()
+      | _ ->
+        ()
+    collect ()
+    for KeyValue(v, pi) in state.PiInfos do
+      if not (g.Contains v) || tryPiEdge g v <> Some pi.Edge then
+        pi.ForEachTarget(fun kind -> state.RetireDefinition(key v kind))
+        state.PiInfos.Remove v |> ignore
+        state.MarkVertexAsPending v
+      else
+        ()
+    invalidate (Seq.append removed state.PendingVertices)
+    if removed.Count > 0 then retireRemoved removed else ()
+    for v in state.PendingVertices do
+      if g.Contains v then
+        state.GetStmtInfos v |> ignore
+        if not (state.PiInfos.ContainsKey v) then
+          tryInstallPi g state v (fun _ _ -> ())
+        else
+          ()
+      else
+        ()
+    state.ClearPendingVertices()
+
+  member _.Resolve(g, vp: VarPoint) =
+    match state.StmtOfBBLs.TryGetValue vp.ProgramPoint with
+    | true, (stmt, v) -> resolve g v stmt vp
+    | _ -> false, vp
+
+  member _.EnsureJoin(g, v, kind) =
+    if not (state.PiInfos.ContainsKey v) then lookup g v kind |> ignore
+    else ()
+
+/// Once a client asks to enumerate chains, maintain complete maps thereafter.
+let private startQueries (g: IDiGraph<_, _>) (state: State<_>) =
+  let chains = DemandChains state
+  let mutable graph = g
+  let update current =
+    graph <- current
+    chains.Update current
+  let expand () =
+    state.MutablePhiInfos.Clear()
+    prepareDomains state
+    for v in graph.Vertices do state.MarkVertexAsPending v
+    computeChanges graph state |> ignore
+  prepareDomains state
+  state.Queries <-
+    Some { Resolve = fun site -> chains.Resolve(graph, site)
+           EnsureJoin = fun v kind -> chains.EnsureJoin(graph, v, kind)
+           Update = update
+           Expand = expand }
+  update g
+
 /// Computes the data flow incrementally.
 [<CompiledName "Compute">]
 let compute g (state: State<_>) =
-  if state.HasVerticesToProcess then computeChanges g state
-  else computeSettled g state
+  match state.Queries with
+  | Some q ->
+    if state.HasVerticesToProcess then q.Update g else ()
+    if state.NeedsFullChains then state.EnsureFullChains() else ()
+    state
+  | None when state.NeedsFullChains ->
+    if state.HasVerticesToProcess then computeChanges g state
+    else computeSettled g state
+  | None ->
+    startQueries g state
+    state

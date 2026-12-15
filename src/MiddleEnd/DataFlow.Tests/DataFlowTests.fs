@@ -1162,6 +1162,44 @@ type DataFlowTests() =
     Assert.AreEqual<bool>(true, state.SSAVarToVp.ContainsKey independent)
 
   [<TestMethod>]
+  member _.``Demanded stack loads follow a bypass through a loop``() =
+    let hdl, cfg, at = stackProbe ()
+    let entry, exit = at 0UL, at 0x18UL
+    let join = at 0x33UL
+    cfg.AddEdge(join, at 0x2BUL, InterJmpEdge)
+    let cp = ConstantPropagation(hdl, cfg.Vertices)
+    cp.State.TracksCallClobbers <- false
+    let compute (analysis: ConstantPropagation) =
+      (analysis :> IDataFlowComputable<_, _, _>).Compute cfg
+    let reload = irReg 0x23UL 1 Register.EBX
+    let load = irReg 0x33UL 1 Register.ESI
+    let check order =
+      cp.State.MarkVertexAsPending exit
+      let state = compute cp
+      let fresh = ConstantPropagation(hdl, cfg.Vertices)
+      fresh.State.TracksCallClobbers <- false
+      fresh.State.UseDefMap |> ignore
+      let expected = compute fresh
+      for vp in order do
+        Assert.AreEqual<ConstantDomain.Lattice>(expected.GetAbsValue vp,
+                                                state.GetAbsValue vp)
+    check [ load; reload ]
+    for _ in 1..2 do
+      cfg.AddEdge(entry, exit, InterJmpEdge)
+      check [ reload; load ]
+      cfg.RemoveEdge(cfg.FindEdge(entry, exit))
+      check [ load; reload ]
+    (* The synthetic back edge carries the stack change of the return.
+       Once removed, both loads read the saved constant again. *)
+    cfg.RemoveEdge(cfg.FindEdge(join, at 0x2BUL))
+    cp.State.MarkVertexAsPending(at 0x2BUL)
+    check [ load; reload ]
+    let value = cp.State.GetAbsValue load
+    Assert.AreEqual<ConstantDomain.Lattice>(mkConst 42u 32<rt>, value)
+    let slot = irStk 0x33UL 1 (-0x1c000 + 4)
+    Assert.AreEqual<bool>(true, cp.State.UseDefMap.ContainsKey slot)
+
+  [<TestMethod>]
   member _.``Repeated pi changes agree with fresh analysis at a loop``() =
     let hdl, cfg, at = stackProbe ()
     let entry, exit = at 0UL, at 0x18UL
@@ -1642,7 +1680,44 @@ type DataFlowTests() =
     Assert.AreEqual<ConstantDomain.Lattice>(ConstantDomain.NotAConst, ecx)
 
   [<TestMethod>]
-  member _.``Removing a back edge restores register and stack values``() =
+  member _.``A queried join follows a late back edge and its removal``() =
+    let brew =
+      [ "b901000000" (* 00: mov ecx, 1 *)
+        "b902000000" (* 05: mov ecx, 2 *)
+        "85ff" (* 0a: test edi, edi *)
+        "75f7" (* 0c: jne 5 *)
+        "c3" ]
+      |> String.concat ""
+      |> Binaries.loadX64
+    let cfg = brew.Functions[0UL].CFG
+    let loop = cfg.FindVertexBy(fun v -> v.VData.Internals.PPoint.Address = 5UL)
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    let state = cp.State
+    state.TracksCallClobbers <- false
+    (* No statement reads RCX. Only the query requests this join. *)
+    let phi = irReg 5UL 0 Register.RCX
+    let check count =
+      state.MarkVertexAsPending loop
+      (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+      let defs = state.TryGetPhiOperands phi |> Option.defaultValue [||]
+      Assert.AreEqual<int>(count, defs.Length)
+    let label = cfg.FindEdge(loop, loop).Label
+    cfg.RemoveEdge(cfg.FindEdge(loop, loop))
+    check 0
+    let entry = state.GetSSAVar(irReg 0UL 1 Register.RCX)
+    for _ in 1..2 do
+      cfg.AddEdge(loop, loop, label)
+      check 2
+      let old = state.GetSSAVar phi
+      cfg.RemoveEdge(cfg.FindEdge(loop, loop))
+      check 0
+      Assert.AreEqual<bool>(false, state.SSAVarToVp.ContainsKey old)
+      Assert.AreEqual<bool>(true, state.SSAVarToVp.ContainsKey entry)
+
+  [<TestMethod>]
+  [<DataRow(true)>]
+  [<DataRow(false)>]
+  member _.``Removing a back edge restores register and stack values``(track) =
     let brew =
       [ "b901000000" (* 00: mov ecx, 1 *)
         "4883ec10" (* 05: sub rsp, 16 *)
@@ -1658,6 +1733,7 @@ type DataFlowTests() =
     let loop = cfg.FindVertexBy(fun v -> v.VData.Internals.PPoint.Address = 5UL)
     let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
     let state = cp.State
+    state.TracksCallClobbers <- track
     let rcx = Regular(Register.toRegID Register.RCX)
     let rsp = Register.toRegID Register.RSP
     let reg = brew.BinHandle.RegisterFactory.GetRegVar rsp
@@ -1677,7 +1753,9 @@ type DataFlowTests() =
       cfg.AddEdge(loop, loop, label)
 
   [<TestMethod>]
-  member _.``Sparse Data Flow reads late past a definition that left``() =
+  [<DataRow(true)>]
+  [<DataRow(false)>]
+  member _.``Sparse Data Flow reads late past a definition that left``(track) =
     let brew =
       [ "31c9" (* 00: xor ecx, ecx *)
         "85d2" (* 02: test edx, edx *)
@@ -1695,15 +1773,21 @@ type DataFlowTests() =
     let preds = cfg.GetPredEdges read
     cfg.RemoveVertex read
     let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    cp.State.TracksCallClobbers <- track
     let dfa = cp :> IDataFlowComputable<_, _, _>
     dfa.Compute cfg |> ignore
     let def = at 0x6UL
+    let old = cp.State.GetSSAVar(irReg 0x6UL 1 Register.RCX)
     cp.State.MarkVertexAsRemoval def
     cfg.RemoveVertex def
     let v = cfg.AddVertex read.VData
     for e in preds do cfg.AddEdge(e.First, v, e.Label)
     cp.State.MarkVertexAsPending v
     dfa.Compute cfg |> ignore
+    if not track then
+      Assert.AreEqual<bool>(false, cp.State.SSAVarToVp.ContainsKey old)
+    else
+      ()
     (* The block at 0x6 put 5 in ecx before anything read it, and it has left
        since, so the zero of 0x0 alone reaches the read that comes late. *)
     let rcx = Regular(Register.toRegID Register.RCX)
