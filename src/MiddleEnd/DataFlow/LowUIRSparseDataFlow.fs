@@ -616,6 +616,10 @@ type State<'Lattice when 'Lattice: equality>
   member _.PendingVertices with get(): IEnumerable<IVertex<LowUIRBasicBlock>> =
     verticesForProcessing
 
+  /// Checks if any vertex is pending for processing or for removal.
+  member internal _.HasVerticesToProcess with get() =
+    verticesForProcessing.Count > 0 || verticesForRemoval.Count > 0
+
   /// Evaluates the given expression at the given program point in the address
   /// domain, telling an address on the stack from a constant.
   member _.EvaluateAddressExpr(pp, e: Expr) = spEvaluateExpr pp e
@@ -1805,23 +1809,64 @@ module internal AnalysisCore = begin
         ()
     newlyUsed
 
+  /// Checks if the given sub-state has nothing queued to propagate.
+  let hasNothingQueued (subState: ISubState<_>) =
+    subState.FlowQueue.IsEmpty
+    && subState.DefSiteQueue.IsEmpty
+    && subState.PhiQueue.Count = 0
+
+  /// Checks if the given state leaves the chains and both propagations nothing
+  /// to do: no vertex is pending or leaving, and neither propagation has
+  /// anything queued, as the stack pointer one may have the phi operands that
+  /// the second pass of the chains added after it ran.
+  let isSettled (state: State<_>) =
+    not state.HasVerticesToProcess
+    && hasNothingQueued state.StackPointerSubState
+    && hasNothingQueued state.DomainSubState
+
 end (* end of AnalysisCore *)
 
-/// Computes the data flow incrementally.
-[<CompiledName "Compute">]
-let compute g (state: State<_>) =
-  let df = Dominance.CooperDominanceFrontier()
-  let dom = Dominance.LengauerTarjanDominance.create g df
-  removeInvalidChains state
-  calculateChains g state dom (HashSet())
-  propagateStackPointer g state
+/// Updates the stack slots that each call may write, returning the variable
+/// kinds that it has found read for the first time.
+let private updateClobbers g (state: State<_>) =
   (* Stack pointer propagation lets us recognize stack slot reads that the
      first pass could not, so the memoized used variable kinds are stale. *)
   state.UsedVarKindsMemo.Clear()
-  let newlyUsed =
-    if state.TracksCallClobbers then updateCallClobbers g state
-    else HashSet()
+  if state.TracksCallClobbers then updateCallClobbers g state
+  else HashSet()
+
+/// Calculates the chains again, along with the given variable kinds that have
+/// been read for the first time, and propagates the values of the domain.
+let private finishCompute g (state: State<_>) dom newlyUsed =
   calculateChains g state dom newlyUsed
   propagateDomain g state
   state.ClearPendingVertices()
   state
+
+/// Builds the dominance of the given graph.
+let private buildDominance g =
+  let df = Dominance.CooperDominanceFrontier()
+  Dominance.LengauerTarjanDominance.create g df
+
+/// Computes the data flow of a settled state, on which the first pass of the
+/// chains and the stack pointer propagation would do nothing, so that only
+/// the update of what calls clobber may leave the rest anything to do, as
+/// rules often ask for a computation only to read a value, with nothing new
+/// since the last one, while building the dominance alone walks the graph.
+let private computeSettled g (state: State<_>) =
+  let newlyUsed = updateClobbers g state
+  if isSettled state && newlyUsed.Count = 0 then state
+  else finishCompute g state (buildDominance g) newlyUsed
+
+/// Computes the data flow of a state that has something to do.
+let private computeChanges g (state: State<_>) =
+  let dom = buildDominance g
+  removeInvalidChains state
+  calculateChains g state dom (HashSet())
+  propagateStackPointer g state
+  finishCompute g state dom (updateClobbers g state)
+
+/// Computes the data flow incrementally.
+[<CompiledName "Compute">]
+let compute g (state: State<_>) =
+  if isSettled state then computeSettled g state else computeChanges g state
