@@ -280,15 +280,37 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
         | true, size -> skipPool reads next (addr + size)
         | false, _ -> addr
 
+  /// Reads what the code that the given function has built from its entry up
+  /// to the given next entry tells: what its blocks cover, merged, and, if it
+  /// has built any there, where its code ends, the data that it reads where
+  /// the PC gives, and where code resumes past both.
+  let readOwnCode (fn: Function, next) =
+    match findOwnBlocks fn next with
+    | [||] ->
+      [||], None
+    | own ->
+      let covered = own |> Array.map _.Range |> AddrRangeUnion.ofArray
+      let codeEnd = findCodeEnd own
+      let reads = collectReadData own
+      covered.Ranges, Some(codeEnd, reads, skipPool reads next codeEnd)
+
+  /// What the code of each recovered function tells up to the next entry, by
+  /// its CFG, with the counts of its vertices and edges and the next entry, as
+  /// reading it takes every block of the function, while most functions stay
+  /// the same from round to round of identification.
+  let ownCodeByCFG = ConditionalWeakTable<LowUIRCFG, _>()
+
+  /// Returns what the code that the given function has built up to the given
+  /// next entry tells, reading it anew only once the function or the next
+  /// entry has changed.
+  let readOwnCodeOnce withNext = readOnceUpTo ownCodeByCFG readOwnCode withNext
+
   /// Returns what the given functions, each with the entry that follows its
   /// own, cover with their blocks from their entries up to the next ones, as
   /// GCC lays out each function in one piece from its entry on, while one that
   /// jumps to another that the recovery gives up as its tail holds its code.
   let coverOwn withNext =
-    withNext
-    |> Array.collect (fun (fn, next) ->
-      findOwnBlocks fn next |> Array.map (fun blk -> blk.Range))
-    |> AddrRangeUnion.ofArray
+    withNext |> Array.collect (readOwnCodeOnce >> fst) |> AddrRangeUnion.ofArray
 
   /// Tells whether the code at the given start, past the given code end,
   /// returns right away as an accessor does: it sets what it returns in the
@@ -309,13 +331,10 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// the data that it reads, may jump there or past it, as the recovery may
   /// have yet to build what jumps there.
   let tryFindStartPast covered (fn: Function, next) =
-    match findOwnBlocks fn next with
-    | [||] ->
+    match readOwnCodeOnce (fn, next) with
+    | _, None ->
       None
-    | own ->
-      let codeEnd = findCodeEnd own
-      let reads = collectReadData own
-      let start = skipPool reads next codeEnd
+    | _, Some(codeEnd, reads, start) ->
       let isStart =
         start < next
         && isCodePointer start
