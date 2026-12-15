@@ -360,6 +360,7 @@ type State<'L, 'ExeCtx
         member _.GetAbsValue vp = domainGetAbsValue vp
         member _.SetAbsValue(vp, absVal) = domainAbsValues[vp] <- absVal
         member _.Join(a, b) = lattice.Join(a, b)
+        member _.Meet(a, b) = lattice.Meet(a, b)
         member _.Subsume(a, b) = lattice.Subsume(a, b)
         member _.EvalExpr(pp, expr) = evaluator.EvalExpr(pp, expr) }
 
@@ -377,6 +378,7 @@ type State<'L, 'ExeCtx
         member _.GetAbsValue vp = spGetAbsValue vp
         member _.SetAbsValue(vp, absVal) = spAbsValues[vp] <- absVal
         member _.Join(a, b) = AddressDomain.join a b
+        member _.Meet(a, b) = AddressDomain.meet a b
         member _.Subsume(a, b) = AddressDomain.subsume a b
         member _.EvalExpr(spp, expr) = spEvaluateExpr spp expr }
 

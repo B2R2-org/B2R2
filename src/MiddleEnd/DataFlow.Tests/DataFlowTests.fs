@@ -36,6 +36,36 @@ open B2R2.MiddleEnd.ControlFlowGraph
 
 [<TestClass>]
 type DataFlowTests() =
+  let stackProbe () =
+    let code =
+      [ "89e0" (* mov eax, esp *)
+        "2d00c00100" (* sub eax, 0x1c000 *)
+        "81ec00100000" (* sub esp, 0x1000 *)
+        "c7042400000000" (* mov [esp], 0 *)
+        "39c4" (* cmp esp, eax *)
+        "75ef" (* jne 7 *)
+        "89e1" (* mov ecx, esp *)
+        "ba2a000000" (* mov edx, 42 *)
+        "89542404" (* mov [esp+4], edx *)
+        "8b5c2404" (* mov ebx, [esp+4] *)
+        "85ff" (* test edi, edi *)
+        "7408" (* je 0x33 *)
+        "895c2404" (* mov [esp+4], ebx *)
+        "eb01" (* jmp 0x32, keeping the join one block past the store *)
+        "90" (* nop *)
+        "47" (* inc edi *)
+        "8b742404" (* mov esi, [esp+4] *)
+        "c3" ]
+      |> String.concat ""
+      |> ByteArray.ofHexString
+    let brew =
+      Binaries.Binary(code, Architecture.Intel, WordSize.Bit32)
+      |> Binaries.loadOne
+    let cfg = brew.Functions[0UL].CFG
+    let at addr =
+      cfg.FindVertexBy(fun v -> v.VData.Internals.PPoint.Address = addr)
+    brew.BinHandle, cfg, at
+
   let isRegular (v: VarPoint) =
     match v.VarKind with
     | Regular _ -> true
@@ -257,6 +287,12 @@ type DataFlowTests() =
     |> Binaries.loadMIPSAt 0x400000UL
 
 #if !EMULATION
+  let registerEquality () =
+    (* cmp eax, ebx; jne 9; mov ecx, eax; mov edx, ebx; ret; ret *)
+    let code = ByteArray.ofHexString "39d8750589c189dac3c3"
+    Binaries.Binary(code, Architecture.Intel, WordSize.Bit32)
+    |> Binaries.loadOne
+
   [<TestMethod>]
   member _.``Reaching Definitions Test 1``() =
     let brew = Binaries.loadOne Binaries.sample1
@@ -867,6 +903,272 @@ type DataFlowTests() =
     let six = mkConst 6u 32<rt>
     Assert.AreEqual<ConstantDomain.Lattice>(six, state.GetAbsValue vp)
 
+  [<TestMethod>]
+  member _.``Meeting constants respects top, bottom and conflicts``() =
+    let lattice = ConstantDomain.createLattice ()
+    let x, y = mkConst 42u 32<rt>, mkConst 43u 32<rt>
+    let top, bot = ConstantDomain.NotAConst, lattice.Bottom
+    for a, b, expected in [ x, top, x; x, x, x; x, y, bot; x, bot, bot ] do
+      let check (expected, actual) =
+        Assert.AreEqual<ConstantDomain.Lattice>(expected, actual)
+      check (expected, lattice.Meet(a, b))
+      check (expected, lattice.Meet(b, a))
+
+  [<TestMethod>]
+  member _.``Equality refines both registers in either operand order``() =
+    for init in [ "b82a000000"; "bb2a000000" ] do
+      let code =
+        [ init (* mov eax or ebx, 42 *)
+          "39d8" (* cmp eax, ebx *)
+          "7505" (* jne 0xe *)
+          "89c1" (* mov ecx, eax *)
+          "89da" (* mov edx, ebx *)
+          "c3c3" ]
+        |> String.concat ""
+        |> ByteArray.ofHexString
+      let brew =
+        Binaries.Binary(code, Architecture.Intel, WordSize.Bit32)
+        |> Binaries.loadOne
+      let cfg = brew.Functions[0UL].CFG
+      let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+      let analysis = cp :> IDataFlowComputable<_, _, _>
+      let check () =
+        analysis.Compute cfg |> ignore
+        for addr, reg in [ 9UL, Register.ECX; 11UL, Register.EDX ] do
+          let actual = cp.State.GetAbsValue(irReg addr 1 reg)
+          Assert.AreEqual<ConstantDomain.Lattice>(mkConst 42u 32<rt>, actual)
+      check ()
+      let at addr =
+        cfg.FindVertexBy(fun v -> v.VData.Internals.PPoint.Address = addr)
+      let entry, exit = at 14UL, at 9UL
+      cfg.AddEdge(entry, exit, InterJmpEdge)
+      cp.State.MarkVertexAsPending exit
+      analysis.Compute cfg |> ignore
+      let addr, reg =
+        if init = "b82a000000" then 11UL, Register.EDX
+        else 9UL, Register.ECX
+      let unknown = cp.State.GetAbsValue(irReg addr 1 reg)
+      Assert.AreEqual<ConstantDomain.Lattice>(ConstantDomain.NotAConst, unknown)
+      cfg.RemoveEdge(cfg.FindEdge(entry, exit))
+      cp.State.MarkVertexAsPending exit
+      check ()
+
+  [<TestMethod>]
+  member _.``A register equality defines both operands at block entry``() =
+    let brew = registerEquality ()
+    let cfg = brew.Functions[0UL].CFG
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+    let check addr reg =
+      let def = cp.State.UseDefMap[irReg addr 1 reg]
+      Assert.AreEqual<VarPoint>(irReg 4UL 0 reg, def)
+      match cp.State.TryGetSSADef(cp.State.GetSSAVar def) with
+      | Some(SSA.Pi _) -> ()
+      | _ -> Assert.Fail "Missing register pi"
+    check 4UL Register.EAX
+    check 6UL Register.EBX
+
+  [<TestMethod>]
+  member _.``Equal registers retain their distinct origins``() =
+    let brew = registerEquality ()
+    let cfg = brew.Functions[0UL].CFG
+    let uva = UntouchedValueAnalysis(brew.BinHandle, cfg.Vertices)
+    let state = (uva :> IDataFlowComputable<_, _, _>).Compute cfg
+    let check addr dst src =
+      let actual = state.GetAbsValue(irReg addr 1 dst)
+      Assert.AreEqual<UntouchedValueDomain.Lattice>(mkUntouchedReg src, actual)
+    check 4UL Register.ECX Register.EAX
+    check 6UL Register.EDX Register.EBX
+
+  [<TestMethod>]
+  member _.``The equal exit of a stack probe recovers esp``() =
+    let hdl, cfg, at = stackProbe ()
+    let spp = StackPointerPropagation(hdl, cfg.Vertices)
+    let state = (spp :> IDataFlowComputable<_, _, _>).Compute cfg
+    let ecx = state.GetAbsValue(irReg 0x18UL 1 Register.ECX)
+    let expected = AddressDomain.StackAddr(BitVector(-0x1c000L, 32<rt>))
+    Assert.AreEqual<AddressDomain.Lattice>(expected, ecx)
+    let atExit = ProgramPoint(0x18UL, 0)
+    let exit = at 0x18UL
+    let stmts = spp.State.GetStmtInfos exit
+    Assert.AreEqual(atExit, snd stmts[0])
+    let sp = irReg 0x18UL 0 Register.ESP
+    match spp.State.TryGetSSADef(spp.State.GetSSAVar sp) with
+    | Some(SSA.Pi(d, s, SSA.RelOp(RelOpType.EQ, _, SSA.Var x, SSA.Var y))) ->
+      Assert.AreEqual(s, x)
+      Assert.AreNotEqual(d, s)
+      Assert.AreEqual(Regular(Register.toRegID Register.EAX),
+                      spp.State.SSAVarToVp[y].VarKind)
+    | _ ->
+      Assert.Fail "Missing stack pointer pi"
+    (* A later edge into the exit bypasses the comparison. *)
+    cfg.AddEdge(at 0UL, exit, InterJmpEdge)
+    spp.State.MarkVertexAsPending exit
+    let state = (spp :> IDataFlowComputable<_, _, _>).Compute cfg
+    let ecx = state.GetAbsValue(irReg 0x18UL 1 Register.ECX)
+    Assert.AreEqual<AddressDomain.Lattice>(AddressDomain.NotAConst, ecx)
+
+  [<TestMethod>]
+  member _.``A bypass changes a block entry from pi to phi and back``() =
+    let hdl, cfg, at = stackProbe ()
+    let entry, exit = at 0UL, at 0x18UL
+    let spp = StackPointerPropagation(hdl, cfg.Vertices)
+    let analysis = spp :> IDataFlowComputable<_, _, _>
+    let definition () =
+      analysis.Compute cfg |> ignore
+      let sp = spp.State.GetSSAVar(irReg 0x18UL 0 Register.ESP)
+      spp.State.TryGetSSADef sp
+    match definition () with
+    | Some(SSA.Pi _) -> ()
+    | _ -> Assert.Fail "Expected a pi on the equal edge"
+    cfg.AddEdge(entry, exit, InterJmpEdge)
+    spp.State.MarkVertexAsPending exit
+    match definition () with
+    | Some(SSA.Phi(_, ids)) -> Assert.AreEqual(2, ids.Length)
+    | _ -> Assert.Fail "Expected a phi joining both edges"
+    cfg.RemoveEdge(cfg.FindEdge(entry, exit))
+    spp.State.MarkVertexAsPending exit
+    match definition () with
+    | Some(SSA.Pi _) -> ()
+    | _ -> Assert.Fail "Expected a pi after removing the bypass"
+
+  [<TestMethod>]
+  member _.``A bypass retires the pi but keeps upstream SSA definitions``() =
+    let hdl, cfg, at = stackProbe ()
+    let exit = at 0x18UL
+    let spp = StackPointerPropagation(hdl, cfg.Vertices)
+    let analysis = spp :> IDataFlowComputable<_, _, _>
+    let state = spp.State
+    analysis.Compute cfg |> ignore
+    let incoming = irReg 0UL 1 Register.EAX
+    let before = state.GetSSAVar incoming
+    let sp = irReg 0x18UL 0 Register.ESP
+    let oldPi = state.GetSSAVar sp
+    cfg.AddEdge(at 0UL, exit, InterJmpEdge)
+    state.MarkVertexAsPending exit
+    analysis.Compute cfg |> ignore
+    Assert.AreEqual<bool>(true, state.SSAVarToVp.ContainsKey before)
+    Assert.AreEqual<bool>(false, state.SSAVarToVp.ContainsKey oldPi)
+    let peer = irReg 0x18UL 0 Register.EAX
+    Assert.AreEqual<bool>(false, state.UseDefMap.ContainsKey peer)
+    cfg.RemoveEdge(cfg.FindEdge(at 0UL, exit))
+    state.MarkVertexAsPending exit
+    analysis.Compute cfg |> ignore
+    let ecx = state.GetAbsValue(irReg 0x18UL 1 Register.ECX)
+    let expected = AddressDomain.StackAddr(BitVector(-0x1c000L, 32<rt>))
+    Assert.AreEqual<AddressDomain.Lattice>(expected, ecx)
+    Assert.AreEqual<bool>(true, state.SSAVarToVp.ContainsKey before)
+
+  [<TestMethod>]
+  member _.``Peeking at a pi predecessor leaves the statement map intact``() =
+    let _, _, at = stackProbe ()
+    let cache = LowUIRStmtCache()
+    let pred = at 7UL
+    let stmts = cache.PeekStmtInfos pred
+    Assert.AreEqual<bool>(true, stmts.Length > 0)
+    Assert.AreEqual(0, cache.StmtOfBBLs.Count)
+    let cached = cache.GetStmtInfos pred
+    Assert.AreSame(cached, cache.PeekStmtInfos pred)
+    let _, owner = cache.StmtOfBBLs[snd stmts[0]]
+    Assert.AreSame(pred, owner)
+
+  [<TestMethod>]
+  member _.``A changed pi renames only dependent stack accesses``() =
+    let hdl, cfg, at = stackProbe ()
+    let entry, exit = at 0UL, at 0x18UL
+    let cp = ConstantPropagation(hdl, cfg.Vertices)
+    let analysis = cp :> IDataFlowComputable<_, _, _>
+    let state = cp.State
+    let reload = irReg 0x23UL 1 Register.EBX
+    let slot = irStk 0x23UL 1 (-0x1c000 + 4)
+    let phi = irStk 0x33UL 0 (-0x1c000 + 4)
+    let hasPhi () = state.TryGetPhiOperands phi |> Option.isSome
+    let compute () =
+      state.MarkVertexAsPending exit
+      analysis.Compute cfg |> ignore
+      state.GetAbsValue reload
+    let known = mkConst 42u 32<rt>
+    Assert.AreEqual<ConstantDomain.Lattice>(known, compute ())
+    Assert.AreEqual<bool>(true, hasPhi ())
+    let independent = state.GetSSAVar(irReg 0x1AUL 1 Register.EDX)
+    cfg.AddEdge(entry, exit, InterJmpEdge)
+    let unknown = ConstantDomain.NotAConst
+    Assert.AreEqual<ConstantDomain.Lattice>(unknown, compute ())
+    Assert.AreEqual<bool>(false, state.UseDefMap.ContainsKey slot)
+    Assert.AreEqual<bool>(false, hasPhi ())
+    Assert.AreEqual<bool>(true, state.SSAVarToVp.ContainsKey independent)
+    cfg.RemoveEdge(cfg.FindEdge(entry, exit))
+    Assert.AreEqual<ConstantDomain.Lattice>(known, compute ())
+    Assert.AreEqual<bool>(true, state.UseDefMap.ContainsKey slot)
+    Assert.AreEqual<bool>(true, hasPhi ())
+    Assert.AreEqual<bool>(true, state.SSAVarToVp.ContainsKey independent)
+
+  [<TestMethod>]
+  member _.``Repeated pi changes agree with fresh analysis at a loop``() =
+    let hdl, cfg, at = stackProbe ()
+    let entry, exit = at 0UL, at 0x18UL
+    let join = at 0x33UL
+    cfg.AddEdge(join, at 0x2BUL, InterJmpEdge)
+    let make () = ConstantPropagation(hdl, cfg.Vertices)
+    let compute (cp: ConstantPropagation) =
+      (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+      cp.State
+    let cp = make ()
+    let state = compute cp
+    let check () =
+      state.MarkVertexAsPending exit
+      compute cp |> ignore
+      let fresh = compute (make ())
+      Assert.AreEqual(fresh.UseDefMap.Count, state.UseDefMap.Count)
+      for KeyValue(useVp, def) in fresh.UseDefMap do
+        Assert.AreEqual(def, state.UseDefMap[useVp])
+        let expected = fresh.GetAbsValue def
+        Assert.AreEqual<ConstantDomain.Lattice>(expected, state.GetAbsValue def)
+      let load = irReg 0x33UL 1 Register.ESI
+      Assert.AreEqual<ConstantDomain.Lattice>(fresh.GetAbsValue load,
+                                              state.GetAbsValue load)
+    for _ in 1..2 do
+      cfg.AddEdge(entry, exit, InterJmpEdge)
+      check ()
+      cfg.RemoveEdge(cfg.FindEdge(entry, exit))
+      check ()
+
+  [<TestMethod>]
+  member _.``A bypass drops a load address even if its value stays unknown``() =
+    let hdl, cfg, at = stackProbe ()
+    let entry, exit = at 0UL, at 0x18UL
+    let spp = StackPointerPropagation(hdl, cfg.Vertices)
+    let state = spp.State
+    let slot = irStk 0x33UL 1 (-0x1c000 + 4)
+    let load = irReg 0x33UL 1 Register.ESI
+    let check known =
+      state.MarkVertexAsPending exit
+      (spp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+      Assert.AreEqual<bool>(known, state.UseDefMap.ContainsKey slot)
+      let unknown = AddressDomain.NotAConst
+      Assert.AreEqual<AddressDomain.Lattice>(unknown, state.GetAbsValue load)
+    check true
+    cfg.AddEdge(entry, exit, InterJmpEdge)
+    check false
+    cfg.RemoveEdge(cfg.FindEdge(entry, exit))
+    check true
+
+  [<TestMethod>]
+  member _.``Revisiting an unchanged exit preserves stack bindings``() =
+    let hdl, cfg, at = stackProbe ()
+    let exit = at 0x18UL
+    let cp = ConstantPropagation(hdl, cfg.Vertices)
+    let analysis = cp :> IDataFlowComputable<_, _, _>
+    analysis.Compute cfg |> ignore
+    let state = cp.State
+    let slot = irStk 0x33UL 1 (-0x1c000 + 4)
+    let before = state.GetSSAVar state.UseDefMap[slot]
+    state.MarkVertexAsPending exit
+    analysis.Compute cfg |> ignore
+    Assert.AreEqual(before, state.GetSSAVar state.UseDefMap[slot])
+    let reload = state.GetAbsValue(irReg 0x33UL 1 Register.ESI)
+    Assert.AreEqual<ConstantDomain.Lattice>(mkConst 42u 32<rt>, reload)
+
   /// cvttsd2si lifts into a RoundCtrl, which names how to round its body and
   /// moves no stack pointer, so the propagation reads through it and finds
   /// pop rbp handing back the stack pointer it got on entry.
@@ -1338,6 +1640,25 @@ type DataFlowTests() =
     let r0 = Regular(FrontEnd.ARM32.Register.toRegID FrontEnd.ARM32.Register.R0)
     let value = state.GetAbsValueOfUse(ProgramPoint(0x10UL, 1), r0)
     Assert.AreEqual<ConstantDomain.Lattice>(ConstantDomain.NotAConst, value)
+
+  [<TestMethod>]
+  member _.``Removing a pending block preserves the new owner``() =
+    let brew = Binaries.loadOne Binaries.sample7
+    let cfg = brew.Functions[0UL].CFG
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    let dfa = cp :> IDataFlowComputable<_, _, _>
+    dfa.Compute cfg |> ignore
+    let old =
+      cfg.FindVertexBy(fun b -> b.VData.Internals.PPoint.Address = 0x4BUL)
+    cp.State.MarkVertexAsRemoval old
+    cfg.RemoveVertex old
+    let replacement = cfg.AddVertex old.VData
+    let stmts = cp.State.GetStmtInfos replacement
+    cp.State.MarkVertexAsPending old
+    dfa.Compute cfg |> ignore
+    for _, pp in stmts do
+      let _, owner = cp.State.StmtOfBBLs[pp]
+      Assert.AreSame(replacement, owner)
 
   [<TestMethod>]
   member _.``Sparse Data Flow Removal Test 1``() =

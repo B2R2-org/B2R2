@@ -33,6 +33,9 @@ type ILattice<'AbsVal when 'AbsVal: equality> =
   /// Joins two abstract values.
   abstract Join: 'AbsVal * 'AbsVal -> 'AbsVal
 
+  /// Returns the greatest lower bound of two abstract values.
+  abstract Meet: 'AbsVal * 'AbsVal -> 'AbsVal
+
   /// Checks if the first abstract value subsumes the second, i.e., whether
   /// joining the second into the first would leave the first unchanged. The
   /// analysis stops propagating once it does. An implementation may

@@ -92,6 +92,10 @@ type ReachingDefinitionAnalysis() =
         member _.Join(a, b) =
           { Ins = Set.union a.Ins b.Ins; Outs = Set.union a.Outs b.Outs }
 
+        member _.Meet(a, b) =
+          { Ins = Set.intersect a.Ins b.Ins
+            Outs = Set.intersect a.Outs b.Outs }
+
         member _.Subsume(a, b) =
           Set.isSuperset a.Ins b.Ins && Set.isSuperset a.Outs b.Outs }
 

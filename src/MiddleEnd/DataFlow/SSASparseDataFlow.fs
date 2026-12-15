@@ -41,10 +41,13 @@ type private SSAFlowEdge =
   (IVertex<SSABasicBlock> | null) * IVertex<SSABasicBlock>
 
 /// Represents an SSA-variable-based data flow state.
+/// Set refineWithPi to meet equal operands. Leave it false when tracking
+/// register origins, since equal values can have different origins.
 type State<'Lattice when 'Lattice: equality>
   public(hdl: BinHandle,
          lattice: ILattice<'Lattice>,
-         scheme: IScheme<'Lattice>) =
+         scheme: IScheme<'Lattice>,
+         refineWithPi: bool) =
 
   let mutable ssaEdges: SSAEdges | null = null
 
@@ -101,6 +104,13 @@ type State<'Lattice when 'Lattice: equality>
 
   /// Gets the set of CFG edges that the analysis has already executed.
   member _.ExecutedEdges with get() = executedEdges
+
+  member internal this.EvalPi(dst, src, rhs) =
+    let value = this.GetRegValue src
+    if refineWithPi then
+      this.SetRegValue(dst, lattice.Meet(value, scheme.EvalExpr rhs))
+    else
+      this.SetRegValue(dst, value)
 
   /// Tries to get the statement that defines the given SSA variable. It
   /// returns None when the analysis has yet to build its SSA edges.
@@ -259,6 +269,10 @@ let private transfer (state: State<_>) ssaCFG blk stmt =
   match stmt with
   | Def(var, e) ->
     state.Scheme.EvalDef(var, e)
+  | Pi(dst, src, RelOp(BinIR.RelOpType.EQ, _, Var x, rhs)) when x = src ->
+    state.EvalPi(dst, src, rhs)
+  | Pi(dst, src, _) ->
+    state.Scheme.EvalDef(dst, Var src)
   | Phi(dst, srcIDs) when state.Scheme.IsPhiTarget dst ->
     state.EvalPhi(ssaCFG, blk, dst, srcIDs)
   | Jmp _ ->

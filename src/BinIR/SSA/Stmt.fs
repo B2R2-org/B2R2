@@ -39,6 +39,11 @@ type Stmt =
   /// Phi function.
   | Phi of Variable * int[]
 
+  /// A new name for a value on an edge where the predicate holds.
+  /// See Bodik, Gupta, and Sarkar, "ABCD: Eliminating Array-Bounds Checks
+  /// on Demand" (PLDI 2000).
+  | Pi of dst: Variable * src: Variable * predicate: Expr
+
   /// Branch statement.
   | Jmp of JmpType
 
@@ -90,6 +95,10 @@ with
       Expr.AppendToString(dst1, sb)
       sb.Append(" else Jmp ") |> ignore
       Expr.AppendToString(dst2, sb)
+    | Pi(dst, src, predicate) ->
+      sb.Append($"{dst} := pi({src}, ") |> ignore
+      Expr.AppendToString(predicate, sb)
+      sb.Append(")") |> ignore
     | Phi(def, indices) ->
       sb.Append(def.ToString()) |> ignore
       sb.Append(" := phi(") |> ignore

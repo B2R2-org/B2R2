@@ -68,10 +68,24 @@ type LowUIRStmtCache() =
       stmtInfos[v] <- stmts
       stmts
 
+  /// Inspect a predecessor for pi placement without updating the cache.
+  /// During a split, caching it can overwrite the new block's mappings.
+  member _.PeekStmtInfos(v: IVertex<LowUIRBasicBlock>) =
+    match stmtInfos.TryGetValue v with
+    | true, stmts -> stmts
+    | false, _ -> liftStatements v v.VData.Internals.PPoint
+
   /// Forgets everything known about the given vertex.
-  member this.Remove v =
-    for _, pp in this.GetStmtInfos v do stmtOfBBLs.Remove pp |> ignore
-    stmtInfos.Remove v |> ignore
+  member _.Remove v =
+    let mutable stmts = [||]
+    if stmtInfos.Remove(v, &stmts) then
+      (* A split may have reassigned some points to a new block. *)
+      for _, pp in stmts do
+        match stmtOfBBLs.TryGetValue pp with
+        | true, (_, owner) when owner = v -> stmtOfBBLs.Remove pp |> ignore
+        | _ -> ()
+    else
+      ()
 
   /// Forgets everything.
   member _.Clear() =

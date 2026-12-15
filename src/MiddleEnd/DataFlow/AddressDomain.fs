@@ -81,11 +81,19 @@ module AddressDomain =
     | _ when c1 = c2 -> c1
     | _ -> NotAConst
 
+  /// Meets two values in the flat lattice.
+  let meet a b =
+    match a, b with
+    | NotAConst, c | c, NotAConst -> c
+    | _ when a = b -> a
+    | _ -> Undef
+
   /// Creates the lattice of this domain.
   let createLattice () =
     { new ILattice<Lattice> with
         member _.Bottom = Undef
         member _.Join(a, b) = join a b
+        member _.Meet(a, b) = meet a b
         member _.Subsume(a, b) = subsume a b }
 
   /// Turns the given lattice element into what the stack or frame pointer

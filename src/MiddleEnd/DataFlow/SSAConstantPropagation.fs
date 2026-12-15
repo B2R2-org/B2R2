@@ -106,7 +106,7 @@ type SSAConstantPropagation(hdl: BinHandle, ?initialValueProvider) =
         member _.EvalExpr e = evalExpr state e }
 
   and state =
-    let state = State<ConstantDomain.Lattice>(hdl, lattice, scheme)
+    let state = State(hdl, lattice, scheme, refineWithPi = true)
     state.SeedStackPointer(ConstantDomain.Const)
     state
 

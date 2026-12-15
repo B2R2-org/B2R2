@@ -158,7 +158,8 @@ type ConstantPropagation(hdl, vs, ?initialValueProvider, ?entryPoint) =
     LowUIRSparseDataFlow.State(hdl,
                                lattice,
                                scheme,
-                               initialValueProvider,
+                               refineWithPi = true,
+                               initialValueProvider = initialValueProvider,
                                ?entryPoint = entryPoint)
     |> fun state ->
       for v in vs do state.MarkVertexAsPending v done
