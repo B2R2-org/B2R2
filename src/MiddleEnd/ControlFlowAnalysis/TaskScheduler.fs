@@ -81,6 +81,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   let mutable msgbox: Agent<TaskManagerCommand<'FnCtx, 'GlCtx>> | null = null
 
   let assignCFGBuildingTaskNow (builder: ICFGBuildable<_, _>) =
+    workingSet.Add builder.EntryPoint |> ignore
     builder.Authorize()
     taskStream.Post <| BuildCFG builder
 
@@ -860,7 +861,6 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     match builders.TryGetOrCreateBuilder(msgbox, entryPoint) with
     | Some builder when not (isBusyOrDone builder) ->
       builder.Context.IsGuessedEntry <- guessedEntries.Contains entryPoint
-      workingSet.Add entryPoint |> ignore
       strategy.OnCreate builder.Context
       assignCFGBuildingTaskNow builder
     | _ ->
