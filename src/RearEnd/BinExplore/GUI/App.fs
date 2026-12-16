@@ -41,6 +41,7 @@ type App<'FnCtx, 'GlCtx>
 
   override this.Initialize() =
     this.Styles.Add(FluentTheme())
+    this.Styles.Add(MenuStyles.submenuTriangle ())
     this.RequestedThemeVariant <-
       match theme with
       | Dark -> Styling.ThemeVariant.Dark
