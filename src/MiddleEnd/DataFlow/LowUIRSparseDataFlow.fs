@@ -1424,15 +1424,6 @@ let private isRead (state: State<_>) (vp: VarPoint) stmt =
   iterReads note memory stmt
   found
 
-let private defines (state: State<_>) kind pp stmt =
-  match kind, stmt with
-  | (Temporary _ | Regular _), Put(Dst = dst) ->
-    VarKind.ofIRExpr dst = kind
-  | (StackLocal _ | Global _), Store(Addr = addr) ->
-    tryGetMemoryVarKind state pp addr = Some kind
-  | _ ->
-    false
-
 /// Cache only the paths traversed by queries. Even a block that forwards
 /// its sole input depends on the predecessor set seen during the lookup.
 type private DemandChains<'L when 'L: equality>(state: State<'L>) =
@@ -1464,6 +1455,15 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
   /// Maps each statement of a block to its index in the block.
   let positions = Dictionary<IVertex<LowUIRBasicBlock>, Dictionary<_, int>>()
 
+  /// Indexes, for each block, the statements that define each register or
+  /// temporary. Building it reads no address, so a lookup that the address
+  /// domain makes while it evaluates can build it.
+  let regDefs = Dictionary<IVertex<LowUIRBasicBlock>, Dictionary<_, _>>()
+
+  /// Indexes, for each block, the statements that define each stack slot or
+  /// global variable, which their addresses tell.
+  let memDefs = Dictionary<IVertex<LowUIRBasicBlock>, Dictionary<_, _>>()
+
   let key (v: IVertex<LowUIRBasicBlock>) kind =
     { ProgramPoint = v.VData.Internals.PPoint; VarKind = kind }
 
@@ -1487,23 +1487,98 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
         | _ -> dependents[pred] <- HashSet [ v ]
       ps
 
-  /// Scan backward within the block for the nearest definition before
-  /// searching its predecessors.
-  let scan v kind (stmts: StmtInfo[]) limit addr =
+  /// Builds the index of the statements that define each variable, either
+  /// the registers and temporaries or the variables in memory.
+  let buildDefIndex (stmts: StmtInfo[]) memory =
+    let idx = Dictionary<VarKind, ResizeArray<int>>()
+    let add kind i =
+      match idx.TryGetValue kind with
+      | true, l -> l.Add i
+      | _ -> idx[kind] <- ResizeArray [ i ]
+    for i = 0 to stmts.Length - 1 do
+      match fst stmts[i] with
+      | Put(Dst = dst) when not memory ->
+        add (VarKind.ofIRExpr dst) i
+      | Store(Addr = addr) when memory ->
+        tryGetMemoryVarKind state (snd stmts[i]) addr
+        |> Option.iter (fun kind -> add kind i)
+      | _ ->
+        ()
+    idx
+
+  /// Gets the index of the given block that covers the given kind.
+  let defIndexOf v kind stmts =
+    let memory =
+      match kind with
+      | StackLocal _ | Global _ -> true
+      | _ -> false
+    let cache = if memory then memDefs else regDefs
+    match cache.TryGetValue v with
+    | true, idx ->
+      idx
+    | _ ->
+      let idx = buildDefIndex stmts memory
+      cache[v] <- idx
+      idx
+
+  /// Finds the index of the last statement of the block at or before limit
+  /// that defines the given kind, or -1 if none does.
+  let lastDefAtOrBefore v kind stmts limit =
+    match (defIndexOf v kind stmts).TryGetValue kind with
+    | true, (defs: ResizeArray<int>) ->
+      let mutable lo = 0
+      let mutable hi = defs.Count - 1
+      let mutable found = -1
+      while lo <= hi do
+        let mid = (lo + hi) / 2
+        if defs[mid] <= limit then
+          found <- defs[mid]
+          lo <- mid + 1
+        else
+          hi <- mid - 1
+      found
+    | _ ->
+      -1
+
+  /// Finds the index of the last statement at or before limit that puts a
+  /// value in the given register or temporary, or -1 if none does. A
+  /// temporary is searched for only within the instruction at addr.
+  let scanRegister kind (stmts: StmtInfo[]) limit addr =
     let rec loop i =
       if i < 0 then
-        match state.PiInfos.TryGetValue v with
-        | true, pi when pi.Defines kind -> Some(key v kind)
-        | _ -> None
+        -1
       else
         let stmt, pp = stmts[i]
         if VarKind.isTemporary kind && pp.Address <> addr then
-          None
-        elif defines state kind pp stmt then
-          Some { ProgramPoint = pp; VarKind = kind }
+          -1
         else
-          loop (i - 1)
+          match stmt with
+          | Put(Dst = dst) when VarKind.ofIRExpr dst = kind -> i
+          | _ -> loop (i - 1)
     loop limit
+
+  /// Finds the nearest definition in the block at or before limit, which a
+  /// temporary only finds within the instruction at addr, or else the pi at
+  /// the entry of the block, before searching its predecessors. Only a big
+  /// block pays for an index of its registers, as unrolled hash rounds need.
+  let scan v kind (stmts: StmtInfo[]) limit addr =
+    let found =
+      match kind with
+      | _ when limit < 0 -> -1
+      | StackLocal _ | Global _ -> lastDefAtOrBefore v kind stmts limit
+      | _ when stmts.Length > 64 -> lastDefAtOrBefore v kind stmts limit
+      | _ -> scanRegister kind stmts limit addr
+    if VarKind.isTemporary kind then
+      if found >= 0 && (snd stmts[found]).Address = addr then
+        Some { ProgramPoint = snd stmts[found]; VarKind = kind }
+      else
+        None
+    elif found >= 0 then
+      Some { ProgramPoint = snd stmts[found]; VarKind = kind }
+    else
+      match state.PiInfos.TryGetValue v with
+      | true, pi when pi.Defines kind -> Some(key v kind)
+      | _ -> None
 
   let findLocal v kind =
     let id = key v kind
@@ -1900,6 +1975,8 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     scanned.Remove v |> ignore
     uses.Remove v |> ignore
     positions.Remove v |> ignore
+    regDefs.Remove v |> ignore
+    memDefs.Remove v |> ignore
     match cachedVars.TryGetValue v with
     | true, ids ->
       for id in ids do
