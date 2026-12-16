@@ -67,6 +67,18 @@ module LinearViewState =
 
   let sectionHeaderFontSize fontSize = fontSize * SectionHeaderFontScale
 
+  /// Returns where the given bytes of an item, from the given index of its
+  /// first byte on, sit in the value column, which shows each byte as two
+  /// digits and a space: the line, the column of the first digit, and the
+  /// number of characters, for each line that they reach.
+  let valueColumnsOf first count =
+    let lineOf index = index / ValueColumnByteCapacity
+    [ for line in lineOf first .. lineOf (first + count - 1) do
+        let lineStart = line * ValueColumnByteCapacity
+        let from = max first lineStart
+        let until = min (first + count) (lineStart + ValueColumnByteCapacity)
+        line, (from - lineStart) * 3, (until - from) * 3 - 1 ]
+
   let private itemLineCount = function
     | Disassembly(loc, _) when loc.ItemLength > ValueColumnByteCapacity -> 2.0
     | _ -> 1.0

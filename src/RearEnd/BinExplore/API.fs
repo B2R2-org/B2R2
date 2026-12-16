@@ -56,10 +56,10 @@ module API =
     source.GetBinaryBrew()
     >>= fun brew -> Ok brew.BinHandle.File.Path
 
+  (* A comment that names a symbol keeps its address, which a double click on
+     the line of a CFG follows. *)
   let private getDisasmBuilder (file: IBinFile) =
-    match file.NameResolver with
-    | Some names -> AsmWordDisasmBuilder(true, names, file.ISA.WordSize)
-    | None -> AsmWordDisasmBuilder(true, null, file.ISA.WordSize)
+    AddressedDisasmBuilder(true, file.NameResolver, file.ISA.WordSize)
 
   let private getCFG fnAddr cw ch cfgType (brew: BinaryBrew<_, _>) =
     try

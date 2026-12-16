@@ -149,6 +149,12 @@ type Message =
   | SetSearchText of context: string * text: string
   /// Message to pick the search result at the index.
   | SelectSearchResult of index: int
+  /// Message to go to the given search result, which later steps go on from.
+  | GoToSearchResult of SearchTarget
+  /// Message to go to the next match of the search, or unless forward the
+  /// previous one, from the last match while it is in view, or else from the
+  /// place in view.
+  | StepSearch of forward: bool
   /// Message to close the list of search results.
   | CloseSearch
   /// Message to empty the search box.

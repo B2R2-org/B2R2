@@ -257,13 +257,17 @@ let private mainArea tokenContextProvider (model: Model) dispatch =
   else
     workspaceView tokenContextProvider model dispatch
 
-/// Focuses the search box on Ctrl+F, and goes back or forward on Alt+Left or
+/// Focuses the search box on Ctrl+F, goes to the next match of the search on
+/// F3 or the previous one on Shift+F3, and goes back or forward on Alt+Left or
 /// Alt+Right. The window takes these keys, even when nothing has the focus,
 /// as when a jump takes away the control that had it.
 let onShortcutKeyDown dispatch (e: KeyEventArgs) =
   match e.Key with
   | Key.F when e.KeyModifiers.HasFlag KeyModifiers.Control ->
     Toolbar.SearchBox.focus ()
+    e.Handled <- true
+  | Key.F3 ->
+    dispatch (StepSearch(not (e.KeyModifiers.HasFlag KeyModifiers.Shift)))
     e.Handled <- true
   | Key.Left when e.KeyModifiers = KeyModifiers.Alt ->
     dispatch GoBack

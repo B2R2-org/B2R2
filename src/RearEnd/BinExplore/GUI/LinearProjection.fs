@@ -30,32 +30,32 @@
 [<RequireQualifiedAccess>]
 module B2R2.RearEnd.BinExplore.GUI.LinearProjection
 
-let private findFirstIndexAtOrAfterOffset doc targetOffset =
-  let rec loop low high =
-    if low >= high then
-      low
-    else
-      let mid = low + (high - low) / 2
-      match LinearDocument.itemOffset doc mid with
-      | Some offset when offset < targetOffset -> loop (mid + 1) high
-      | _ -> loop low mid
-  loop 0 doc.LinearItems.Count
-
 let findVisibleRange overscanPx doc state =
   let startIndex, endIndexExclusive =
     LinearViewState.findVisibleRange overscanPx state
   let totalItems = doc.LinearItems.Count
   min startIndex totalItems, min endIndexExclusive totalItems
 
-let tryGetScrollOffsetForFileOffset doc state targetOffset =
+let private tryGetScrollOffsetOf findIndex doc state targetOffset =
   if doc.LinearItems.Count = 0 then
     None
   else
     let targetOffset = max 0 targetOffset |> min (int doc.LinearTotalLength)
     let idx =
-      findFirstIndexAtOrAfterOffset doc targetOffset
+      findIndex doc targetOffset
       |> min (max 0 (doc.LinearItems.Count - 1))
     Some(LinearViewState.itemTop state idx)
+
+let tryGetScrollOffsetForFileOffset doc state targetOffset =
+  let findIndex = LinearDocument.findFirstIndexAtOrAfterOffset
+  tryGetScrollOffsetOf findIndex doc state targetOffset
+
+/// Returns the scroll offset that brings to the top the item that holds the
+/// byte at the given file offset, even when the byte lies inside an
+/// instruction. The views keep in step through the other function, which
+/// never moves back past the offset, lest each step move them further back.
+let tryGetScrollOffsetForByte doc state offset =
+  tryGetScrollOffsetOf LinearDocument.findIndexAtOffset doc state offset
 
 let tryGetTopVisibleFileOffset doc state =
   match findVisibleRange 0.0 doc state with
@@ -92,4 +92,4 @@ let tryFindRowIndexAtOffset doc targetOffset =
     | Some item when isRow item -> Some index
     | Some _ -> loop (index + 1)
     | None -> None
-  loop (findFirstIndexAtOrAfterOffset doc targetOffset)
+  loop (LinearDocument.findFirstIndexAtOrAfterOffset doc targetOffset)

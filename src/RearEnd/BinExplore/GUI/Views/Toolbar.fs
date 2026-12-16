@@ -34,12 +34,9 @@ open Avalonia.Input
 open Avalonia.Layout
 open Avalonia.Media
 open Avalonia.VisualTree
-open B2R2.FrontEnd.BinLifter
-open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.RearEnd.BinExplore
 open B2R2.RearEnd.BinExplore.GUI.MVU
 open B2R2.RearEnd.BinExplore.GUI.MVU.DSL
-open B2R2.RearEnd.Visualization
 
 let [<Literal>] private ToolbarHeight = 32.0
 
@@ -58,7 +55,6 @@ module internal SearchBox = begin
 
   let [<Literal>] SearchWidth = 240.0
   let [<Literal>] SearchItemHeight = 28.0
-  let [<Literal>] MaxSearchResults = 50
 
   let mutable private searchInput: TextBox option = None
 
@@ -71,233 +67,6 @@ module internal SearchBox = begin
       tb.SelectAll()
     | None ->
       ()
-
-  type SearchTarget =
-    | CFGPoint of gx: float * gy: float
-    | FileRange of byteIndex: int64 * length: int64
-
-  type SearchResult =
-    { Label: string
-      Target: SearchTarget }
-
-  let inline asmLineToString (asmLine: AsmWord[]) =
-    asmLine
-    |> Array.fold (fun acc word -> acc + word.AsmWordValue) ""
-
-  let searchCFGTab (g: VisGraph) (input: string) =
-    [| for v in g.Vertices do
-         let cx = v.VData.Coordinate.X + v.VData.Width / 2.0
-         let cy = v.VData.Coordinate.Y + v.VData.Height / 2.0
-         for line in (v.VData :> IVisualizable).Visualize() do
-           let s = asmLineToString line
-           if s.Contains(input, StringComparison.OrdinalIgnoreCase) then
-             { Label = s
-               Target = CFGPoint(cx, cy) }
-           else
-             () |]
-
-  let appendResult (acc: ResizeArray<SearchResult>) item =
-    if acc.Count < MaxSearchResults then acc.Add item else ()
-
-  let normalizeHexDigits (input: string) =
-    input
-    |> Seq.filter (fun ch -> not (Char.IsWhiteSpace ch))
-    |> Array.ofSeq
-    |> String
-
-  let tryParseHexAddress (input: string) =
-    let trimmed = input.Trim()
-    let digits =
-      if trimmed.StartsWith("0x", StringComparison.OrdinalIgnoreCase) then
-        trimmed.Substring 2
-      else
-        trimmed
-    if String.IsNullOrWhiteSpace digits then
-      None
-    elif digits |> Seq.forall Uri.IsHexDigit then
-      match UInt64.TryParse(
-        digits,
-        Globalization.NumberStyles.HexNumber,
-        Globalization.CultureInfo.InvariantCulture
-      ) with
-      | true, addr -> Some addr
-      | _ -> None
-    else
-      None
-
-  let tryParseHexBytes (input: string) =
-    let digits = normalizeHexDigits input
-    if String.IsNullOrWhiteSpace digits || digits.Length % 2 <> 0 then
-      None
-    elif digits |> Seq.forall Uri.IsHexDigit then
-      let bytes =
-        [| for i in 0 .. 2 .. digits.Length - 2 do
-             Convert.ToByte(digits.Substring(i, 2), 16) |]
-      Some bytes
-    else
-      None
-
-  let tryGetAsciiBytes (input: string) =
-    if input |> Seq.forall (fun ch -> int ch <= 0x7F) then
-      Some(input |> Seq.map byte |> Array.ofSeq)
-    else
-      None
-
-  let findBytePattern (haystack: ReadOnlyMemory<byte>) (needle: byte[]) =
-    let haystack = haystack.Span
-    if needle.Length = 0 || haystack.Length < needle.Length then
-      [||]
-    else
-      let results = ResizeArray<int64>()
-      for startIdx in 0 .. haystack.Length - needle.Length do
-        let mutable matched = true
-        let mutable i = 0
-        while matched && i < needle.Length do
-          if haystack[startIdx + i] <> needle[i] then matched <- false else ()
-          i <- i + 1
-        if matched then results.Add(int64 startIdx) else ()
-      results.ToArray()
-
-  let formatAddressLabel addr = $"[addr] 0x{addr:X}"
-
-  let appendAddressResult results input baseAddress totalLength =
-    match tryParseHexAddress input with
-    | Some addr when totalLength > 0L
-                     && addr >= baseAddress
-                     && addr < baseAddress + uint64 totalLength ->
-      let byteIndex = int64 (addr - baseAddress)
-      appendResult results
-      <| { Label = formatAddressLabel addr
-           Target = FileRange(byteIndex, 1L) }
-    | _ ->
-      ()
-
-  let formatHexLabel addr (matched: byte[]) =
-    let hexText =
-      matched
-      |> Array.map (fun b -> $"{b:X2}")
-      |> String.concat " "
-    $"[hex] 0x{addr:X}: {hexText}"
-
-  let formatAsciiLabel addr (matched: string) = $"[ascii] 0x{addr:X}: {matched}"
-
-  let appendHexPatternResults results input baseAddress bytes =
-    match tryParseHexBytes input with
-    | Some needle ->
-      for idx in findBytePattern bytes needle do
-        let addr = baseAddress + uint64 idx
-        let result =
-          { Label = formatHexLabel addr needle
-            Target = FileRange(idx, int64 needle.Length) }
-        appendResult results result
-    | None ->
-      ()
-
-  let appendAsciiPatternResults results input baseAddress bytes =
-    match tryGetAsciiBytes input with
-    | Some asciiBytes when asciiBytes.Length > 0 ->
-      for idx in findBytePattern bytes asciiBytes do
-        let addr = baseAddress + uint64 idx
-        let result =
-          { Label = formatAsciiLabel addr input
-            Target = FileRange(idx, int64 asciiBytes.Length) }
-        appendResult results result
-    | _ ->
-      ()
-
-  let searchHexdump doc (input: string) =
-    let input = input.Trim()
-    let results = ResizeArray<SearchResult>()
-    appendAddressResult results input doc.BaseAddress doc.Length
-    appendHexPatternResults results input doc.BaseAddress doc.Bytes
-    appendAsciiPatternResults results input doc.BaseAddress doc.Bytes
-    results
-    |> Seq.toArray
-
-  let appendLinearAddressResult results (input: string) item =
-    let loc = LinearItem.location item
-    let s = $"{loc.Address:x}"
-    if s.Contains(input, StringComparison.OrdinalIgnoreCase) then
-      appendResult results
-      <| { Label = formatAddressLabel loc.Address
-           Target = FileRange(int64 loc.Offset, int64 loc.ItemLength) }
-    else
-      ()
-
-  let formatSectionLabel addr (matched: string) =
-    $"[section] 0x{addr:X}: {matched}"
-
-  let formatExternalLabel addr (matched: string) =
-    $"[ext] 0x{addr:X}: {matched}"
-
-  let formatDisasmLabel addr (matched: string) =
-    $"[disasm] 0x{addr:X}: {matched}"
-
-  let appendLinearItemResults results input (items: ResizeArray<LinearItem>) =
-    let inputByte = (input: string)[0] |> byte
-    for item in items do
-      match item with
-      | RawByte(loc, b) when String.length input = 1 && b = inputByte ->
-        appendLinearAddressResult results input item
-        let idx = loc.Offset
-        let result =
-          { Label = formatHexLabel idx [| b |]
-            Target = FileRange(int64 idx, 1L) }
-        appendResult results result
-      | SectionHeader(loc, secName, _, false) ->
-        if secName.Contains(input, StringComparison.OrdinalIgnoreCase) then
-          let idx = loc.Offset
-          let result =
-            { Label = formatSectionLabel idx secName
-              Target = FileRange(int64 idx, 1L) }
-          appendResult results result
-        else
-          ()
-      | Disassembly(loc, disasm) ->
-        appendLinearAddressResult results input item
-        if disasm.Contains(input, StringComparison.OrdinalIgnoreCase) then
-          let result =
-            { Label = formatDisasmLabel loc.Address disasm
-              Target = FileRange(int64 loc.Offset, int64 loc.ItemLength) }
-          appendResult results result
-        else
-          ()
-      | LinkageTableHeader(loc, name) ->
-        if name.Contains(input, StringComparison.OrdinalIgnoreCase) then
-          let idx = loc.Offset
-          let result =
-            { Label = formatExternalLabel idx name
-              Target = FileRange(int64 idx, 1L) }
-          appendResult results result
-        else
-          ()
-      | _ ->
-        ()
-
-  let searchLinearView (doc: LinearDocument) (input: string) =
-    let input = input.Trim()
-    let res = ResizeArray<SearchResult>()
-    appendLinearItemResults res input doc.LinearItems
-    res
-    |> Seq.toArray
-
-  let search model (input: string) =
-    if String.IsNullOrWhiteSpace input then
-      [||]
-    else
-      match Model.tryGetFocusedActiveTab model with
-      | Some { Content = CFGContent(_, Loaded loaded) } ->
-        searchCFGTab loaded.Graph input
-      | Some { Content = HexContent } ->
-        model.Hexdump
-        |> Option.map (fun state -> searchHexdump state.Document input)
-        |> Option.defaultValue [||]
-      | Some { Content = LinearContent } ->
-        model.LinearDocument
-        |> Option.map (fun doc -> searchLinearView doc input)
-        |> Option.defaultValue [||]
-      | _ ->
-        [||]
 
   let scrollToItem idx =
     match resultList with
@@ -316,12 +85,7 @@ module internal SearchBox = begin
       ()
 
   let onSearchItemSelect dispatch target _evt =
-    match target with
-    | CFGPoint(cx, cy) ->
-      dispatch (CFGPaneMsg(JumpPan(cx, cy)))
-    | FileRange(byteIndex, length) ->
-      dispatch (HexdumpPaneMsg(JumpToRange(byteIndex, length)))
-    dispatch CloseSearch
+    dispatch (GoToSearchResult target)
 
   let onSearchTextChanged context dispatch (txt: string) =
     dispatch (SetSearchText(context, txt))
@@ -335,7 +99,7 @@ module internal SearchBox = begin
     | _ ->
       ()
 
-  let onSearchKeyDown model dispatch search (results: _[]) e =
+  let onSearchKeyDown model dispatch search (results: SearchResult[]) e =
     let count = Array.length results
     match (e: KeyEventArgs).Key with
     | Key.Escape ->
@@ -353,6 +117,10 @@ module internal SearchBox = begin
     | Key.Enter when search.SelectedIndex >= 0 ->
       let result = results[search.SelectedIndex]
       onSearchItemSelect dispatch result.Target null
+      e.Handled <- true
+    | Key.Enter ->
+      let forward = not (e.KeyModifiers.HasFlag KeyModifiers.Shift)
+      dispatch (StepSearch forward)
       e.Handled <- true
     | _ ->
       ()
@@ -501,7 +269,7 @@ module internal SearchBox = begin
     if i = selectedIdx then model.Theme.Search.SelectedBackground
     else model.Theme.Search.Background
 
-  let searchResultRows model dispatch search results =
+  let searchResultRows model dispatch search (results: SearchResult[]) =
     let selectedIdx = search.SelectedIndex
     let query = search.Query
     results
@@ -551,45 +319,10 @@ module internal SearchBox = begin
       Popup.child (searchResultListView model dispatch search results)
     ]
 
-  let getTabID model =
-    match Model.tryGetFocusedActiveTab model with
-    | Some { ID = id; Content = CFGContent(_, Loaded _) } -> $"{id}-loaded"
-    | Some { ID = id } -> $"{id}"
-    | None -> "none"
-
-  let getThemeKey model =
-    match model.ThemeMode with
-    | Builtin Dark -> "dark"
-    | Builtin Light -> "light"
-    | _ -> "custom"
-
-  let getSearchSourceKey model =
-    match Model.tryGetFocusedActiveTab model with
-    | Some { Content = LinearContent } ->
-      if Option.isSome model.LinearDocument then "linear-ready"
-      else "linear-none"
-    | Some { Content = HexContent } ->
-      if Option.isSome model.Hexdump then "hex-ready" else "hex-none"
-    | Some { Content = CFGContent(_, Loaded _) } ->
-      "cfg-ready"
-    | Some { Content = CFGContent _ } ->
-      "cfg-loading"
-    | Some { Content = SectionContent } ->
-      "section"
-    | None ->
-      "none"
-
-  (* The search starts over whenever the tab, the theme or the data in view
-     changes, as the text typed no longer searches what is shown. *)
   let view (model: Model) dispatch =
-    let tabID = getTabID model
-    let themeKey = getThemeKey model
-    let sourceKey = getSearchSourceKey model
-    let context = $"{tabID}-{themeKey}-{sourceKey}"
-    let state =
-      if model.SearchBox.Context = context then model.SearchBox
-      else SearchState.empty
-    let results = search model state.Query
+    let context = SearchContext.ofModel model
+    let state = SearchContext.getSearch model
+    let results = state.Results
     Grid.create [
       Grid.width SearchWidth
       Grid.height ToolbarHeight
@@ -638,6 +371,28 @@ module private HistoryButtons = begin
     let icon = IconAssets.forwardIcon model isEnabled
     let tooltip = "Go forward (Alt+Right)"
     historyButton model icon tooltip isEnabled GoForward dispatch
+
+end
+
+/// The buttons that go to the previous and the next match of the search, each
+/// with its icon dimmed when the search box holds no text.
+module private MatchButtons = begin
+
+  let hasQuery model =
+    let search = SearchContext.getSearch model
+    not (String.IsNullOrWhiteSpace search.Query)
+
+  let previous (model: Model) dispatch =
+    let isEnabled = hasQuery model
+    let icon = IconAssets.previousMatchIcon model isEnabled
+    let onClick _ = dispatch (StepSearch false)
+    actionButton model icon "Previous match (Shift+F3)" isEnabled onClick
+
+  let next (model: Model) dispatch =
+    let isEnabled = hasQuery model
+    let icon = IconAssets.nextMatchIcon model isEnabled
+    let onClick _ = dispatch (StepSearch true)
+    actionButton model icon "Next match (F3)" isEnabled onClick
 
 end
 
@@ -790,6 +545,8 @@ let view (model: Model) (dispatch: Message -> unit) =
           HistoryButtons.forward model dispatch
           verticalSeparator model
           SearchBox.view model dispatch
+          MatchButtons.previous model dispatch
+          MatchButtons.next model dispatch
           CFGKindSelect.view model dispatch
           MinimapToggle.view model dispatch
           SyncToggle.view model dispatch
