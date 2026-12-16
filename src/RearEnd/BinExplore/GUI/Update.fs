@@ -2197,6 +2197,41 @@ let private travel arbiter tryTravel (model: Model) =
   | None ->
     model, Cmd.none
 
+/// Opens the list of all the references to the given address under the given
+/// title, each row telling of its instruction by the disassembly that the
+/// linear view has once it has come, or else by its address.
+let openReferenceList (model: Model) title addr =
+  let functions = model.FunctionsByAddress
+  let instructionOf (source: Addr) =
+    model.LinearDocument
+    |> Option.bind (fun doc -> AddressPreview.tryInstructionLine doc source)
+    |> Option.defaultValue $"0x{source:X}"
+  let rows =
+    CrossReferenceItem.listAllTo functions model.CrossReferences addr
+    |> Array.map (fun (location, xref) ->
+      { Location = location
+        Instruction = instructionOf xref.Source
+        Reference = xref })
+  let note = CrossReferenceItem.progressNote model.CrossReferences
+  let list = ReferenceListState.create title rows note
+  { model with ReferenceList = Some list }, Cmd.none
+
+let private mapReferenceList update (model: Model) =
+  { model with ReferenceList = Option.map update model.ReferenceList },
+  Cmd.none
+
+/// Shows only the references in the list whose rows contain the given text.
+let setReferenceFilter model text =
+  mapReferenceList (ReferenceListState.filter text) model
+
+/// Selects the row of the list of references at the given index.
+let selectReferenceRow model index =
+  mapReferenceList (ReferenceListState.select index) model
+
+/// Closes the list of references.
+let closeReferenceList (model: Model) =
+  { model with ReferenceList = None }, Cmd.none
+
 /// Goes back to the place that the last navigation left.
 let goBack arbiter model = travel arbiter NavigationHistory.tryBack model
 

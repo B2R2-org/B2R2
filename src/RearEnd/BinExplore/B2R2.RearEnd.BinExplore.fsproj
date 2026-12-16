@@ -110,6 +110,7 @@
     <Compile Include="GUI\OffsetSnapshot.fs" />
     <Compile Include="GUI\StatusBarState.fs" />
     <Compile Include="GUI\CrossReferenceState.fs" />
+    <Compile Include="GUI\ReferenceListState.fs" />
     <Compile Include="GUI\SearchState.fs" />
     <Compile Include="GUI\BinaryLoad.fs" />
     <Compile Include="GUI\UserPreferences.fs" />
@@ -136,6 +137,7 @@
     <Compile Include="GUI\Views\CFGContent.fs" />
     <Compile Include="GUI\Views\LinearContent.fs" />
     <Compile Include="GUI\Views\HexContent.fs" />
+    <Compile Include="GUI\Views\ReferenceList.fs" />
     <Compile Include="GUI\Views\MainView.fs" />
     <Compile Include="GUI\Dialogs.fs" />
     <Compile Include="GUI\Update.fs" />

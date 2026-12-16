@@ -69,6 +69,9 @@ type Model =
     CFGFocusRequests: Map<string, Addr>
     /// Press of the pointer that may drag the linear view, if any.
     LinearDrag: LinearDrag option
+    /// List of all the references to an address, which a window over the
+    /// views shows, if open.
+    ReferenceList: ReferenceListState option
     /// Transient status message overriding the selected binary's status.
     StatusMessage: string option
     /// State of the search box in the toolbar.
@@ -103,6 +106,7 @@ module Model =
       CFGPanPointer = None
       CFGFocusRequests = Map.empty
       LinearDrag = None
+      ReferenceList = None
       StatusMessage = None
       SearchBox = SearchState.empty }
 

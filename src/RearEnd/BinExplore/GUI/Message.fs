@@ -84,6 +84,17 @@ type Message =
   | GoBack
   /// Message to go forward to the place that the last going back left.
   | GoForward
+  /// Message to open the list of all the references to the given address,
+  /// under the given title, for which a menu has no room.
+  | OpenReferenceList of title: string * addr: Addr
+  /// Message to show only the references in the list whose rows contain the
+  /// given text.
+  | SetReferenceFilter of text: string
+  /// Message to select the row of the list of references at the given index
+  /// among those shown.
+  | SelectReferenceRow of index: int
+  /// Message to close the list of references.
+  | CloseReferenceList
   /// Message to open the shared hexdump in a tab, or activate it if already
   /// open.
   | OpenHexdumpTab

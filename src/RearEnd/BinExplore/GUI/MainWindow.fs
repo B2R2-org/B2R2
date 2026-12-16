@@ -95,6 +95,14 @@ type MainWindow<'FnCtx, 'GlCtx>
       Update.goBack arbiter model
     | GoForward ->
       Update.goForward arbiter model
+    | OpenReferenceList(title, addr) ->
+      Update.openReferenceList model title addr
+    | SetReferenceFilter text ->
+      Update.setReferenceFilter model text
+    | SelectReferenceRow index ->
+      Update.selectReferenceRow model index
+    | CloseReferenceList ->
+      Update.closeReferenceList model
     | OpenHexdumpTab ->
       Update.openHexdumpTab arbiter model
     | OpenLinearViewTab ->

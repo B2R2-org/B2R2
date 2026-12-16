@@ -188,15 +188,21 @@ let private referenceListItems showsEmpty model dispatch nav title addr =
   let model: Model = model
   let functions = model.FunctionsByAddress
   let state = model.CrossReferences
-  match CrossReferenceItem.listTo functions state MaxMenuReferences addr with
-  | [], _ when not showsEmpty ->
+  let entries, hidden =
+    CrossReferenceItem.listTo functions state MaxMenuReferences addr
+  let note = CrossReferenceItem.progressNote state
+  if List.isEmpty entries && (not showsEmpty || note.IsNone) then
     []
-  | [], None ->
-    []
-  | entries, note ->
+  else
     [ compactTitleMenuItem model dispatch title "" :> IView
       for text, xref in entries do
         referenceMenuItem model dispatch nav text xref
+      if hidden > 0 then
+        let openList () = dispatch (OpenReferenceList(title, addr))
+        let text = $"Show all {entries.Length + hidden} references..."
+        compactMonoActionMenuItem model openList text
+      else
+        ()
       match note with
       | Some note -> compactTitleMenuItem model dispatch note ""
       | None -> () ]

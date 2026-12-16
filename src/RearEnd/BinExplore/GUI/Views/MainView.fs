@@ -287,11 +287,20 @@ let onShortcutPointerPressed dispatch (e: PointerPressedEventArgs) =
   | _ ->
     ()
 
+/// Returns the main view, along with the window over it that lists the
+/// references to an address, if one is open.
 let view tokenContextProvider (model: Model) (dispatch: Message -> unit) =
-  DockPanel.create [
-    DockPanel.children [
-      MenuBar.view model dispatch
-      StatusBar.view model
-      mainArea tokenContextProvider model dispatch
+  let main =
+    DockPanel.create [
+      DockPanel.children [
+        MenuBar.view model dispatch
+        StatusBar.view model
+        mainArea tokenContextProvider model dispatch
+      ]
+    ]
+  Grid.create [
+    Grid.children [
+      main :> IView
+      yield! Option.toList (ReferenceList.tryView model dispatch)
     ]
   ]

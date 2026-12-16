@@ -125,17 +125,9 @@ module CrossReferenceItem =
     | CrossReferenceState.Ready _ ->
       None
 
-  /// Returns what a list of references leaves out, given the number of the
-  /// references that it hides and how far their collection has gone.
-  let private noteOf state hidden =
-    match progressNote state with
-    | Some note -> Some note
-    | None when hidden > 0 -> Some $"{hidden} more reference(s)"
-    | None -> None
-
   /// Lists the references to the given address that have come so far, up to
   /// the given number, each as the text that tells of it along with the
-  /// reference itself, and a note on what the list leaves out.
+  /// reference itself, and the number of those that the list leaves out.
   let listTo (functions: Map<Addr, FunctionItem>) state limit (addr: Addr) =
     let nameOf addr = Map.tryFind addr functions |> Option.map (fun f -> f.Name)
     match CrossReferenceState.tryGetCrossReferences state with
@@ -146,9 +138,22 @@ module CrossReferenceItem =
         shown
         |> Array.map (fun (xref, mark) -> tellSource nameOf (xref, mark), xref)
         |> List.ofArray
-      entries, noteOf state (all.Length - shown.Length)
+      entries, all.Length - shown.Length
     | None ->
-      [], noteOf state 0
+      [], 0
+
+  /// Lists all the references to the given address that have come so far,
+  /// each as where its instruction is, along with how it accesses the memory
+  /// if it reads or writes, and the reference itself.
+  let listAllTo (functions: Map<Addr, FunctionItem>) state (addr: Addr) =
+    let nameOf addr = Map.tryFind addr functions |> Option.map (fun f -> f.Name)
+    let locate (xref, mark) =
+      match mark with
+      | Some mark -> $"{labelWith nameOf xref} {mark}", xref
+      | None -> labelWith nameOf xref, xref
+    match CrossReferenceState.tryGetCrossReferences state with
+    | Some xrefs -> merge sourceOf (xrefs.To(addr)) |> Array.map locate
+    | None -> [||]
 
   let [<Literal>] private MaxCommentReferences = 3
 
