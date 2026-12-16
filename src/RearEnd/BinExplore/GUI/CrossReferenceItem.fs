@@ -166,8 +166,7 @@ module CrossReferenceItem =
         List.rev ({ piece with Phrase = text } :: acc)
     loop MaxCommentLength [] pieces
 
-  let private plain text =
-    [ { Phrase = text; IsDim = false; Destination = None } ]
+  let private plain text = [ CommentPiece.plain text ]
 
   /// Names a few of the given merged references, each of which the given
   /// function tells of as a piece of a comment, and counts the rest.
@@ -189,13 +188,11 @@ module CrossReferenceItem =
     let target = (xref: CrossReference).Target
     match unshownIn target with
     | Some place ->
-      { Phrase = $"{text} [{place}]"
-        IsDim = true
-        Destination = Some target }
+      { CommentPiece.plain $"{text} [{place}]" with
+          IsDim = true
+          Destination = Some target }
     | None ->
-      { Phrase = text
-        IsDim = false
-        Destination = Some target }
+      { CommentPiece.plain text with Destination = Some target }
 
   /// Tells of the references that the instruction at the given address makes,
   /// as pieces of a comment beside it, if it makes any. The given function
@@ -209,22 +206,24 @@ module CrossReferenceItem =
       |> nameFew (tellTargetPiece nameOf unshownIn)
       |> Some
 
-  /// Tells of the given merged reference as a piece of a comment beside its
-  /// target that goes to where it comes from.
-  let private tellSourcePiece nameOf (xref: CrossReference, mark) =
-    { Phrase = tellSource nameOf (xref, mark)
-      IsDim = false
-      Destination = Some xref.Source }
-
-  /// Tells of the references to the given address, as pieces of a comment of
-  /// a listing, if any refers there.
-  let tellTo nameOf (xrefs: CrossReferences) addr =
-    match xrefs.To(addr) with
-    | [||] ->
+  /// Tells how many references refer to the given address, as a piece of a
+  /// comment of a listing that stands for them, if any refers there. It
+  /// counts the data references of one instruction as one, as the list of the
+  /// references does.
+  let tellTo (xrefs: CrossReferences) addr =
+    match (merge sourceOf (xrefs.To(addr))).Length with
+    | 0 ->
       None
-    | refs ->
-      let pieces = merge sourceOf refs |> nameFew (tellSourcePiece nameOf)
-      Some(plain "XREF: " @ pieces)
+    | n ->
+      let noun = if n = 1 then "XREF" else "XREFs"
+      Some [ { CommentPiece.plain $"{n} {noun}" with ListsReferences = true } ]
+
+  /// Returns the instruction that refers to the given address, if it is the
+  /// only one that does.
+  let trySoleSource (xrefs: CrossReferences) addr =
+    match merge sourceOf (xrefs.To(addr)) with
+    | [| xref, _ |] -> Some xref.Source
+    | _ -> None
 
   /// Joins the given parts of the text of a comment of a listing, each a list
   /// of pieces, into one, unless it has none of them. The delimiter that opens

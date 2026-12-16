@@ -27,9 +27,21 @@ namespace B2R2.RearEnd.BinExplore.GUI
 open B2R2
 
 /// Represents a piece of a comment that the linear view shows beside an
-/// address: its text, whether it tells of what the view cannot show, and the
-/// address that a double click on it goes to, if any.
+/// address: its text, whether it tells of what the view cannot show, the
+/// address that a double click on it goes to, if any, and whether it stands
+/// for the references to the address, which a right click on it lists.
 type CommentPiece =
   { Phrase: string
     IsDim: bool
-    Destination: Addr option }
+    Destination: Addr option
+    ListsReferences: bool }
+
+/// Provides the ways to make a piece of a comment.
+[<RequireQualifiedAccess>]
+module CommentPiece =
+  /// Makes the piece of the given text, which leads nowhere.
+  let plain phrase =
+    { Phrase = phrase
+      IsDim = false
+      Destination = None
+      ListsReferences = false }

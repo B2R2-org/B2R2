@@ -149,18 +149,42 @@ let private callerMenuItems fnAddr provider model dispatch nav =
 
 let [<Literal>] private MaxMenuReferences = 20
 
-/// Tells of the instruction at the given address by its disassembly, which
-/// the linear view of the binary has once it has come, or else by the given
-/// text.
-let private instructionTextOr (model: Model) text addr =
-  model.LinearDocument
-  |> Option.bind (fun doc -> AddressPreview.tryInstructionLine doc addr)
-  |> Option.defaultValue text
+/// Lists the items that preview what is at the given address of the given
+/// document, the preview calling the given function when clicked.
+let private previewItemsOf model dispatch go (doc: LinearDocument) target =
+  let preview =
+    AddressPreview.lines doc target |> String.concat Environment.NewLine
+  [ compactTitleMenuItem model dispatch (AddressPreview.title doc target) ""
+    :> IView
+    match AddressPreview.tryOffsetOf doc target with
+    | Some _ -> compactMonoActionMenuItem model go preview
+    | None -> compactMonoMenuItemWithString model dispatch preview None ]
+
+/// Makes the item of the given reference, which tells of its instruction by
+/// the disassembly that the linear view of the binary has, and previews the
+/// code there in its submenu. It is the given text that goes there when
+/// clicked until the linear view comes.
+let private referenceMenuItem model dispatch nav text (xref: CrossReference) =
+  let model: Model = model
+  let go () = nav.ToSource xref
+  match model.LinearDocument with
+  | Some doc ->
+    let text =
+      AddressPreview.tryInstructionLine doc xref.Source
+      |> Option.defaultValue text
+    MenuItem.create [
+      compactMenuItemPadding
+      compactMenuItemMinHeight
+      MenuItem.header (monoTextBlock model text)
+      MenuItem.viewItems (previewItemsOf model dispatch go doc xref.Source)
+    ]
+  | None ->
+    compactMonoActionMenuItem model go text
 
 /// Lists the instructions that refer to the given address under the given
 /// title, and says what the list leaves out. A list that would show none of
 /// them is left out unless it is to show anyway.
-let private referenceMenuItems showsEmpty model dispatch nav title addr =
+let private referenceListItems showsEmpty model dispatch nav title addr =
   let model: Model = model
   let functions = model.FunctionsByAddress
   let state = model.CrossReferences
@@ -170,35 +194,37 @@ let private referenceMenuItems showsEmpty model dispatch nav title addr =
   | [], None ->
     []
   | entries, note ->
-    [ Separator.create [] :> IView
-      compactTitleMenuItem model dispatch title ""
+    [ compactTitleMenuItem model dispatch title "" :> IView
       for text, xref in entries do
-        let text = instructionTextOr model text xref.Source
-        compactMonoActionMenuItem model (fun () -> nav.ToSource xref) text
+        referenceMenuItem model dispatch nav text xref
       match note with
       | Some note -> compactTitleMenuItem model dispatch note ""
       | None -> () ]
+
+/// Lists the references to the given address as referenceListItems does, set
+/// off from the items before them.
+let private referenceMenuItems showsEmpty model dispatch nav title addr =
+  match referenceListItems showsEmpty model dispatch nav title addr with
+  | [] -> []
+  | items -> (Separator.create [] :> IView) :: items
 
 let private functionName (model: Model) fnAddr =
   match Map.tryFind fnAddr model.FunctionNames with
   | Some name -> name
   | None -> $"0x{fnAddr:X}"
 
-/// Lists the references to the function of the given subject, if known, and
-/// to its line unless it is the entry of the function.
+/// Lists the references to the line of the given subject: those to its
+/// function if it is the entry of the function, or else those to the line
+/// alone, if any.
 let private addressReferenceMenuItems model dispatch nav subject =
   let addr = subject.Address
-  let lineTitle = $"References to 0x{addr:X}"
   match subject.FunctionEntry with
-  | Some fnAddr ->
+  | Some fnAddr when fnAddr = addr ->
     let title = $"References to {functionName model fnAddr}"
-    [ yield! referenceMenuItems true model dispatch nav title fnAddr
-      if addr <> fnAddr then
-        yield! referenceMenuItems false model dispatch nav lineTitle addr
-      else
-        () ]
-  | None ->
-    referenceMenuItems true model dispatch nav lineTitle addr
+    referenceMenuItems true model dispatch nav title fnAddr
+  | _ ->
+    let title = $"References to 0x{addr:X}"
+    referenceMenuItems false model dispatch nav title addr
 
 let private addressMenuItems provider model dispatch nav subject =
   let model: Model = model
@@ -209,9 +235,9 @@ let private addressMenuItems provider model dispatch nav subject =
           subject.FunctionEntry with
     | Some _, _ ->
       yield! addressReferenceMenuItems model dispatch nav subject
-    | None, Some fnAddr ->
+    | None, Some fnAddr when fnAddr = subject.Address ->
       yield! callerMenuItems fnAddr provider model dispatch nav
-    | None, None ->
+    | None, _ ->
       () ]
 
 let private appendMenuSection title items model dispatch =
@@ -334,14 +360,7 @@ let private previewMenuItems model dispatch nav target =
   let model: Model = model
   match model.LinearDocument with
   | Some doc ->
-    let preview =
-      AddressPreview.lines doc target |> String.concat Environment.NewLine
-    let go () = nav.ToAddress target
-    [ compactTitleMenuItem model dispatch (AddressPreview.title doc target) ""
-      :> IView
-      match AddressPreview.tryOffsetOf doc target with
-      | Some _ -> compactMonoActionMenuItem model go preview
-      | None -> compactMonoMenuItemWithString model dispatch preview None ]
+    previewItemsOf model dispatch (fun () -> nav.ToAddress target) doc target
   | None ->
     [ pcTargetMenuItem model nav target :> IView ]
 
@@ -367,4 +386,13 @@ let private menuItems provider model dispatch nav subject =
 let create provider model dispatch nav subject =
   ContextMenu.create [
     ContextMenu.viewItems (menuItems provider model dispatch nav subject)
+  ]
+
+/// Makes the context menu that lists the references to the given address, or
+/// to the function there, alone, as a token that stands for them opens it.
+let createReferences model dispatch nav addr =
+  let title = $"References to {functionName model addr}"
+  let items = referenceListItems true model dispatch nav title addr
+  ContextMenu.create [
+    ContextMenu.viewItems items
   ]

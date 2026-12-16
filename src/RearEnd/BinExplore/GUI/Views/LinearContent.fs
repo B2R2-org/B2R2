@@ -150,12 +150,14 @@ type private LinearTextRole =
   | TokenText of AsmWordKind
 
 /// Represents a piece of text of a row, which may be a token that the user
-/// selects, and may lead where a double click on it goes.
+/// selects, and may lead where a double click on it goes, or stand for the
+/// references to the row, which a right click on it lists.
 type private LinearTextSegment =
   { Text: string
     Role: LinearTextRole
     IsToken: bool
-    Link: Addr option }
+    Link: Addr option
+    ListsReferences: bool }
 
 type private LinearCell =
   { Kind: LinearCellKind
@@ -270,7 +272,11 @@ let private asciiOfByte value =
   if value >= 0x20uy && value <= 0x7Euy then string (char value) else "."
 
 let private segment text role =
-  { Text = text; Role = role; IsToken = false; Link = None }
+  { Text = text
+    Role = role
+    IsToken = false
+    Link = None
+    ListsReferences = false }
 
 /// Makes a cell of the given text, the address of a row being a token.
 let private linearCell kind text role =
@@ -295,10 +301,8 @@ let private disasmCellFromWords fallback words =
     words
     |> Array.toList
     |> List.map (fun word ->
-      { Text = word.AsmWordValue
-        Role = TokenText word.AsmWordKind
-        IsToken = isTokenWord word
-        Link = None })
+      let role = TokenText word.AsmWordKind
+      { segment word.AsmWordValue role with IsToken = isTokenWord word })
   if List.isEmpty segments then
     linearCell DisasmCell fallback PrimaryText
   else
@@ -344,15 +348,13 @@ let private unshownIn (doc: LinearDocument) addr =
     | Error _ -> Some "no file bytes"
 
 /// Makes the segment of the given piece of a comment, which is a token if it
-/// leads somewhere.
+/// leads somewhere or stands for references.
 let private segmentOf (piece: CommentPiece) =
   { Text = piece.Phrase
     Role = if piece.IsDim then DimText else TokenText AsmWordKind.Comment
-    IsToken = piece.Destination.IsSome
-    Link = piece.Destination }
-
-let private plainPiece text =
-  { Phrase = text; IsDim = false; Destination = None }
+    IsToken = piece.Destination.IsSome || piece.ListsReferences
+    Link = piece.Destination
+    ListsReferences = piece.ListsReferences }
 
 /// Makes the piece of the given word of the comment that the disassembly has,
 /// which goes to the address that it names, if any, though no cross reference
@@ -364,11 +366,13 @@ let private nativePiece doc (word: AsmWord) =
   | Some addr ->
     match unshownIn doc addr with
     | Some place ->
-      { Phrase = $"{text} [{place}]"; IsDim = true; Destination = Some addr }
+      { CommentPiece.plain $"{text} [{place}]" with
+          IsDim = true
+          Destination = Some addr }
     | None ->
-      { Phrase = text; IsDim = false; Destination = Some addr }
+      { CommentPiece.plain text with Destination = Some addr }
   | None ->
-    plainPiece text
+    CommentPiece.plain text
 
 let private nativePieces doc (comment: AsmWord[]) =
   let isComment word = word.AsmWordKind = AsmWordKind.Comment
@@ -517,7 +521,7 @@ let private annotatorOf doc xrefs =
   match xrefs with
   | Some xrefs ->
     { From = CrossReferenceItem.tellFrom (nameOf doc) (unshownIn doc) xrefs
-      To = CrossReferenceItem.tellTo (nameOf doc) xrefs }
+      To = CrossReferenceItem.tellTo xrefs }
   | None ->
     { From = (fun _ -> None)
       To = (fun _ -> None) }
@@ -1025,6 +1029,21 @@ let private openTokenMenu provider model dispatch subject target =
   let nav = navigationOf dispatch
   openMenu (TokenMenu.create provider model dispatch nav subject) target
 
+/// Opens the menu that lists the references to the given address alone.
+let private openReferenceMenu model dispatch addr target =
+  let nav = navigationOf dispatch
+  openMenu (TokenMenu.createReferences model dispatch nav addr) target
+
+/// Opens the menu of the given token of the item at the given index, which is
+/// the list of the references to the item if the token stands for them.
+let private openSegmentMenu provider model dispatch doc index seg canvas =
+  let item = (doc: LinearDocument).LinearItems[index]
+  if (seg: LinearTextSegment).ListsReferences then
+    let addr = (LinearItem.location item).Address
+    openReferenceMenu model dispatch addr canvas
+  else
+    openTokenMenu provider model dispatch (subjectOf doc item seg) canvas
+
 let private tryAddressAt doc state y =
   LinearViewState.tryFindItemAt state y
   |> Option.map (fun index ->
@@ -1041,8 +1060,7 @@ let private onContextRequested provider model dispatch doc e =
       | false, _ -> Point(-1.0, -1.0)
     match tryTokenAt canvas positionIn with
     | Some(index, _, seg) ->
-      let subject = subjectOf doc (doc: LinearDocument).LinearItems[index] seg
-      openTokenMenu provider model dispatch subject canvas
+      openSegmentMenu provider model dispatch doc index seg canvas
       e.Handled <- true
     | None ->
       ()
@@ -1079,14 +1097,32 @@ let private followReference provider model dispatch doc addr canvas =
   | None ->
     ()
 
-/// Follows the token under the pointer where it leads, or else the cross
-/// reference of its row that a double click takes.
+/// Goes back to the one instruction that refers to the given address, or else
+/// opens the menu that lists all that refer there.
+let private followBack model dispatch addr canvas =
+  let model: Model = model
+  match CrossReferenceState.tryGetCrossReferences model.CrossReferences with
+  | Some xrefs ->
+    match CrossReferenceItem.trySoleSource xrefs addr with
+    | Some source -> dispatch (OpenLinearViewAt source)
+    | None -> openReferenceMenu model dispatch addr canvas
+  | None ->
+    ()
+
+/// Follows the token under the pointer where it leads, or back to what refers
+/// to its row if it stands for that, or else the cross reference of its row
+/// that a double click takes.
 let private onDoubleTapped provider model dispatch doc state e =
   match (e: TappedEventArgs).Source with
   | :? Canvas as canvas ->
     match tryTokenAt canvas (fun visual -> e.GetPosition visual) with
     | Some(_, _, { Link = Some destination }) ->
       dispatch (OpenLinearViewAt destination)
+      e.Handled <- true
+    | Some(index, _, { ListsReferences = true }) ->
+      let item = (doc: LinearDocument).LinearItems[index]
+      let addr = (LinearItem.location item).Address
+      followBack model dispatch addr canvas
       e.Handled <- true
     | _ ->
       match tryAddressAt doc state (e.GetPosition canvas).Y with
