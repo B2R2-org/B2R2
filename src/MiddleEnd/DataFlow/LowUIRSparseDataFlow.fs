@@ -1513,8 +1513,8 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     | true, defs when not (VarKind.isTemporary kind) -> Map.tryFind kind defs
     | _ -> findLocal v kind
 
-  (* A provisional name breaks a cycle. Forwarding blocks can still refer to
-     it after the join has collapsed, so follow their forwarding chain. *)
+  /// A provisional name breaks a cycle. Forwarding blocks can still refer to
+  /// it after the join has collapsed, so follow their forwarding chain.
   let rec canonical def =
     match incoming.TryGetValue def with
     | true, next when next <> def -> canonical next
@@ -1544,12 +1544,57 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     if distinct then id
     else ValueOption.defaultValue (getFakeVarPoint kind) first
 
-  (* Closing a back edge can turn a pending join into a copy of its only
-     non-self operand. Collapse these before exposing any phi to callers. *)
+  /// Edges point to operands so Tarjan visits them before their users.
+  let buildPhiGraph read (joins: ResizeArray<_>) kind =
+    let graph = MutableDiGraph<_, unit>() :> IMutableDiGraph<_, unit>
+    let nodes = Dictionary<_, _>()
+    for v in joins do
+      let id = key v kind
+      if incoming[id] = id then nodes[id] <- graph.AddVertex v else ()
+    for node in nodes.Values do
+      for pred in preds[node.VData] do
+        match nodes.TryGetValue(read pred kind) with
+        | true, operand -> graph.AddEdge(node, operand)
+        | _ -> ()
+    graph, nodes
+
+  /// Adapt Algorithm 5 of Braun et al., "Simple and Efficient SSA Construction"
+  /// (CC 2013), to the unresolved joins of the current query or map build.
+  /// For example, a = phi(x, b) and b = phi(x, a) both reduce to x.
+  let rec collapseCycles read joins kind =
+    let graph, nodes = buildPhiGraph read joins kind
+    for scc in SCC.Tarjan.compute graph do
+      let inputs = HashSet<VarPoint>()
+      let inner = ResizeArray()
+      for node in scc do
+        let mutable isInner = true
+        for pred in preds[node.VData] do
+          let def = read pred kind
+          match nodes.TryGetValue def with
+          | true, operand when scc.Contains operand ->
+            ()
+          | _ ->
+            isInner <- false
+            inputs.Add def |> ignore
+        if isInner then inner.Add node.VData else ()
+      if inputs.Count = 1 then
+        let def = Seq.head inputs
+        for node in scc do incoming[key node.VData kind] <- def
+      elif inputs.Count > 1 && inner.Count > 1 then
+        (* Phis with no external operands can still form a redundant cycle
+           inside a nontrivial SCC. *)
+        collapseCycles read inner kind
+      else
+        ()
+
+  /// Closing a back edge can turn a pending join into a copy of its only
+  /// non-self operand. Collapse these before exposing any phi to callers.
   let finishJoins read (joins: ResizeArray<_>) kind =
     let mutable changed = true
+    let mutable remaining = 0
     while changed do
       changed <- false
+      remaining <- 0
       for v in joins do
         let id = key v kind
         if incoming[id] = id then
@@ -1558,9 +1603,10 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
             incoming[id] <- def
             changed <- true
           else
-            ()
+            remaining <- remaining + 1
         else
           ()
+    if remaining > 1 then collapseCycles read joins kind else ()
     for v in joins do
       let id = key v kind
       if incoming[id] = id then
@@ -1573,7 +1619,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
       else
         ()
 
-  (* Visit predecessors in postorder without consuming the process stack. *)
+  /// Visit predecessors in postorder without consuming the process stack.
   let solve g root kind =
     let work = Stack<_>()
     let joins = ResizeArray<_>()

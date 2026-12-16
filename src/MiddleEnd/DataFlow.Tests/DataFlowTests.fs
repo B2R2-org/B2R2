@@ -1778,6 +1778,62 @@ type DataFlowTests() =
     Assert.AreEqual<VarPoint>(phi, ins[loop][phi.VarKind])
 
   [<TestMethod>]
+  member _.``Mutually recursive phis share their only external definition``() =
+    (* Both loop entries see the same edx from the entry block. *)
+    let code =
+      [ "ba0100000085ff7504" (* mov edx, 1; test edi, edi; jne B *)
+        "85f67504" (* A: test esi, esi; jne exit *)
+        "85c975f8" (* B: test ecx, ecx; jne A *)
+        "89d0ba02000000c3" ] (* exit: mov eax, edx; mov edx, 2; ret *)
+      |> String.concat ""
+    let brew = Binaries.loadX64 code
+    let cfg = brew.Functions[0UL].CFG
+    let block addr =
+      cfg.FindVertexBy(fun v -> v.VData.Internals.PPoint.Address = addr)
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    let entry = irReg 0UL 1 Register.RDX
+    let check expected =
+      cp.State.MarkVertexAsPending(block 13UL)
+      (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+      for addr in [ 9UL; 13UL; 17UL ] do
+        let def = cp.State.TryGetIncomingDef(block addr, entry.VarKind)
+        Assert.AreEqual(Some(expected addr), def)
+    check (fun _ -> entry)
+    (* A second external definition makes both loop phis necessary. *)
+    let a, b, exit = block 9UL, block 13UL, block 17UL
+    cfg.AddEdge(exit, b, cfg.FindEdge(a, b).Label)
+    check (fun addr -> irReg addr 0 Register.RDX)
+    cfg.RemoveEdge(cfg.FindEdge(exit, b))
+    check (fun _ -> entry)
+
+  [<TestMethod>]
+  member _.``Nested phi cycles agree with the block maps``() =
+    (* A merges two definitions and a back edge from C. Within the
+       larger cycle, C and D only forward the value of A. *)
+    let code =
+      [ "ba0100000085ff7505" (* mov edx, 1; test edi, edi; jne A *)
+        "ba02000000" (* mov edx, 2 *)
+        "85f67504" (* A: test esi, esi; jne D *)
+        "85c975f8" (* C: test ecx, ecx; jne A *)
+        "85ff75f8" (* D: test edi, edi; jne C *)
+        "89d0c3" ] (* mov eax, edx; ret *)
+      |> String.concat ""
+    let brew = Binaries.loadX64 code
+    let cfg = brew.Functions[0UL].CFG
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+    let phi = irReg 14UL 0 Register.RDX
+    let check addr =
+      let v = cfg.FindVertexBy(fun v -> v.VData.Internals.PPoint.Address = addr)
+      let def = cp.State.TryGetIncomingDef(v, phi.VarKind)
+      Assert.AreEqual(Some phi, def)
+      let ins = cp.State.PerVertexIncomingDefs
+      Assert.AreEqual<VarPoint>(phi, ins[v][phi.VarKind])
+    check 26UL
+    check 18UL
+    check 22UL
+
+  [<TestMethod>]
   member _.``Block maps update a loop join with no downstream read``() =
     let code =
       [ "89d085ff7407" (* Read edx before the branch. *)
