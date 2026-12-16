@@ -67,6 +67,8 @@ type Model =
     /// Addresses that CFG tabs are to focus on once their graphs come, keyed
     /// by the ID of each tab.
     CFGFocusRequests: Map<string, Addr>
+    /// Press of the pointer that may drag the linear view, if any.
+    LinearDrag: LinearDrag option
     /// Transient status message overriding the selected binary's status.
     StatusMessage: string option
     /// State of the search box in the toolbar.
@@ -100,6 +102,7 @@ module Model =
       CFGPressedPointer = None
       CFGPanPointer = None
       CFGFocusRequests = Map.empty
+      LinearDrag = None
       StatusMessage = None
       SearchBox = SearchState.empty }
 
@@ -306,6 +309,10 @@ type Model with
   member this.CrossReferences =
     let notStarted = CrossReferenceState.NotStarted
     Model.getSelectedValue notStarted (fun b -> b.CrossReferences) this
+
+  member this.History =
+    let empty = NavigationHistory.empty
+    Model.getSelectedValue empty (fun binary -> binary.History) this
 
   member this.StatusBarState =
     match this.StatusMessage with

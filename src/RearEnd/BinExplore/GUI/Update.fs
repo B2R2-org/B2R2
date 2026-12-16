@@ -1445,6 +1445,32 @@ let updateHexdump arbiter (model: Model) msg =
   | _ ->
     model, Cmd.none
 
+/// Starts a press at the given position that may drag the linear view.
+let private startLinearDrag (model: Model) y =
+  match model.LinearViewState with
+  | Some state ->
+    let drag =
+      { StartY = y
+        StartOffsetY = state.ScrollOffsetY
+        IsDragging = false }
+    { model with LinearDrag = Some drag }
+  | None ->
+    model
+
+let [<Literal>] private LinearDragThreshold = 4.0
+
+/// Drags the linear view along with the pointer at the given position, once
+/// it has gone far enough from where the press started.
+let private moveLinearDrag arbiter (model: Model) y =
+  match model.LinearDrag with
+  | Some drag
+    when drag.IsDragging || abs (y - drag.StartY) >= LinearDragThreshold ->
+    let model = { model with LinearDrag = Some { drag with IsDragging = true } }
+    updateLinearViewState arbiter model (fun _ viewState ->
+      { viewState with ScrollOffsetY = drag.StartOffsetY - (y - drag.StartY) })
+  | _ ->
+    model
+
 let updateLinear arbiter (model: Model) msg =
   match msg with
   | LinearPaneMessage.HandleScrollChanged(offsetY, _) ->
@@ -1481,6 +1507,12 @@ let updateLinear arbiter (model: Model) msg =
   | LinearPaneMessage.SelectToken token ->
     updateLinearViewState arbiter model (fun _ viewState ->
       { viewState with TokenSelection = token }), Cmd.none
+  | LinearPaneMessage.StartDrag y ->
+    startLinearDrag model y, Cmd.none
+  | LinearPaneMessage.MoveDrag y ->
+    moveLinearDrag arbiter model y, Cmd.none
+  | LinearPaneMessage.EndDrag ->
+    { model with LinearDrag = None }, Cmd.none
   | _ ->
     model, Cmd.none
 
@@ -2080,22 +2112,12 @@ let jumpCFGPan (model: Model) gx gy =
   | None ->
     model, Cmd.none
 
-let private tryFindCFGNodeCenterByAddr loaded addr =
-  loaded.Graph.Vertices
-  |> Array.tryPick (fun n ->
-    if n.VData.BlockAddress = addr then
-      let x = n.VData.Coordinate.X + n.VData.Width / 2.0
-      let y = n.VData.Coordinate.Y + n.VData.Height / 2.0
-      Some(x, y)
-    else
-      None)
-
+/// Jumps the active CFG to the instruction at the given address, which it
+/// selects, as a jump within the function lands on it.
 let jumpCFGPanToAddr (model: Model) addr =
   match model.ActiveTab with
-  | Some { Content = CFGContent(_, Loaded loaded) } ->
-    match tryFindCFGNodeCenterByAddr loaded addr with
-    | Some(gx, gy) -> jumpCFGPan model gx gy
-    | None -> model, Cmd.none
+  | Some({ Content = CFGContent(_, Loaded _) } as tab) ->
+    replaceTabReferences model (focusCFGTabAt model tab addr), Cmd.none
   | _ ->
     model, Cmd.none
 
@@ -2113,6 +2135,73 @@ let openCFGTabAt arbiter (model: Model) fnItem addr =
     { model with CFGFocusRequests = requests }, cmd
   | None ->
     model, cmd
+
+/// Returns the place that the focused tab shows, if it is a CFG or the linear
+/// view: the instruction selected in the CFG, or else its entry, or the item
+/// at the top of the linear view along with its selected token.
+let private tryCurrentPlace (model: Model) =
+  match model.ActiveTab, model.LinearViewState with
+  | Some { Content = CFGContent(fn, Loaded loaded) }, _ ->
+    let addr =
+      loaded.ViewState.SelectedToken
+      |> Option.bind (fun token -> token.Range)
+      |> Option.map (fun range -> range.Min)
+      |> Option.defaultValue fn.Address
+    Some(CFGPlace(fn.Address, addr))
+  | Some { Content = CFGContent(fn, _) }, _ ->
+    Some(CFGPlace(fn.Address, fn.Address))
+  | Some { Content = LinearContent }, Some state ->
+    let top, _ = LinearViewState.findVisibleRange 0.0 state
+    Some(LinearPlace(top, state.TokenSelection))
+  | _ ->
+    None
+
+let private mapHistory update (model: Model) =
+  Model.mapSelectedBinary (fun binary ->
+    { binary with History = update binary.History }) model
+
+/// Goes where the given message goes, along the given update, as following a
+/// reference does, and records the place that it leaves, unless it goes
+/// nowhere.
+let navigate update (model: Model) message =
+  let before = tryCurrentPlace model
+  let updated, cmd = update message model
+  match before with
+  | Some place when tryCurrentPlace updated <> before ->
+    mapHistory (NavigationHistory.record place) updated, cmd
+  | _ ->
+    updated, cmd
+
+/// Goes to the given place, as going back or forward does.
+let private goTo arbiter (model: Model) place =
+  match place with
+  | CFGPlace(entry, addr) ->
+    match Map.tryFind entry model.FunctionsByAddress with
+    | Some fn -> openCFGTabAt arbiter model fn addr
+    | None -> model, Cmd.none
+  | LinearPlace(top, selection) ->
+    let model, cmd = openLinearViewTab arbiter model
+    let model =
+      updateLinearViewState arbiter model (fun _ state ->
+        { state with
+            ScrollOffsetY = LinearViewState.itemTop state top
+            TokenSelection = selection })
+    model, cmd
+
+/// Goes to the place that the given function takes from the history, leaving
+/// the place that the views show in the history in turn.
+let private travel arbiter tryTravel (model: Model) =
+  match tryTravel (tryCurrentPlace model) model.History with
+  | Some(place, history) ->
+    goTo arbiter (mapHistory (fun _ -> history) model) place
+  | None ->
+    model, Cmd.none
+
+/// Goes back to the place that the last navigation left.
+let goBack arbiter model = travel arbiter NavigationHistory.tryBack model
+
+/// Goes forward to the place that the last going back left.
+let goForward arbiter model = travel arbiter NavigationHistory.tryForward model
 
 let setCFGSelectedToken arbiter (model: Model) selectedToken =
   match model.ActiveTab with
@@ -2441,7 +2530,7 @@ let routeTabMessage update model tabID message =
     let updated, cmd = update message (Model.forPane paneID model)
     let updated =
       match message with
-      | OpenCFGTab _ | OpenCFGTabAt _ | PinCFGTab _
+      | OpenCFGTab _ | OpenCFGTabAt _ | PinCFGTab _ | Navigate _
       | OpenHexdumpTab | OpenLinearViewTab | OpenLinearViewAt _ ->
         updated
       | _ ->

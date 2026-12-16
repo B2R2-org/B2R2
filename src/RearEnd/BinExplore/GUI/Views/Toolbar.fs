@@ -603,28 +603,52 @@ module internal SearchBox = begin
 
 end
 
-module private ViewTabActions = begin
+/// Makes a button of the toolbar with the given icon, which works only when
+/// enabled.
+let private actionButton model icon (tooltip: string) isEnabled onClick =
+  Button.create [
+    InputElement.isEnabled isEnabled
+    Button.width 26.0
+    Button.height ToolbarHeight
+    Button.padding (4.0, 0.0)
+    Button.background model.Theme.Toolbar.ControlBackground
+    Button.foreground model.Theme.Toolbar.ControlForeground
+    Button.borderBrush model.Theme.Toolbar.ControlBorder
+    Button.borderThickness 1.0
+    Button.cornerRadius 4.0
+    Button.content (mkIcon icon 20.0)
+    Button.onClick onClick
+    ToolTip.tip tooltip
+  ]
 
-  let actionButton model icon (tooltip: string) onClick =
-    Button.create [
-      Button.width 26.0
-      Button.height ToolbarHeight
-      Button.padding (4.0, 0.0)
-      Button.background model.Theme.Toolbar.ControlBackground
-      Button.foreground model.Theme.Toolbar.ControlForeground
-      Button.borderBrush model.Theme.Toolbar.ControlBorder
-      Button.borderThickness 1.0
-      Button.cornerRadius 4.0
-      Button.content (mkIcon icon 20.0)
-      Button.onClick onClick
-      ToolTip.tip tooltip
-    ]
+/// The buttons that go back and forward through the places that following
+/// references left, each with its icon dimmed when there is nowhere to go.
+module private HistoryButtons = begin
+
+  let historyButton model icon tooltip isEnabled message dispatch =
+    actionButton model icon tooltip isEnabled (fun _ -> dispatch message)
+
+  let back (model: Model) dispatch =
+    let isEnabled = not model.History.Back.IsEmpty
+    let icon = IconAssets.backIcon model isEnabled
+    historyButton model icon "Go back (Alt+Left)" isEnabled GoBack dispatch
+
+  let forward (model: Model) dispatch =
+    let isEnabled = not model.History.Forward.IsEmpty
+    let icon = IconAssets.forwardIcon model isEnabled
+    let tooltip = "Go forward (Alt+Right)"
+    historyButton model icon tooltip isEnabled GoForward dispatch
+
+end
+
+module private ViewTabActions = begin
 
   let linearView model dispatch =
     actionButton
       model
       (IconAssets.linearIcon model)
       "Open linear view"
+      true
       (fun _ -> dispatch OpenLinearViewTab)
 
   let hexdumpView model dispatch =
@@ -632,6 +656,7 @@ module private ViewTabActions = begin
       model
       (IconAssets.binaryIcon model)
       "Open hexdump view"
+      true
       (fun _ -> dispatch OpenHexdumpTab)
 
 end
@@ -761,6 +786,9 @@ let view (model: Model) (dispatch: Message -> unit) =
         StackPanel.orientation Orientation.Horizontal
         StackPanel.spacing 4.0
         StackPanel.children [
+          HistoryButtons.back model dispatch
+          HistoryButtons.forward model dispatch
+          verticalSeparator model
           SearchBox.view model dispatch
           CFGKindSelect.view model dispatch
           MinimapToggle.view model dispatch

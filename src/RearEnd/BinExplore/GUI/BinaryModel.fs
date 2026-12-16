@@ -47,7 +47,8 @@ type BinaryModel =
     Hexdump: HexdumpState option
     OffsetSnapshot: OffsetSnapshot
     StatusBarState: StatusBarState
-    CrossReferences: CrossReferenceState }
+    CrossReferences: CrossReferenceState
+    History: NavigationHistory }
 
 [<RequireQualifiedAccess>]
 module BinaryModel =
@@ -88,4 +89,5 @@ module BinaryModel =
       Hexdump = None
       OffsetSnapshot = OffsetSnapshot.empty
       StatusBarState = EmptyStatus
-      CrossReferences = CrossReferenceState.NotStarted }
+      CrossReferences = CrossReferenceState.NotStarted
+      History = NavigationHistory.empty }

@@ -972,24 +972,66 @@ let private tryTokenAt canvas (positionIn: Control -> Point) =
   tryLayerOf canvas
   |> Option.bind (fun layer -> layer.TryFindToken(positionIn layer))
 
-/// Focuses the view and selects the token under the pointer, or none, as a
-/// press of any button does, so that a right click selects the token that its
-/// menu is of.
-let private onTokenPressed dispatch (e: PointerPressedEventArgs) =
+/// Selects the token at the point of the given canvas that the given function
+/// returns in the coordinates of a control, or none.
+let private selectTokenAt dispatch canvas positionIn =
+  let selection =
+    tryTokenAt canvas positionIn
+    |> Option.map (fun (index, ordinal, _) -> TokenAt(index, ordinal))
+  dispatch (LinearPaneMsg(LinearPaneMessage.SelectToken selection))
+
+/// Focuses the view, as a press of any button does. A right press selects the
+/// token under the pointer, so that its menu is of that token, while a left
+/// press may drag the view, which leaves the token to the click that it may
+/// turn out to be.
+let private onPressed dispatch (e: PointerPressedEventArgs) =
   focusPointerSource e
+  let point = e.GetCurrentPoint null
+  match e.Source with
+  | :? Canvas as canvas when point.Properties.IsRightButtonPressed ->
+    selectTokenAt dispatch canvas (fun visual -> e.GetPosition visual)
+  | :? Canvas when point.Properties.IsLeftButtonPressed ->
+    dispatch (LinearPaneMsg(LinearPaneMessage.StartDrag point.Position.Y))
+  | _ ->
+    ()
+
+/// Drags the view as the pointer moves with the left button down, or ends a
+/// press whose release never came, as when a double click takes the view
+/// away before the button goes up.
+let private onMoved drag dispatch (e: PointerEventArgs) =
+  let point = e.GetCurrentPoint null
+  match drag with
+  | Some _ when not point.Properties.IsLeftButtonPressed ->
+    dispatch (LinearPaneMsg LinearPaneMessage.EndDrag)
+  | Some drag ->
+    dispatch (LinearPaneMsg(LinearPaneMessage.MoveDrag point.Position.Y))
+    e.Handled <- drag.IsDragging
+  | None ->
+    ()
+
+/// Ends the press that may drag the view, whose release is the drag's if it
+/// dragged.
+let private onReleased (drag: LinearDrag option) dispatch e =
+  match drag with
+  | Some drag ->
+    dispatch (LinearPaneMsg LinearPaneMessage.EndDrag)
+    (e: PointerReleasedEventArgs).Handled <- drag.IsDragging
+  | None ->
+    ()
+
+/// Selects the token under a click, or none. A press that dragged the view
+/// makes no click.
+let private onTapped dispatch (e: TappedEventArgs) =
   match e.Source with
   | :? Canvas as canvas ->
-    let selection =
-      tryTokenAt canvas (fun visual -> e.GetPosition visual)
-      |> Option.map (fun (index, ordinal, _) -> TokenAt(index, ordinal))
-    dispatch (LinearPaneMsg(LinearPaneMessage.SelectToken selection))
+    selectTokenAt dispatch canvas (fun visual -> e.GetPosition visual)
   | _ ->
     ()
 
 /// Returns the ways that the token menu of the linear view goes: within the
-/// linear view, wherever it leads.
+/// linear view, wherever it leads, which going back returns from.
 let private navigationOf dispatch =
-  let go addr = dispatch (OpenLinearViewAt addr)
+  let go addr = dispatch (Navigate(OpenLinearViewAt addr))
   { TokenMenu.ToSource = fun xref -> go xref.Source
     TokenMenu.ToTarget = fun xref -> go xref.Target
     TokenMenu.ToAddress = go }
@@ -1088,7 +1130,7 @@ let private followReference provider model dispatch doc addr canvas =
   | Some xrefs ->
     match CrossReferenceItem.tryDefaultDestination xrefs addr with
     | Some destination ->
-      dispatch (OpenLinearViewAt destination)
+      dispatch (Navigate(OpenLinearViewAt destination))
     | None when xrefs.To(addr).Length > 1 ->
       let subject = addressSubject doc addr
       openTokenMenu provider model dispatch subject canvas
@@ -1104,7 +1146,7 @@ let private followBack model dispatch addr canvas =
   match CrossReferenceState.tryGetCrossReferences model.CrossReferences with
   | Some xrefs ->
     match CrossReferenceItem.trySoleSource xrefs addr with
-    | Some source -> dispatch (OpenLinearViewAt source)
+    | Some source -> dispatch (Navigate(OpenLinearViewAt source))
     | None -> openReferenceMenu model dispatch addr canvas
   | None ->
     ()
@@ -1117,7 +1159,7 @@ let private onDoubleTapped provider model dispatch doc state e =
   | :? Canvas as canvas ->
     match tryTokenAt canvas (fun visual -> e.GetPosition visual) with
     | Some(_, _, { Link = Some destination }) ->
-      dispatch (OpenLinearViewAt destination)
+      dispatch (Navigate(OpenLinearViewAt destination))
       e.Handled <- true
     | Some(index, _, { ListsReferences = true }) ->
       let item = (doc: LinearDocument).LinearItems[index]
@@ -1157,7 +1199,10 @@ let private visibleItemsView provider model dispatch doc state =
     Canvas.height (LinearViewState.totalHeight state)
     Canvas.background model.Theme.Linear.Background
     Control.focusable true
-    Tunnel.OnPointerPressed(onTokenPressed dispatch)
+    Tunnel.OnPointerPressed(onPressed dispatch)
+    Tunnel.OnPointerMoved(onMoved model.LinearDrag dispatch)
+    Tunnel.OnPointerReleased(onReleased model.LinearDrag dispatch)
+    Control.onTapped (onTapped dispatch)
     Tunnel.OnKeyDown(onNavigationKeyDown dispatch state)
     Tunnel.OnContextRequested(onContextRequested provider model dispatch doc)
     InputElement.onDoubleTapped (

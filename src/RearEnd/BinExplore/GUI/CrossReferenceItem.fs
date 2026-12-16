@@ -96,19 +96,21 @@ module CrossReferenceItem =
     | Some mark -> $"{targetLabelWith nameOf xref} {mark}"
     | None -> targetLabelWith nameOf xref
 
-  /// Returns the message that goes to the instruction of the given reference.
+  /// Returns the message that goes to the instruction of the given reference,
+  /// which going back returns from.
   let goToSource (functions: Map<Addr, FunctionItem>) xref =
     match Map.tryFind xref.FunctionEntry functions with
-    | Some fn -> OpenCFGTabAt(fn, xref.Source)
-    | None -> OpenLinearViewAt xref.Source
+    | Some fn -> Navigate(OpenCFGTabAt(fn, xref.Source))
+    | None -> Navigate(OpenLinearViewAt xref.Source)
 
   /// Returns the message that goes to what the given reference refers to: the
   /// CFG of a function that it calls or jumps to, or else the bytes there.
+  /// Going back returns from there.
   let goToTarget (functions: Map<Addr, FunctionItem>) xref =
     match xref.Kind, Map.tryFind xref.Target functions with
     | CrossReferenceKind.Call, Some fn
-    | CrossReferenceKind.Jump, Some fn -> OpenCFGTab fn
-    | _ -> OpenLinearViewAt xref.Target
+    | CrossReferenceKind.Jump, Some fn -> Navigate(OpenCFGTab fn)
+    | _ -> Navigate(OpenLinearViewAt xref.Target)
 
   /// Tells how far the collection of cross references has gone, unless it has
   /// come to its end.

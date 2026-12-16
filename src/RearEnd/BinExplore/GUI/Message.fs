@@ -76,6 +76,14 @@ type Message =
   | OpenCFGTabAt of fn: FunctionItem * addr: Addr
   /// Message to open the shared linear view at the given address.
   | OpenLinearViewAt of addr: Addr
+  /// Message to go where the given message goes, as following a reference
+  /// does, remembering the place that it leaves so that going back returns
+  /// there.
+  | Navigate of Message
+  /// Message to go back to the place that the last navigation left.
+  | GoBack
+  /// Message to go forward to the place that the last going back left.
+  | GoForward
   /// Message to open the shared hexdump in a tab, or activate it if already
   /// open.
   | OpenHexdumpTab
@@ -188,7 +196,8 @@ and CFGPaneMessage =
   | EndPan
   /// Message to jump the CFG view to a specific graph coordinate.
   | JumpPan of gx: float * gy: float
-  /// Message to jump the CFG view to the node containing the given address.
+  /// Message to jump the CFG view to the instruction at the given address,
+  /// which it selects.
   | JumpPanToAddr of addr: Addr
   /// Message to update the currently selected disassembly token in the CFG.
   | SetSelectedToken of token: SelectedToken option
@@ -215,6 +224,14 @@ and LinearPaneMessage =
   | UpdateFontMetrics of charWidth: float * rowHeight: float
   /// Selects the given token of the linear view, or none.
   | SelectToken of LinearSelection option
+  /// Starts a press that may drag the view, at the given vertical position
+  /// of the pointer in the coordinates of the window.
+  | StartDrag of y: float
+  /// Drags the view along with the pointer, now at the given vertical
+  /// position, once it has gone far enough from where the press started.
+  | MoveDrag of y: float
+  /// Ends the press that may drag the view.
+  | EndDrag
 
 /// Represents messages that affect the active hexdump tab.
 and HexdumpPaneMessage =

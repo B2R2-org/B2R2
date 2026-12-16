@@ -798,22 +798,36 @@ let private onNodeTapped dispatch (e: TappedEventArgs) =
   | _ ->
     ()
 
+/// Selects the token under a right press, so that its menu is of the token
+/// that it selects, which a jump from the menu leaves, as the linear view
+/// does.
+let private onNodePressed dispatch (e: PointerPressedEventArgs) =
+  match e.Source with
+  | :? CFGNodeVisual as node
+    when e.GetCurrentPoint(node).Properties.IsRightButtonPressed ->
+    match node.TryFindToken(e.GetPosition node) with
+    | Some token -> dispatch (CFGPaneMsg(SetSelectedToken(Some token)))
+    | None -> ()
+  | _ ->
+    ()
+
 let private tokenWords loaded token =
   let vertex = loaded.Graph.Vertices[token.NodeID]
   let lines = (vertex.VData :> IVisualizable).Visualize()
   lines[token.LineIndex]
 
 /// Goes to the given address from the CFG of the function at the given
-/// address: to its node if the function has it, or else to the CFG of the
-/// function that starts there, or else to the linear view.
+/// address: to its instruction if the function has it, or else to the CFG of
+/// the function that starts there, or else to the linear view. Going back
+/// returns from there.
 let private openPCTarget provider model dispatch fnAddr target =
   let model: Model = model
   if (provider: ITokenContextProvider).IsAddressInFunction(fnAddr, target) then
-    dispatch (CFGPaneMsg(JumpPanToAddr target))
+    dispatch (Navigate(CFGPaneMsg(JumpPanToAddr target)))
   else
     match Map.tryFind target model.FunctionsByAddress with
-    | Some fnItem -> dispatch (OpenCFGTab fnItem)
-    | None -> dispatch (OpenLinearViewAt target)
+    | Some fnItem -> dispatch (Navigate(OpenCFGTab fnItem))
+    | None -> dispatch (Navigate(OpenLinearViewAt target))
 
 /// Returns where the comment token of the given line leads: the address that
 /// the comment names, or else the target of the cross reference of its
@@ -918,6 +932,7 @@ let private nodeLayerView provider model dispatch state =
   let loaded = state.Loaded
   CFGNodeLayer.create [
     CFGNodeLayer.State state
+    Tunnel.OnPointerPressed(onNodePressed dispatch)
     Control.onTapped (onNodeTapped dispatch)
     InputElement.onDoubleTapped (
       onNodeDoubleTapped provider model dispatch loaded

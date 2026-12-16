@@ -44,6 +44,14 @@ and LinearSelection =
   /// The address of the item at the given index, as a jump lands on it.
   | AddressOf of index: int
 
+/// Represents a press of the pointer that may drag the linear view up or down:
+/// the vertical position where it started, in the coordinates of the window,
+/// the scroll offset then, and whether it has gone far enough to drag.
+and LinearDrag =
+  { StartY: float
+    StartOffsetY: float
+    IsDragging: bool }
+
 /// Caches layout metadata for linear-view items. This allows the view to map
 /// pixel scroll positions to visible item ranges without scanning every item.
 and LinearLayoutIndex =

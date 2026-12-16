@@ -136,6 +136,23 @@ let private linearIconLightSource: IImage =
     SvgSource.Load "avares://B2R2.RearEnd.BinExplore/Assets/linear-light.svg"
   svgImage :> IImage
 
+let private loadIcon (name: string): IImage =
+  let svgImage = SvgImage()
+  svgImage.Source <-
+    SvgSource.Load $"avares://B2R2.RearEnd.BinExplore/Assets/{name}.svg"
+  svgImage :> IImage
+
+/// Loads the four icons of the given name: dark and light, each in full and
+/// then dimmed.
+let private loadIconSet name =
+  [| for theme in [ "dark"; "light" ] do
+       for dim in [ ""; "-dim" ] do
+         loadIcon $"{name}-{theme}{dim}" |]
+
+let private backIconSources = loadIconSet "back"
+
+let private forwardIconSources = loadIconSet "forward"
+
 let private isBrightPrimaryText model =
   match Color.TryParse model.Theme.Text.Primary with
   | true, color ->
@@ -197,3 +214,18 @@ let syncIcon model =
 let linearIcon model =
   if isBrightPrimaryText model then linearIconDarkSource
   else linearIconLightSource
+
+/// Returns the one of the given four icons, dark and light each in full and
+/// dimmed, that suits the current theme mode and text color, dimmed unless it
+/// is enabled.
+let private pickIcon model isEnabled (sources: IImage[]) =
+  let theme = if isBrightPrimaryText model then 0 else 2
+  sources[theme + (if isEnabled then 0 else 1)]
+
+/// Returns the appropriate back icon based on the current theme mode and text
+/// color, dimmed unless going back is enabled.
+let backIcon model isEnabled = pickIcon model isEnabled backIconSources
+
+/// Returns the appropriate forward icon based on the current theme mode and
+/// text color, dimmed unless going forward is enabled.
+let forwardIcon model isEnabled = pickIcon model isEnabled forwardIconSources
