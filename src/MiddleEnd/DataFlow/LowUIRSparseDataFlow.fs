@@ -37,22 +37,24 @@ open B2R2.MiddleEnd.BinGraph
 
 type private DomainCell<'L> =
   { mutable Value: 'L
-    /// Definitions whose evaluation reads this value.
+    /// Holds the definitions whose evaluation reads this value.
     Uses: HashSet<VarPoint> }
 
-/// Only queried definitions and their dependencies enter the worklist.
-/// A read during evaluation returns the current approximation. If it grows,
-/// revisit the reader, including when the dependency closes a cycle.
+/// Represents a solver whose worklist takes only the queried definitions and
+/// their dependencies. A read during evaluation returns the current
+/// approximation; if it grows, the solver revisits the reader, even when the
+/// dependency closes a cycle.
 type private DemandSolver<'L when 'L: equality>
   (lattice: ILattice<'L>, stmts: LowUIRStmtCache, evaluate: VarPoint -> 'L) =
 
-  /// Cached values and their uses, indexed by definition.
+  /// Caches the values and their uses, indexed by definition.
   let cells = Dictionary<VarPoint, DomainCell<'L>>()
 
-  /// Cached definitions belonging to each basic block.
+  /// Groups the cached definitions by the basic block they belong to.
   let owners = Dictionary<IVertex<LowUIRBasicBlock>, HashSet<VarPoint>>()
 
-  /// Definitions awaiting evaluation. The head stays in place while it runs.
+  /// Queues the definitions awaiting evaluation. The head stays in place
+  /// while it runs.
   let pending = UniqueQueue<VarPoint>()
 
   let recordOwner v vp =
@@ -75,8 +77,8 @@ type private DemandSolver<'L when 'L: equality>
         ()
       cell
 
-  /// Dependencies can be cyclic, so we use a simple worklist to reach a
-  /// fixed point. Whenever a value grows, we revisit its users.
+  /// Runs a simple worklist to a fixed point, since dependencies can be
+  /// cyclic. Whenever a value grows, it revisits the users of the value.
   let solve () =
     while not pending.IsEmpty do
       let vp = pending.Peek()
@@ -98,8 +100,9 @@ type private DemandSolver<'L when 'L: equality>
     else cell.Uses.Add(pending.Peek()) |> ignore
     cell.Value
 
-  /// A changed input can make a value more precise. Discard the entire
-  /// dependent slice so even a cycle starts again from bottom.
+  /// Discards the values of the given vertex and every value that depends on
+  /// them, since a changed input can make a value more precise; even a cycle
+  /// then starts again from bottom.
   member _.Invalidate v =
     match owners.TryGetValue v with
     | true, defs ->
@@ -116,7 +119,8 @@ type private DemandSolver<'L when 'L: equality>
     | _ ->
       ()
 
-/// Point queries use partial chains. Enumerating a map needs all chains.
+/// Represents the queries on the chains of a function. Point queries use
+/// partial chains, while enumerating a map needs all chains.
 type internal ChainQueries =
   { Resolve: VarPoint -> bool * VarPoint
     Incoming: IVertex<LowUIRBasicBlock> -> VarKind -> VarPoint
@@ -135,13 +139,15 @@ type State<'Lattice when 'Lattice: equality>
          ?initialValueProvider,
          ?entryPoint: Addr) =
 
-  /// Query callbacks share the caches maintained for this function.
+  /// Holds the query callbacks, which share the caches of this function.
   let mutable queries: ChainQueries option = None
 
-  /// Clients can keep references to maps after first inspecting them.
+  /// Tells whether the complete maps are kept current, as a client can keep
+  /// references to them after it first inspects them.
   let mutable full = false
 
-  /// Per-block maps also describe variables that no statement reads.
+  /// Tells whether the per-block maps are kept current too, which also
+  /// describe variables that no statement reads.
   let mutable boundaries = false
 
   let ensureFull includeBoundaries =
@@ -596,8 +602,9 @@ type State<'Lattice when 'Lattice: equality>
         (defs: ResizeArray<_>).Add vp
         collectDefsBeyondCalls visited defs rest
 
-  /// A register may hold a stack address without naming a stack slot.
-  /// Follow its copies and constant offsets only for an equal SP edge.
+  /// Evaluates a pi, following the copies and constant offsets of a register
+  /// only for an equal SP edge, as a register may hold a stack address
+  /// without naming a stack slot.
   let evaluatePi pp src =
     let rec read depth vk usePp =
       let useVp = { ProgramPoint = usePp; VarKind = vk }
@@ -745,7 +752,9 @@ type State<'Lattice when 'Lattice: equality>
   /// Finds the definition on entry, before any pi at the given vertex.
   member _.TryGetIncomingDef(v, vk) = tryGetIncomingDef v vk
 
-  /// Finds the definition on exit without building the block maps.
+  /// Finds the definition on exit from the given vertex, or None if the value
+  /// on entry to the function reaches there. Unlike PerVertexOutgoingDefs, it
+  /// does not make the state keep the block maps.
   member _.TryGetOutgoingDef(v, vk) = tryGetDef _.Outgoing v vk
 
   member internal _.PrepareDomains(sp, evalAddress, evalDomain) =
@@ -809,7 +818,7 @@ type State<'Lattice when 'Lattice: equality>
 
   member internal _.PeekStmtInfos v = stmtCache.PeekStmtInfos v
 
-  /// Retire a definition whose meaning changes at the same program point.
+  /// Retires a definition whose meaning changes at the same program point.
   member internal _.RetireDefinition vp =
     match vpToSSAVar.TryGetValue vp with
     | true, var ->
@@ -830,8 +839,9 @@ type State<'Lattice when 'Lattice: equality>
     |> Array.last
     |> fun (irStmt, pp) -> translateToSSAStmt pp irStmt
 
-  /// A pi reads both registers even when it defines only the stack pointer.
-  /// Classify the site first and check the requested register on SSA lookup.
+  /// Classifies the definition site first, leaving the requested register to
+  /// the SSA lookup, as a pi reads both registers even when it defines only
+  /// the stack pointer.
   member internal _.ClassifyDefSite(v: IVertex<LowUIRBasicBlock>, pp) =
     if pp <> v.VData.Internals.PPoint then
       StatementDef
@@ -1061,8 +1071,9 @@ module internal AnalysisCore = begin
     | _ ->
       None
 
-  /// A comparison constrains only the versions it read. Reject either
-  /// operand if it has since been overwritten.
+  /// Tries to get a register operand of a comparison, rejecting one that has
+  /// since been overwritten, as a comparison constrains only the versions it
+  /// read.
   let tryRegister (stmts: StmtInfo[]) i expr =
     match resolveOperand stmts i expr with
     | Var(RegisterID = rid) as reg, j ->
@@ -1287,8 +1298,9 @@ module internal AnalysisCore = begin
       | _ ->
         state.Lattice.Bottom
 
-  /// Both domains follow the same definitions, with separate transfer
-  /// functions and separate worklists for cyclic dependencies.
+  /// Evaluates a definition in either domain. Both domains follow the same
+  /// definitions, with separate transfer functions and separate worklists for
+  /// cyclic dependencies.
   let evalDefinition (state: State<_>) evalPi evalPhi evalStmt (vp: VarPoint) =
     let pp = vp.ProgramPoint
     let stmt, v = state.StmtOfBBLs[pp]
@@ -1319,7 +1331,8 @@ module internal AnalysisCore = begin
                          address (evalAddressStatement state),
                          domain (evalStatement state))
 
-  /// Inspect the argument before holdInRegister discards its stack address.
+  /// Finds the stack slot whose address the given argument register holds at
+  /// the call, before holdInRegister discards that stack address.
   let tryGetSlotAtCall (state: State<_>) v rid =
     match state.TryGetIncomingDef(v, Regular rid) with
     | Some(def: VarPoint) when not def.ProgramPoint.IsFake ->
@@ -1379,7 +1392,8 @@ module internal AnalysisCore = begin
           ())
     Seq.toArray clobbered
 
-  /// Mark calls with changed clobbers pending to rebuild their memory chains.
+  /// Marks the calls whose clobbers have changed as pending, so that their
+  /// memory chains are rebuilt.
   let updateCallClobbers g (state: State<_>) =
     let saves = SortedSet(state.RegisterSaves.Values)
     for v in (g: IDiGraph<LowUIRBasicBlock, _>).Vertices do
@@ -1424,32 +1438,34 @@ let private isRead (state: State<_>) (vp: VarPoint) stmt =
   iterReads note memory stmt
   found
 
-/// Cache only the paths traversed by queries. Even a block that forwards
-/// its sole input depends on the predecessor set seen during the lookup.
+/// Represents the def-use chains that queries build on demand, caching only
+/// the paths that the queries traverse. Even a block that forwards its sole
+/// input depends on the predecessor set seen during the lookup.
 type private DemandChains<'L when 'L: equality>(state: State<'L>) =
   let preds = Dictionary<IVertex<LowUIRBasicBlock>, _>()
 
   let dependents = Dictionary<_, HashSet<IVertex<LowUIRBasicBlock>>>()
 
-  /// Resolved block entries, including copies and provisional loop names.
+  /// Maps block entries to what they resolve to, including copies and
+  /// provisional loop names.
   let incoming = Dictionary<VarPoint, VarPoint>()
 
-  /// Cache each variable's last definition in the block, or None if the
+  /// Caches each variable's last definition in the block, or None if the
   /// block does not define it.
   let lastLocalDefs = Dictionary<VarPoint, VarPoint option>()
 
-  /// A full scan already knows the last definition of every block.
-  /// Reuse it for frontier queries instead of rescanning each store.
+  /// Holds the last definitions of every block that a full scan found, which
+  /// frontier queries reuse instead of rescanning each store.
   let scanned = Dictionary<IVertex<LowUIRBasicBlock>, Map<VarKind, VarPoint>>()
 
-  /// Once read or explicitly queried, a kind remains eligible for joins
-  /// as the CFG grows. A definition alone does not require a phi.
+  /// Collects the kinds read or explicitly queried, which remain eligible for
+  /// joins as the CFG grows. A definition alone does not require a phi.
   let everUsed = HashSet<VarKind>()
 
-  /// Index both caches by owner for invalidation.
+  /// Indexes both caches by owner for invalidation.
   let cachedVars = Dictionary<_, HashSet<VarPoint>>()
 
-  /// Reaching definitions at individual uses, grouped by block.
+  /// Caches the reaching definitions at individual uses, grouped by block.
   let uses = Dictionary<_, Dictionary<VarPoint, VarPoint>>()
 
   /// Maps each statement of a block to its index in the block.
@@ -1474,7 +1490,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
   let key (v: IVertex<LowUIRBasicBlock>) kind =
     { ProgramPoint = v.VData.Internals.PPoint; VarKind = kind }
 
-  /// Track cached variables by block so forget can remove their entries
+  /// Tracks cached variables by block so forget can remove their entries
   /// from incoming and lastLocalDefs without scanning either cache.
   let recordCachedVar v id =
     match cachedVars.TryGetValue v with
@@ -1628,9 +1644,9 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     | true, defs when not (VarKind.isTemporary kind) -> Map.tryFind kind defs
     | _ -> findLocal v kind
 
-  /// A provisional name, which breaks a cycle, may be left over after the join
-  /// has collapsed. We therefore follow the chain of provisional names to the
-  /// last definition.
+  /// Follows the chain of provisional names to the last definition, as a
+  /// provisional name, which breaks a cycle, may be left over after the join
+  /// has collapsed.
   let rec canonical def =
     match incoming.TryGetValue def with
     | true, next when next <> def -> canonical next
@@ -1641,10 +1657,12 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     | Some def -> def
     | None -> canonical (key v kind)
 
-  /// Following Braun et al., "Simple and Efficient SSA Construction"
+  /// Decides the definition on entry to the given block: the block's own phi
+  /// if its predecessors bring distinct definitions, or else the one they
+  /// bring. Following Braun et al., "Simple and Efficient SSA Construction"
   /// (CC 2013), solve sets incoming[id] to id before visiting predecessors
-  /// to break cycles. Ignore that self-reference when deciding whether
-  /// the other operands require a phi.
+  /// to break cycles, so this ignores that self-reference when deciding
+  /// whether the other operands require a phi.
   let join read v kind =
     let id = key v kind
     let mutable first = ValueNone
@@ -1660,7 +1678,8 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     if distinct then id
     else ValueOption.defaultValue (getFakeVarPoint kind) first
 
-  /// Edges point to operands so Tarjan visits them before their users.
+  /// Builds the graph of the pending phis, whose edges point to operands so
+  /// that Tarjan visits them before their users.
   let buildPhiGraph read (joins: ResizeArray<_>) kind =
     let graph = MutableDiGraph<_, unit>() :> IMutableDiGraph<_, unit>
     let nodes = Dictionary<_, _>()
@@ -1674,9 +1693,9 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
         | _ -> ()
     graph, nodes
 
-  /// Adapt Algorithm 5 of Braun et al., "Simple and Efficient SSA Construction"
-  /// (CC 2013), to the unresolved joins of the current query or map build.
-  /// In irreducible loops, redundant phis can refer to one another.
+  /// Adapts Algorithm 5 of Braun et al., "Simple and Efficient SSA
+  /// Construction" (CC 2013), to the unresolved joins of the current query or
+  /// map build. In irreducible loops, redundant phis can refer to one another.
   /// For example, a = phi(x, b) and b = phi(x, a) both reduce to x.
   let rec collapseCycles read joins kind =
     let graph, nodes = buildPhiGraph read joins kind
@@ -1704,8 +1723,9 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
       else
         ()
 
-  /// Closing a back edge can turn a pending join into a copy of its only
-  /// non-self operand. Collapse these before exposing any phi to callers.
+  /// Finishes the pending joins, collapsing those that closing a back edge has
+  /// turned into a copy of their only non-self operand before exposing any
+  /// phi to callers.
   let finishJoins read (joins: ResizeArray<_>) kind =
     let mutable changed = true
     let mutable remaining = 0
@@ -1736,7 +1756,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
       else
         ()
 
-  /// Visit predecessors in postorder without consuming the process stack.
+  /// Visits predecessors in postorder without consuming the process stack.
   let solveAux g root kind =
     let work = Stack<_>()
     let joins = ResizeArray<_>()
@@ -1800,8 +1820,9 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     | Some def -> def
     | None -> lookup g v kind
 
-  /// A pi reads its sole predecessor before defining the same kind at
-  /// entry. Keep that input separate from the pi's own SSA name.
+  /// Reads the given kind on entry to the given block. A pi reads its sole
+  /// predecessor before defining the same kind at entry, so this keeps that
+  /// input separate from the pi's own SSA name.
   let readEntry g v kind =
     match state.PiInfos.TryGetValue v with
     | true, pi when pi.Defines kind ->
@@ -1822,7 +1843,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
       | Store(Addr = e) -> memory e |> Option.iter (define pp)
       | _ -> ()
 
-  /// Walk a block once when a client requests complete maps. Only reads
+  /// Walks a block once when a client requests complete maps. Only reads
   /// preceding a local definition need the backward search.
   let scanBlock (g: IDiGraph<_, _>) v =
     let start = (v: IVertex<LowUIRBasicBlock>).VData.Internals.PPoint
@@ -1867,8 +1888,8 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
       ()
     scanned[v] <- defs
 
-  /// Collect only changes to inherited names. A temporary follows the
-  /// edges of its instruction, so resolve it with the point query.
+  /// Collects only changes to inherited names. A temporary follows the
+  /// edges of its instruction, so the point query resolves it.
   let collectChanges (g: IDiGraph<_, _>) frontier entry =
     let changes = Dictionary<_, Map<VarKind, VarPoint>>()
     let work = Queue<_>()
@@ -1893,7 +1914,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
   let overlay defs changes =
     Map.fold (fun m k v -> Map.add k v m) defs changes
 
-  /// Share the dominator's persistent map. Temporary names are already
+  /// Shares the dominator's persistent map. Temporary names are already
   /// supplied by collectChanges and must not cross instruction boundaries.
   let inheritMaps (tree: DominatorTree<_>) (changes: Dictionary<_, _>) =
     let ins = state.MutablePerVertexIncomingDefs
@@ -1911,7 +1932,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
       let shared = stripTemps (stripTemps outs[v] delta) locals
       for child in tree.GetChildren v do work.Push(child, shared)
 
-  /// Give each unresolved frontier entry a provisional name. Once the
+  /// Gives each unresolved frontier entry a provisional name. Once the
   /// dominator walk has filled the maps, every operand is available at
   /// its predecessor's exit without a backward search.
   let buildDominatedMaps g =
@@ -1966,8 +1987,8 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
         ins[v] <- changes[v]
         outs[v] <- overlay ins[v] scanned[v]
 
-  /// Gather reads across all blocks before selecting frontier queries.
-  /// Retain any phi already requested by a point query.
+  /// Gathers reads across all blocks before selecting frontier queries,
+  /// retaining any phi already requested by a point query.
   let materialize (g: IDiGraph<_, _>) =
     state.MutableUseDefMap.Clear()
     state.MutableDefUseMap.Clear()
@@ -2055,10 +2076,11 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     | _ ->
       ()
 
-  /// CFG recovery can add or remove predecessors after a query. Follow
-  /// the old dependencies even where no phi was needed, so the next query
-  /// recomputes affected definitions and values against the new CFG.
-  /// A path can change a stack address, so forget every kind in the block.
+  /// Invalidates what depends on the given blocks, as CFG recovery can add or
+  /// remove predecessors after a query. It follows the old dependencies even
+  /// where no phi was needed, so the next query recomputes affected
+  /// definitions and values against the new CFG. A path can change a stack
+  /// address, so it forgets every kind in the block.
   let invalidate roots =
     let work = Queue<_>()
     let seen = HashSet<_>()
@@ -2087,7 +2109,8 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
       forgetStackFacts state v
       state.RemoveStmtsOf v
 
-  /// Stack slots and call arguments use register queries, so a call
+  /// Notes the stack slots that the given block reads and the registers that
+  /// it saves. Stack slots and call arguments use register queries, so a call
   /// summary can change without forcing the complete maps.
   let noteStackFacts v =
     let note = function
@@ -2197,8 +2220,9 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     | true, (stmt, v) -> resolve g v stmt vp
     | _ -> false, vp
 
-/// All queries use the same reaching definitions, including requests
-/// to enumerate the complete maps. Keep them current once exposed.
+/// Starts the queries on the given state, which all use the same reaching
+/// definitions, including requests to enumerate the complete maps, and keeps
+/// them current once exposed.
 let private startQueries (g: IDiGraph<_, _>) (state: State<_>) =
   let chains = DemandChains state
   let mutable graph = g
