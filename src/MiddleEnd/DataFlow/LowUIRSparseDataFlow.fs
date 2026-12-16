@@ -120,6 +120,7 @@ type private DemandSolver<'L when 'L: equality>
 type internal ChainQueries =
   { Resolve: VarPoint -> bool * VarPoint
     Incoming: IVertex<LowUIRBasicBlock> -> VarKind -> VarPoint
+    Outgoing: IVertex<LowUIRBasicBlock> -> VarKind -> VarPoint
     Update: IDiGraph<LowUIRBasicBlock, CFGEdgeKind> -> unit
     Expand: unit -> unit }
 
@@ -538,13 +539,15 @@ type State<'Lattice when 'Lattice: equality>
     | SSA.PCVar _ -> None
     |> Option.map (fun vk -> { ProgramPoint = ProgramPoint.Fake; VarKind = vk })
 
-  let tryGetIncomingDef v kind =
+  let tryGetDef select v kind =
     match queries with
     | Some q ->
-      let def = q.Incoming v kind
+      let def: VarPoint = select q v kind
       if def.ProgramPoint.IsFake then None else Some def
     | None ->
       None
+
+  let tryGetIncomingDef v kind = tryGetDef _.Incoming v kind
 
   /// Gets the definitions that the phi at the given variable point joins.
   let tryGetPhiOperands vp =
@@ -741,6 +744,9 @@ type State<'Lattice when 'Lattice: equality>
 
   /// Finds the definition on entry, before any pi at the given vertex.
   member _.TryGetIncomingDef(v, vk) = tryGetIncomingDef v vk
+
+  /// Finds the definition on exit without building the block maps.
+  member _.TryGetOutgoingDef(v, vk) = tryGetDef _.Outgoing v vk
 
   member internal _.PrepareDomains(sp, evalAddress, evalDomain) =
     addresses <- Some(DemandSolver(sp, stmtCache, evalAddress))
@@ -1660,15 +1666,18 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     else ()
     canonical id
 
+  let readExit g v kind =
+    match tryLocal v kind with
+    | Some def -> def
+    | None -> lookup g v kind
+
   /// A pi reads its sole predecessor before defining the same kind at
   /// entry. Keep that input separate from the pi's own SSA name.
   let readEntry g v kind =
     match state.PiInfos.TryGetValue v with
     | true, pi when pi.Defines kind ->
       let pred = (predecessors g v)[0]
-      match tryLocal pred kind with
-      | Some def -> def
-      | None -> lookup g pred kind
+      readExit g pred kind
     | _ ->
       lookup g v kind
 
@@ -1992,6 +2001,13 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     collect ()
     refreshEntries g removed
 
+  let query read (g: IDiGraph<_, _>) v kind =
+    let def = read g v kind
+    (* A first query can introduce a phi into previously exposed maps. *)
+    let ready = state.NeedsBlockMaps && scanned.Count = g.VertexCount
+    if ready && everUsed.Add kind then buildBlockMaps g else ()
+    def
+
   member _.Update(g: IDiGraph<_, CFGEdgeKind>) =
     let changed = state.HasVerticesToProcess && updateBlocks g
     if state.TracksCallClobbers then updateCallClobbers g state else ()
@@ -2004,12 +2020,9 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     if state.NeedsFullChains && (changed || callsChanged) then materialize g
     else ()
 
-  member _.Incoming(g, v, kind) =
-    let def = readEntry g v kind
-    (* A first query can introduce a phi into previously exposed maps. *)
-    let ready = state.NeedsBlockMaps && scanned.Count = g.VertexCount
-    if ready && everUsed.Add kind then buildBlockMaps g else ()
-    def
+  member _.Incoming(g, v, kind) = query readEntry g v kind
+
+  member _.Outgoing(g, v, kind) = query readExit g v kind
 
   member _.Materialize g = materialize g
 
@@ -2030,6 +2043,7 @@ let private startQueries (g: IDiGraph<_, _>) (state: State<_>) =
   state.Queries <-
     Some { Resolve = fun site -> chains.Resolve(graph, site)
            Incoming = fun v kind -> chains.Incoming(graph, v, kind)
+           Outgoing = fun v kind -> chains.Outgoing(graph, v, kind)
            Update = update
            Expand = fun () -> chains.Materialize graph }
   update g
