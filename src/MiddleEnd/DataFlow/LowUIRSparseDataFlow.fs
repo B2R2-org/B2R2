@@ -1431,12 +1431,15 @@ let private defines (state: State<_>) kind pp stmt =
 /// its sole input depends on the predecessor set seen during the lookup.
 type private DemandChains<'L when 'L: equality>(state: State<'L>) =
   let preds = Dictionary<IVertex<LowUIRBasicBlock>, _>()
+
   let dependents = Dictionary<_, HashSet<IVertex<LowUIRBasicBlock>>>()
+
   /// Resolved block entries, including copies and provisional loop names.
   let incoming = Dictionary<VarPoint, VarPoint>()
 
-  /// Cache the absence of a definition as well as the last definition.
-  let local = Dictionary<VarPoint, VarPoint option>()
+  /// Cache each variable's last definition in the block, or None if the
+  /// block does not define it.
+  let lastLocalDefs = Dictionary<VarPoint, VarPoint option>()
 
   /// A full scan already knows the last definition of every block.
   /// Reuse it for frontier queries instead of rescanning each store.
@@ -1447,7 +1450,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
   let everUsed = HashSet<VarKind>()
 
   /// Index both caches by owner for invalidation.
-  let keys = Dictionary<_, HashSet<VarPoint>>()
+  let cachedVars = Dictionary<_, HashSet<VarPoint>>()
 
   /// Reaching definitions at individual uses, grouped by block.
   let uses = Dictionary<_, Dictionary<VarPoint, VarPoint>>()
@@ -1455,10 +1458,12 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
   let key (v: IVertex<LowUIRBasicBlock>) kind =
     { ProgramPoint = v.VData.Internals.PPoint; VarKind = kind }
 
-  let remember v id =
-    match keys.TryGetValue v with
+  /// Track cached variables by block so forget can remove their entries
+  /// from incoming and lastLocalDefs without scanning either cache.
+  let recordCachedVar v id =
+    match cachedVars.TryGetValue v with
     | true, ids -> ids.Add id |> ignore
-    | _ -> keys[v] <- HashSet [ id ]
+    | _ -> cachedVars[v] <- HashSet [ id ]
 
   let predecessors (g: IDiGraph<LowUIRBasicBlock, CFGEdgeKind>) v =
     match preds.TryGetValue v with
@@ -1473,6 +1478,8 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
         | _ -> dependents[pred] <- HashSet [ v ]
       ps
 
+  /// Scan backward within the block for the nearest definition before
+  /// searching its predecessors.
   let scan v kind (stmts: StmtInfo[]) limit addr =
     let rec loop i =
       if i < 0 then
@@ -1491,7 +1498,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
 
   let findLocal v kind =
     let id = key v kind
-    match local.TryGetValue id with
+    match lastLocalDefs.TryGetValue id with
     | true, def ->
       def
     | _ ->
@@ -1504,8 +1511,8 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
           let last = stmts.Length - 1
           let addr = if last < 0 then 0UL else (snd stmts[last]).Address
           scan v kind stmts last addr
-      remember v id
-      local[id] <- def
+      recordCachedVar v id
+      lastLocalDefs[id] <- def
       def
 
   let tryLocal v kind =
@@ -1513,8 +1520,9 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     | true, defs when not (VarKind.isTemporary kind) -> Map.tryFind kind defs
     | _ -> findLocal v kind
 
-  /// A provisional name breaks a cycle. Forwarding blocks can still refer to
-  /// it after the join has collapsed, so follow their forwarding chain.
+  /// A provisional name, which breaks a cycle, may be left over after the join
+  /// has collapsed. We therefore follow the chain of provisional names to the
+  /// last definition.
   let rec canonical def =
     match incoming.TryGetValue def with
     | true, next when next <> def -> canonical next
@@ -1560,6 +1568,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
 
   /// Adapt Algorithm 5 of Braun et al., "Simple and Efficient SSA Construction"
   /// (CC 2013), to the unresolved joins of the current query or map build.
+  /// In irreducible loops, redundant phis can refer to one another.
   /// For example, a = phi(x, b) and b = phi(x, a) both reduce to x.
   let rec collapseCycles read joins kind =
     let graph, nodes = buildPhiGraph read joins kind
@@ -1625,14 +1634,14 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     let joins = ResizeArray<_>()
     work.Push(root, false)
     while work.Count > 0 do
-      let v, finish = work.Pop()
+      let v, isProvisional = work.Pop()
       let id = key v kind
-      remember v id
-      if finish then
+      recordCachedVar v id
+      if isProvisional then
         let def = join outgoing v kind
         incoming[id] <- def
         if def = id then joins.Add v else ()
-      elif incoming.ContainsKey id then
+      elif incoming.ContainsKey id then (* Prevents infinite loops. *)
         ()
       elif isInnerScopeVarKind v kind || (predecessors g v).Length = 0 then
         incoming[id] <- getFakeVarPoint kind
@@ -1640,8 +1649,9 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
         incoming[id] <- id
         work.Push(v, true)
         for pred in preds[v] do
-          if (tryLocal pred kind).IsNone then work.Push(pred, false)
-          else ()
+          match tryLocal pred kind with
+          | None -> work.Push(pred, false)
+          | _ -> ()
     finishJoins outgoing joins kind
 
   let lookup g v kind =
@@ -1775,7 +1785,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
       if incoming.ContainsKey id then
         canonical id
       else
-        remember v id
+        recordCachedVar v id
         incoming[id] <- id
         match pending.TryGetValue kind with
         | true, joins -> joins.Add v
@@ -1866,12 +1876,12 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     state.ForgetValues v
     scanned.Remove v |> ignore
     uses.Remove v |> ignore
-    match keys.TryGetValue v with
+    match cachedVars.TryGetValue v with
     | true, ids ->
       for id in ids do
         incoming.Remove id |> ignore
-        local.Remove id |> ignore
-      keys.Remove v |> ignore
+        lastLocalDefs.Remove id |> ignore
+      cachedVars.Remove v |> ignore
     | _ ->
       ()
     match state.MutablePhiInfos.TryGetValue v with
