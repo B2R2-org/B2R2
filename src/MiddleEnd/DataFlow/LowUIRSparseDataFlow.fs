@@ -1461,6 +1461,9 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
   /// Reaching definitions at individual uses, grouped by block.
   let uses = Dictionary<_, Dictionary<VarPoint, VarPoint>>()
 
+  /// Maps each statement of a block to its index in the block.
+  let positions = Dictionary<IVertex<LowUIRBasicBlock>, Dictionary<_, int>>()
+
   let key (v: IVertex<LowUIRBasicBlock>) kind =
     { ProgramPoint = v.VData.Internals.PPoint; VarKind = kind }
 
@@ -1850,6 +1853,17 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     for v in g.Vertices do scanBlock g v
     if state.NeedsBlockMaps then buildBlockMaps g else ()
 
+  /// Finds the index of the statement at the given point in its block.
+  let indexOf v pp =
+    match positions.TryGetValue v with
+    | true, idx ->
+      idx[pp]
+    | _ ->
+      let idx = Dictionary<ProgramPoint, int>()
+      state.GetStmtInfos v |> Array.iteri (fun i (_, p) -> idx[p] <- i)
+      positions[v] <- idx
+      idx[pp]
+
   let resolve g v stmt (site: VarPoint) =
     let pp, kind = site.ProgramPoint, site.VarKind
     let cache =
@@ -1871,7 +1885,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
         true, def
       | _ when isRead state site stmt ->
         let stmts = state.GetStmtInfos v
-        let index = Array.findIndex (fun (_, p) -> p = pp) stmts
+        let index = indexOf v pp
         let def =
           match scan v kind stmts (index - 1) pp.Address with
           | Some def -> def
@@ -1885,6 +1899,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     state.ForgetValues v
     scanned.Remove v |> ignore
     uses.Remove v |> ignore
+    positions.Remove v |> ignore
     match cachedVars.TryGetValue v with
     | true, ids ->
       for id in ids do
