@@ -258,7 +258,19 @@ let private onTapped dispatch (e: TappedEventArgs) =
   dispatch (CFGPaneMsg(SetSelectedToken None))
   e.Handled <- true
 
-let private onMoved (pressed, isPanning) dispatch (e: PointerEventArgs) =
+let private isAnyButtonPressed (e: PointerEventArgs) =
+  let props = e.GetCurrentPoint(null).Properties
+  props.IsLeftButtonPressed
+  || props.IsRightButtonPressed
+  || props.IsMiddleButtonPressed
+
+/// Checks whether the given press is one whose release never came, as when a
+/// double click takes the view away before the button goes up, which the
+/// pointer moving with no button down tells.
+let private isLostPress pressed (e: PointerEventArgs) =
+  Option.isSome pressed && not (isAnyButtonPressed e)
+
+let private panAlong (pressed, isPanning) dispatch (e: PointerEventArgs) =
   let struct (x, y) = pointerXY e
   let shouldStartPan =
     match pressed with
@@ -274,6 +286,12 @@ let private onMoved (pressed, isPanning) dispatch (e: PointerEventArgs) =
   else
     ()
   if shouldStartPan || isPanning then e.Handled <- true else ()
+
+/// Pans the view as the pointer moves with a button down, or ends a press
+/// whose release never came.
+let private onMoved (pressed, isPanning) dispatch e =
+  if isLostPress pressed e then dispatch (CFGPaneMsg EndPan)
+  else panAlong (pressed, isPanning) dispatch e
 
 (* A release that ends a pan is the pan's; any other release, a click, is
    left to the controls beneath, which is where a right click finds the
@@ -886,6 +904,9 @@ let private onNodeDoubleTapped provider model dispatch loaded e =
     | Some({ Range = Some range } as token) ->
       let fnAddr = loaded.FunctionAddress
       let words = tokenWords loaded token
+      (* Following may take the view away before the button goes up, so the
+         press that a pan starts from ends here. *)
+      dispatch (CFGPaneMsg EndPan)
       followInstruction provider model dispatch fnAddr range words
       e.Handled <- true
     | _ ->
@@ -944,9 +965,12 @@ let private onMinimapClick dispatch (minimap: MinimapStaticCache) viewState e =
     ()
 
 let private onRectMoved dispatch minimapScale e =
-  let struct (x, y) = pointerXY e
-  dispatch (CFGPaneMsg(MovePan(x, y, MinimapSpace minimapScale)))
-  e.Handled <- true
+  if isAnyButtonPressed e then
+    let struct (x, y) = pointerXY e
+    dispatch (CFGPaneMsg(MovePan(x, y, MinimapSpace minimapScale)))
+    e.Handled <- true
+  else
+    dispatch (CFGPaneMsg EndPan)
 
 let private onRectReleased dispatch (e: PointerReleasedEventArgs) =
   dispatch (CFGPaneMsg EndPan)
