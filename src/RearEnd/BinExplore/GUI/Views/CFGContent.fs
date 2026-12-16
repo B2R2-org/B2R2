@@ -344,9 +344,12 @@ let private measureCharSize theme =
   let txt = makeMonoText theme "M" Brushes.Black
   Size(txt.Width, txt.Height)
 
+let private lineTextOf (words: AsmWord[]) =
+  words |> Array.map (fun w -> w.AsmWordValue) |> String.concat ""
+
 /// Makes one line of a node into a single text, each token in its own color.
 let private makeLineText theme (words: AsmWord[]) =
-  let text = words |> Array.map (fun w -> w.AsmWordValue) |> String.concat ""
+  let text = lineTextOf words
   let txt = makeMonoText theme text (brushOfColor theme.Text.Primary)
   let mutable start = 0
   for word in words do
@@ -428,6 +431,8 @@ type private CFGNodeVisual(nodeID, vData: VisBBlock, theme, charSize: Size) =
 
   let mutable selection = None
 
+  let mutable highlight: SearchHighlight option = None
+
   member _.NodeID = nodeID
 
   member this.SetShowText value =
@@ -441,6 +446,14 @@ type private CFGNodeVisual(nodeID, vData: VisBBlock, theme, charSize: Size) =
   member this.SetSelection(value: (int * int) option) =
     if selection <> value then
       selection <- value
+      this.InvalidateVisual()
+    else
+      ()
+
+  /// Sets what this node marks of the search in the toolbar, if anything.
+  member this.SetHighlight(value: SearchHighlight option) =
+    if highlight <> value then
+      highlight <- value
       this.InvalidateVisual()
     else
       ()
@@ -482,12 +495,35 @@ type private CFGNodeVisual(nodeID, vData: VisBBlock, theme, charSize: Size) =
     | None ->
       ()
 
+  /// Marks where the lines of this node hold what the search looks for, in
+  /// the color of a selected token if the last step went to this node.
+  member _.DrawSearchMarks(ctx: DrawingContext) =
+    match highlight with
+    | Some highlight ->
+      let search = theme.Search
+      let isCurrent =
+        SearchHighlight.isCurrent highlight (SearchResult.targetOf vData)
+      let color =
+        if isCurrent then search.SelectedBackground
+        else search.MatchBackground
+      let brush = brushOfColor color
+      (vData :> IVisualizable).Visualize()
+      |> Array.iteri (fun row words ->
+        let spans = SearchHighlight.findText highlight (lineTextOf words)
+        for start, length in spans do
+          let x, y = float start * charSize.Width, float row * charSize.Height
+          let width = float length * charSize.Width
+          ctx.FillRectangle(brush, Rect(x, y, width, charSize.Height)))
+    | None ->
+      ()
+
   member this.DrawText(ctx: DrawingContext) =
     let text = this.GetText()
     let transform =
       Matrix.CreateScale(text.Fit, text.Fit)
       * Matrix.CreateTranslation(NodeInset, NodeInset)
     use _ = ctx.PushTransform transform
+    this.DrawSearchMarks ctx
     this.DrawSelection ctx
     text.Lines
     |> Array.iteri (fun row line ->
@@ -520,6 +556,7 @@ type private GraphLayerState =
     Palette: Theme
     Viewport: Size
     IsPanning: bool
+    Highlight: SearchHighlight option
     Dispatch: Message -> unit }
 
 let private sameGraphLayer a b =
@@ -694,6 +731,8 @@ type private CFGNodeLayer() =
 
   let mutable selected = None
 
+  let mutable highlight = None
+
   let mutable previous: GraphLayerState option = None
 
   static let stateProperty =
@@ -705,6 +744,7 @@ type private CFGNodeLayer() =
       sameGraphLayer a b && sameCamera a b
       && a.Loaded.ViewState.SelectedToken = b.Loaded.ViewState.SelectedToken
       && a.Palette = b.Palette
+      && a.Highlight = b.Highlight
     AttrBuilder<'t>.CreateProperty<GraphLayerState>(
       stateProperty, value, ValueSome same
     )
@@ -730,11 +770,19 @@ type private CFGNodeLayer() =
     else
       ()
 
+  member _.SyncHighlight(next: SearchHighlight option) =
+    if next <> highlight then
+      highlight <- next
+      for node in nodes.Values do node.SetHighlight next
+    else
+      ()
+
   member this.Realize(state: GraphLayerState, nodeID) =
     let data = state.Loaded.Graph.Vertices[nodeID].VData
     let node = CFGNodeVisual(nodeID, data, state.Palette, charSize)
     node.SetShowText showText
     node.SetSelection(selectionIn nodeID selected)
+    node.SetHighlight highlight
     Canvas.SetLeft(node, data.Coordinate.X)
     Canvas.SetTop(node, data.Coordinate.Y)
     node.ZIndex <- nodeID
@@ -769,6 +817,7 @@ type private CFGNodeLayer() =
       ()
     this.SyncShowText(isTextShown state.Palette view)
     this.SyncSelection view.SelectedToken
+    this.SyncHighlight state.Highlight
     if rebuild || moved then
       this.RenderTransformOrigin <- RelativePoint.TopLeft
       this.RenderTransform <- graphTransform view
@@ -942,13 +991,14 @@ let private nodeLayerView provider model dispatch state =
     )
   ] :> IView
 
-let private graphCanvasView provider model vpSize dispatch loaded =
+let private graphCanvasView provider model vpSize dispatch loaded highlight =
   let viewportWidth, viewportHeight = vpSize
   let state =
     { Loaded = loaded
       Palette = model.Theme
       Viewport = Size(viewportWidth, viewportHeight)
       IsPanning = model.CFGIsPanning
+      Highlight = highlight
       Dispatch = dispatch }
   let pan = model.CFGPressedPointer, model.CFGIsPanning
   GraphCanvas.create [
@@ -1090,14 +1140,14 @@ let private minimapOverlayView model vpSize dispatch loaded =
   else
     []
 
-let private loadedView provider model vpSize dispatch loaded =
+let private loadedView provider model vpSize dispatch loaded highlight =
   Border.create [
     Border.background model.Theme.Graph.Background
     Border.clipToBounds true
     Border.child (
       Grid.create [
         Grid.children [
-          graphCanvasView provider model vpSize dispatch loaded
+          graphCanvasView provider model vpSize dispatch loaded highlight
           yield! minimapOverlayView model vpSize dispatch loaded
         ]
       ]
@@ -1118,9 +1168,10 @@ let view tokenContextProvider pane (model: Model) dispatch =
         unloadedView model "CFG is not loaded."
       | Some { Content = CFGContent(_, Loading _) } ->
         unloadedView model "CFG is now loading ..."
-      | Some { Content = CFGContent(_, Loaded loaded) } ->
-        let viewportSize = pane.ContentViewportSize
-        loadedView tokenContextProvider model viewportSize dispatch loaded
+      | Some({ Content = CFGContent(_, Loaded loaded) } as tab) ->
+        let highlight = SearchContext.tryGetHighlight model tab
+        let show = loadedView tokenContextProvider model
+        show pane.ContentViewportSize dispatch loaded highlight
       | _ ->
         unloadedView model "Select a function to view its CFG."
     )

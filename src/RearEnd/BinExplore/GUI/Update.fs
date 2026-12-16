@@ -385,9 +385,6 @@ let private ensureCrossReferences (arbiter: Arbiter<_, _>) model id =
   | _ ->
     model, Cmd.none
 
-let crossReferencesUpdated model id state =
-  setCrossReferenceState id state model, Cmd.none
-
 let private mkText typeface fontSize text =
   FormattedText(
     text,
@@ -1204,10 +1201,10 @@ let private syncHexdumpWithCFGTarget arbiter (model: Model) = function
     let model = setHexdumpSelectionFromOffsetRange arbiter model range
     jumpHexdumpToOffset arbiter model range.Min
 
-let private syncLinearWithFileOffset (model: Model) offset =
+let private syncLinearScroll project (model: Model) offset =
   match model.LinearViewState, model.LinearDocument with
   | Some state, Some doc when offset >= 0 && offset <= Int32.MaxValue ->
-    match LinearProjection.tryGetScrollOffsetForFileOffset doc state offset with
+    match project doc state offset with
     | Some offsetY ->
       let state =
         { state with ScrollOffsetY = offsetY }
@@ -1218,6 +1215,12 @@ let private syncLinearWithFileOffset (model: Model) offset =
       model
   | _ ->
     model
+
+let private syncLinearWithFileOffset model offset =
+  syncLinearScroll LinearProjection.tryGetScrollOffsetForFileOffset model offset
+
+let private syncLinearWithByte model offset =
+  syncLinearScroll LinearProjection.tryGetScrollOffsetForByte model offset
 
 let private syncLinearWithCFGTarget arbiter (model: Model) target =
   match tryGetTargetFileOffset (getBinarySource arbiter model) target with
@@ -1369,7 +1372,7 @@ let updateHexdump arbiter (model: Model) msg =
           ScrollOffsetY = float nextScrollRow * nextView.RowHeight })
   | JumpToRange(byteIndex, length) ->
     let model = setHexdumpSelection arbiter model None
-    let model = syncLinearWithFileOffset model (int byteIndex)
+    let model = syncLinearWithByte model (int byteIndex)
     jumpHexdump model byteIndex length
   | HandleScrollChanged(offsetY, deltaY) ->
     let currentGuard = getActiveHexScrollGuard model
@@ -1816,17 +1819,182 @@ let updateFunctionFilter model text =
     Model.mapSelectedBinary (fun b -> { b with FunctionFilter = text }) model
   model, Cmd.none
 
+let private findInHexdump (model: Model) text =
+  match model.Hexdump with
+  | Some hexdump -> SearchResult.findInHexdump hexdump.Document text
+  | None -> [||]
+
+/// Returns the function that reads an instruction of the given document as
+/// the linear view shows it, along the cross references that have come.
+let private instructionReaderOf (model: Model) doc =
+  let xrefs = CrossReferenceState.tryGetCrossReferences model.CrossReferences
+  InstructionComment.readerOf doc xrefs
+
+let private findInLinearView (model: Model) text =
+  match model.LinearDocument with
+  | Some doc ->
+    SearchResult.findInLinearView doc (instructionReaderOf model doc) text
+  | None ->
+    [||]
+
+let private findSearchResults (model: Model) text =
+  if String.IsNullOrWhiteSpace text then
+    [||]
+  else
+    match Model.tryGetFocusedActiveTab model with
+    | Some { Content = CFGContent(_, Loaded loaded) } ->
+      SearchResult.findInGraph loaded.Graph text
+    | Some { Content = HexContent } ->
+      findInHexdump model text
+    | Some { Content = LinearContent } ->
+      findInLinearView model text
+    | _ ->
+      [||]
+
 let setSearchText (model: Model) context text =
   let search =
     { Query = text
       IsOpen = not (String.IsNullOrWhiteSpace text)
       SelectedIndex = -1
-      Context = context }
+      Context = context
+      Results = findSearchResults model text
+      LastMatch = None }
   { model with SearchBox = search }, Cmd.none
 
 let selectSearchResult (model: Model) index =
   let search = { model.SearchBox with SelectedIndex = index }
   { model with SearchBox = search }, Cmd.none
+
+let private tryGetCrossReferencesOf id (model: Model) =
+  Map.tryFind id model.Binaries
+  |> Option.bind (fun binary ->
+    CrossReferenceState.tryGetCrossReferences binary.CrossReferences)
+
+let private isSameReferences before after =
+  match before, after with
+  | Some before, Some after -> obj.ReferenceEquals(before, after)
+  | None, None -> true
+  | _ -> false
+
+let private searchAgain (model: Model) =
+  let search = SearchContext.getSearch model
+  if String.IsNullOrWhiteSpace search.Query then
+    model
+  else
+    let results = findSearchResults model search.Query
+    { model with SearchBox = { search with Results = results } }
+
+(* The linear view tells of the cross references in the comments that the
+   search reads. They come in two steps, those of the calls and then all of
+   them, and a search in view runs again as each comes, though not as the
+   count of the functions done goes up in between. *)
+let crossReferencesUpdated model id state =
+  let before = tryGetCrossReferencesOf id model
+  let model = setCrossReferenceState id state model
+  let after = tryGetCrossReferencesOf id model
+  let isSelected = model.SelectedBinaryID = Some id
+  if isSelected && not (isSameReferences before after) then
+    searchAgain model, Cmd.none
+  else
+    model, Cmd.none
+
+let private jumpMessageOf target =
+  match target with
+  | CFGPoint(cx, cy) ->
+    CFGPaneMsg(JumpPan(cx, cy))
+  | FileRange(byteIndex, length) ->
+    HexdumpPaneMsg(JumpToRange(byteIndex, length))
+
+/// Goes to the given search result, which later steps go on from, and closes
+/// the list of results.
+let goToSearchResult update (model: Model) target =
+  let model, cmd = update (jumpMessageOf target) model
+  let search =
+    { model.SearchBox with
+        IsOpen = false
+        SelectedIndex = -1
+        LastMatch = Some target }
+  { model with SearchBox = search }, cmd
+
+let private tryGetLastOffset (search: SearchState) =
+  match search.LastMatch with
+  | Some(FileRange(byteIndex, _)) -> Some byteIndex
+  | _ -> None
+
+(* A step from a place takes a match that starts right there as the first. *)
+let private originAt place forward =
+  if forward then place - 1L else place
+
+(* A step goes on from the last match while it is in view, and otherwise from
+   the top of the view. *)
+let private getStepOrigin search visible forward =
+  match tryGetLastOffset search, visible with
+  | Some last, Some(top, bottom) when top <= last && last <= bottom -> last
+  | _, Some(top, _) -> originAt top forward
+  | _, None -> originAt 0L forward
+
+let private tryStepInLinearView (model: Model) search forward =
+  match model.LinearDocument, model.LinearViewState with
+  | Some doc, Some state ->
+    let visible =
+      LinearProjection.tryGetVisibleFileOffsetRange doc state
+      |> Option.map (fun (top, bottom) -> int64 top, int64 bottom)
+    let origin = getStepOrigin search visible forward
+    let readText = instructionReaderOf model doc
+    SearchResult.tryStepInLinearView doc readText search.Query forward origin
+  | _ ->
+    None
+
+(* A jump clears the selection of the hexdump, so a selection was made after
+   the last match, and the step starts from it. *)
+let private getHexdumpOrigin search (hexdump: HexdumpState) forward =
+  match hexdump.Selection with
+  | Some selection ->
+    originAt (min selection.Anchor selection.Caret) forward
+  | None ->
+    let visible = HexdumpState.tryGetVisibleByteRange hexdump
+    getStepOrigin search visible forward
+
+let private tryStepInHexdump (model: Model) search forward =
+  match model.Hexdump with
+  | Some hexdump ->
+    let origin = getHexdumpOrigin search hexdump forward
+    SearchResult.tryStepInHexdump hexdump.Document search.Query forward origin
+  | None ->
+    None
+
+let private tryFindSearchStep (model: Model) search forward =
+  match Model.tryGetFocusedActiveTab model with
+  | Some { Content = CFGContent(_, Loaded loaded) } ->
+    let lastMatch = search.LastMatch
+    SearchResult.tryStepInGraph loaded.Graph search.Query forward lastMatch
+  | Some { Content = HexContent } ->
+    tryStepInHexdump model search forward
+  | Some { Content = LinearContent } ->
+    tryStepInLinearView model search forward
+  | _ ->
+    None
+
+let private wrapMessage forward =
+  if forward then "Search wrapped around to the start"
+  else "Search wrapped around to the end"
+
+/// Goes to the next match of the search in view, or unless forward the
+/// previous one, wrapping around the end, and tells in the status bar when it
+/// wraps or finds none. A search typed for another tab is left alone.
+let stepSearch update (model: Model) forward =
+  let search = SearchContext.getSearch model
+  if String.IsNullOrWhiteSpace search.Query then
+    model, Cmd.none
+  else
+    match tryFindSearchStep model search forward with
+    | Some(result, wrapped) ->
+      let model, cmd = goToSearchResult update model result.Target
+      let message = if wrapped then Some(wrapMessage forward) else None
+      { model with StatusMessage = message }, cmd
+    | None ->
+      let message = $"No match for \"{search.Query.Trim()}\""
+      { model with StatusMessage = Some message }, Cmd.none
 
 let closeSearch (model: Model) =
   let search = { model.SearchBox with IsOpen = false; SelectedIndex = -1 }

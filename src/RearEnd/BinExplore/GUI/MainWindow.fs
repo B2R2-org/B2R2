@@ -151,6 +151,10 @@ type MainWindow<'FnCtx, 'GlCtx>
       Update.setSearchText model context text
     | SelectSearchResult index ->
       Update.selectSearchResult model index
+    | GoToSearchResult target ->
+      Update.goToSearchResult update model target
+    | StepSearch forward ->
+      Update.stepSearch update model forward
     | CloseSearch ->
       Update.closeSearch model
     | ClearSearch ->

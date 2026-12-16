@@ -34,9 +34,21 @@ type SearchState =
     SelectedIndex: int
     /// The tab, theme and data that the text was typed for. The search starts
     /// over once they change, as the text no longer searches what is shown.
-    Context: string }
+    Context: string
+    /// What the text was found to name, which the list shows. The search runs
+    /// as the text comes, so drawing the list does not search again.
+    Results: SearchResult[]
+    /// Where the view last went for the text, by a step or a pick from the
+    /// list, which the next step goes on from while it is still in view.
+    LastMatch: SearchTarget option }
 
 [<RequireQualifiedAccess>]
 module SearchState =
   /// The state of a search box that holds no text.
-  let empty = { Query = ""; IsOpen = false; SelectedIndex = -1; Context = "" }
+  let empty =
+    { Query = ""
+      IsOpen = false
+      SelectedIndex = -1
+      Context = ""
+      Results = [||]
+      LastMatch = None }
