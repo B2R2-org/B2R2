@@ -53,6 +53,10 @@ and private Action =
   | GetSessionSnapshot
   /// Selects the binary used by current-binary commands.
   | SelectBinary of BinaryID
+  /// Gets the collection of the cross references of the binary of the given
+  /// identity, or of the current binary if none is given, which starts on the
+  /// first request.
+  | GetCrossReferences of BinaryID option
   /// Logs a string message to the arbiter's logger.
   | LogString of string
   /// Closes the current session.
@@ -66,6 +70,7 @@ and private ReplyMsg<'FnCtx, 'GlCtx> =
   | ReplyBinaryBrew of BinaryBrew<'FnCtx, 'GlCtx> option
   | ReplySessionSnapshot of SessionSnapshot
   | ReplyCancelled of bool
+  | ReplyCrossReferences of Result<CrossReferenceJob, string>
 
 and private PendingLoad<'FnCtx, 'GlCtx> =
   { Cancellation: CancellationTokenSource
@@ -158,6 +163,16 @@ type Arbiter<'FnCtx, 'GlCtx>
     | None ->
       false
 
+  let getCrossReferences id =
+    match id |> Option.orElse session.Snapshot.CurrentBinaryID with
+    | Some id -> session.GetCrossReferences(id)
+    | None -> Error "No binary is currently loaded."
+
+  let closeSession () =
+    failPending ()
+    session.CancelCrossReferences()
+    session <- AnalysisSession<'FnCtx, 'GlCtx>(brewLoader)
+
   let mailbox =
     MailboxProcessor.Start(fun inbox ->
       let rec loop () =
@@ -182,16 +197,16 @@ type Arbiter<'FnCtx, 'GlCtx>
             ch.Reply(ReplySessionSnapshot session.Snapshot)
           | Command(SelectBinary id, ch) ->
             ch.Reply(Ack(session.SelectBinary(id)))
+          | Command(GetCrossReferences id, ch) ->
+            ch.Reply(ReplyCrossReferences(getCrossReferences id))
           | Command(LogString str, ch) ->
             logger.PrintLine str
             ch.Reply ok
           | Command(CloseSession, ch) ->
-            failPending ()
-            session <- AnalysisSession<'FnCtx, 'GlCtx>(brewLoader)
+            closeSession ()
             ch.Reply ok
           | Command(Terminate, ch) ->
-            failPending ()
-            session <- AnalysisSession<'FnCtx, 'GlCtx>(brewLoader)
+            closeSession ()
             logger.Dispose()
             ch.Reply ok
             return ()
@@ -265,6 +280,22 @@ type Arbiter<'FnCtx, 'GlCtx>
     match mailbox.PostAndReply(fun ch -> Command(GetBinaryByID id, ch)) with
     | ReplyBinaryBrew(Some brew) -> Ok brew
     | _ -> Error $"Failed to get binary brew for ({id})"
+
+  /// Returns the collection of the cross references of the current binary,
+  /// which starts on the first request.
+  member _.GetCrossReferences() =
+    let request ch = Command(GetCrossReferences None, ch)
+    match mailbox.PostAndReply request with
+    | ReplyCrossReferences result -> result
+    | _ -> Terminator.fatalExit "Failed to get cross references."
+
+  /// Returns the collection of the cross references of the binary of the given
+  /// identity, which starts on the first request.
+  member _.GetCrossReferences(id: BinaryID) =
+    let request ch = Command(GetCrossReferences(Some id), ch)
+    match mailbox.PostAndReply request with
+    | ReplyCrossReferences result -> result
+    | _ -> Terminator.fatalExit "Failed to get cross references."
 
   /// Binds analysis queries to one binary independently of later selections.
   member this.ForBinary(id) =

@@ -26,6 +26,7 @@ namespace B2R2.RearEnd.BinExplore.GUI
 
 open System
 open System.IO
+open B2R2
 open B2R2.FrontEnd.BinFile
 open B2R2.RearEnd.BinExplore
 
@@ -63,6 +64,9 @@ type Model =
     CFGPressedPointer: (float * float) option
     /// Last pointer position used for CFG panning.
     CFGPanPointer: (float * float) option
+    /// Addresses that CFG tabs are to focus on once their graphs come, keyed
+    /// by the ID of each tab.
+    CFGFocusRequests: Map<string, Addr>
     /// Transient status message overriding the selected binary's status.
     StatusMessage: string option
     /// State of the search box in the toolbar.
@@ -95,6 +99,7 @@ module Model =
       CFGIsPanning = false
       CFGPressedPointer = None
       CFGPanPointer = None
+      CFGFocusRequests = Map.empty
       StatusMessage = None
       SearchBox = SearchState.empty }
 
@@ -265,6 +270,12 @@ type Model with
   member this.Functions =
     Model.getSelectedValue [] (fun binary -> binary.Functions) this
 
+  member this.FunctionsByAddress =
+    Model.getSelectedValue Map.empty (fun b -> b.FunctionsByAddress) this
+
+  member this.FunctionNames =
+    Model.getSelectedValue Map.empty (fun b -> b.FunctionNames) this
+
   member this.FunctionFilter =
     Model.getSelectedValue "" (fun binary -> binary.FunctionFilter) this
 
@@ -291,6 +302,10 @@ type Model with
 
   member this.OffsetSnapshot =
     Model.getSelectedValue OffsetSnapshot.empty (fun b -> b.OffsetSnapshot) this
+
+  member this.CrossReferences =
+    let notStarted = CrossReferenceState.NotStarted
+    Model.getSelectedValue notStarted (fun b -> b.CrossReferences) this
 
   member this.StatusBarState =
     match this.StatusMessage with

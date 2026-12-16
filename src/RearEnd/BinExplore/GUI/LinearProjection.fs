@@ -78,3 +78,18 @@ let tryGetVisibleFileOffsetRange doc state =
       None
   | _ ->
     None
+
+let private isRow = function
+  | RawByte _ | Disassembly _ | LinkageTableEntry _ -> true
+  | SectionHeader _ | FunctionHeader _ | LinkageTableHeader _ -> false
+
+/// Returns the index of the row of bytes or of an instruction that starts at
+/// the given file offset, skipping the headers before it, if any row does.
+let tryFindRowIndexAtOffset doc targetOffset =
+  let rec loop index =
+    match LinearDocument.tryGetItem doc index with
+    | Some item when (LinearItem.location item).Offset <> targetOffset -> None
+    | Some item when isRow item -> Some index
+    | Some _ -> loop (index + 1)
+    | None -> None
+  loop (findFirstIndexAtOrAfterOffset doc targetOffset)

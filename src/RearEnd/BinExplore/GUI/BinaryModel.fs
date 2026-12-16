@@ -31,6 +31,8 @@ open B2R2.RearEnd.BinExplore
 type BinaryModel =
   { Info: BinaryInfo
     Functions: FunctionItem list
+    FunctionsByAddress: Map<Addr, FunctionItem>
+    FunctionNames: Map<Addr, string>
     FunctionFilter: string
     Sections: SectionItem list
     ExpandedSections: Set<Addr>
@@ -39,17 +41,39 @@ type BinaryModel =
     LinearViewState: LinearViewState option
     LinearRequest: AnalysisRequest option
     LinearError: string option
+    LinearFocusOffset: int64 option
     LastActiveTabID: string option
     SyncEnabled: bool
     Hexdump: HexdumpState option
     OffsetSnapshot: OffsetSnapshot
-    StatusBarState: StatusBarState }
+    StatusBarState: StatusBarState
+    CrossReferences: CrossReferenceState }
 
 [<RequireQualifiedAccess>]
 module BinaryModel =
+  /// Sets the functions of the given binary, along with the way to look them
+  /// up by address, and the names of all its functions by address, the given
+  /// names of its external ones included.
+  let withFunctions functions externalNames binary =
+    let byAddress =
+      functions
+      |> List.map (fun (fn: FunctionItem) -> fn.Address, fn)
+      |> Map.ofList
+    let names =
+      functions
+      |> Seq.map (fun fn -> fn.Address, fn.Name)
+      |> Seq.append externalNames
+      |> Map.ofSeq
+    { binary with
+        Functions = functions
+        FunctionsByAddress = byAddress
+        FunctionNames = names }
+
   let init info =
     { Info = info
       Functions = []
+      FunctionsByAddress = Map.empty
+      FunctionNames = Map.empty
       FunctionFilter = ""
       Sections = []
       ExpandedSections = Set.empty
@@ -58,8 +82,10 @@ module BinaryModel =
       LinearViewState = None
       LinearRequest = None
       LinearError = None
+      LinearFocusOffset = None
       LastActiveTabID = None
       SyncEnabled = true
       Hexdump = None
       OffsetSnapshot = OffsetSnapshot.empty
-      StatusBarState = EmptyStatus }
+      StatusBarState = EmptyStatus
+      CrossReferences = CrossReferenceState.NotStarted }

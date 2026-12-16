@@ -77,10 +77,16 @@ type MainWindow<'FnCtx, 'GlCtx>
       Update.linearAnalysisCompleted arbiter model request doc state
     | LinearAnalysisFailed(request, reason) ->
       Update.linearAnalysisFailed model request reason
+    | CrossReferencesUpdated(id, state) ->
+      Update.crossReferencesUpdated model id state
     | CloseWorkspace ->
       Update.closeWorkspace arbiter model
     | OpenCFGTab fnItem ->
       Update.openCFGTab arbiter model fnItem
+    | OpenCFGTabAt(fnItem, addr) ->
+      Update.openCFGTabAt arbiter model fnItem addr
+    | OpenLinearViewAt addr ->
+      Update.openLinearViewAt arbiter model addr
     | OpenHexdumpTab ->
       Update.openHexdumpTab arbiter model
     | OpenLinearViewTab ->

@@ -54,6 +54,9 @@ type Message =
     AnalysisRequest * LinearDocument * LinearViewState
   /// Message emitted when linear-view analysis failed.
   | LinearAnalysisFailed of AnalysisRequest * reason: string
+  /// Message emitted as the collection of the cross references of a binary
+  /// goes on, carrying how far it has gone.
+  | CrossReferencesUpdated of BinaryID * CrossReferenceState
   /// Routes a view event through its originating tab's binary and pane.
   | TabMsg of tabID: string * Message
   /// Selects an opened binary and restores its last active tab.
@@ -68,6 +71,11 @@ type Message =
   | FocusPane of paneID: PaneID
   /// Message to open a new tab for a specific function.
   | OpenCFGTab of fn: FunctionItem
+  /// Message to open the tab of the given function, focused on the
+  /// instruction at the given address.
+  | OpenCFGTabAt of fn: FunctionItem * addr: Addr
+  /// Message to open the shared linear view at the given address.
+  | OpenLinearViewAt of addr: Addr
   /// Message to open the shared hexdump in a tab, or activate it if already
   /// open.
   | OpenHexdumpTab
@@ -205,6 +213,8 @@ and LinearPaneMessage =
   | ChangeFontSize of delta: float
   /// Updates the measured font metrics of the linear view.
   | UpdateFontMetrics of charWidth: float * rowHeight: float
+  /// Selects the given token of the linear view, or none.
+  | SelectToken of LinearSelection option
 
 /// Represents messages that affect the active hexdump tab.
 and HexdumpPaneMessage =

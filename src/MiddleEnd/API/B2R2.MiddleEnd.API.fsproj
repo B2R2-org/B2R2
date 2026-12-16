@@ -7,6 +7,7 @@
   <ItemGroup>
     <Compile Include="BinaryBrew.fs" />
     <Compile Include="CallGraph.fs" />
+    <Compile Include="CrossReferences.fs" />
   </ItemGroup>
 
   <ItemGroup>

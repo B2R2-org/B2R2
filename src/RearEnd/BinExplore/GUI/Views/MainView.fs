@@ -129,8 +129,8 @@ let private tabContentView createProvider pane model dispatch =
   match pane.ActiveTab, provider with
   | Some { Content = CFGContent _ }, Some tokenContextProvider ->
     CFGContent.view tokenContextProvider pane model dispatch
-  | Some { Content = LinearContent }, _ ->
-    LinearContent.view pane model dispatch
+  | Some { Content = LinearContent }, Some tokenContextProvider ->
+    LinearContent.view tokenContextProvider pane model dispatch
   | Some { Content = HexContent }, _ ->
     HexContent.view pane model dispatch
   | Some { Content = SectionContent }, _ ->

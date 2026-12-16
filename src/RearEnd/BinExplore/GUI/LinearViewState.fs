@@ -33,7 +33,16 @@ type LinearViewState =
     ViewportHeight: float
     FontSize: float
     CharWidth: float
-    RowHeight: float }
+    RowHeight: float
+    TokenSelection: LinearSelection option }
+
+/// Represents the token that the user selected in the linear view.
+and LinearSelection =
+  /// The token of the given ordinal among those of the item at the given
+  /// index.
+  | TokenAt of index: int * ordinal: int
+  /// The address of the item at the given index, as a jump lands on it.
+  | AddressOf of index: int
 
 /// Caches layout metadata for linear-view items. This allows the view to map
 /// pixel scroll positions to visible item ranges without scanning every item.
@@ -88,7 +97,8 @@ module LinearViewState =
       ViewportHeight = 0.0
       FontSize = fontSize
       CharWidth = 0.0
-      RowHeight = 0.0 }
+      RowHeight = 0.0
+      TokenSelection = None }
 
   let itemTop state index =
     if index < 0 || index >= state.Layout.ItemTops.Count then 0.0
@@ -143,3 +153,12 @@ module LinearViewState =
         let idx = findFirstIndexAtOrAfterY state.Layout.ItemTops visibleBottom
         max (startIndex + 1) idx |> min totalItems
       startIndex, endIndexExclusive
+
+  /// Returns the index of the item at the given height of the document, if
+  /// any is there.
+  let tryFindItemAt state y =
+    let index = findFirstIndexAfterBottom state y
+    if index < state.Layout.ItemTops.Count && itemTop state index <= y then
+      Some index
+    else
+      None

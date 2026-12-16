@@ -41,6 +41,8 @@ type AnalysisSession<'FnCtx, 'GlCtx>
 
   let binaryOrder = ResizeArray<BinaryInfo>()
 
+  let crossReferences = Dictionary<BinaryID, CrossReferenceJob>()
+
   let mutable currentBinaryID = None
 
   let tryFindInfo (target: BinaryTarget) =
@@ -119,6 +121,24 @@ type AnalysisSession<'FnCtx, 'GlCtx>
       Ok()
     else
       Error $"Binary ({id}) is not loaded."
+
+  /// Returns the collection of the cross references of the given binary,
+  /// which starts on the first request.
+  member _.GetCrossReferences(id) =
+    match crossReferences.TryGetValue id, binaries.TryGetValue id with
+    | (true, job), _ ->
+      Ok job
+    | _, (true, brew) ->
+      let job = CrossReferenceJob.Start brew
+      crossReferences[id] <- job
+      Ok job
+    | _ ->
+      Error $"Binary ({id}) is not loaded."
+
+  /// Stops the collections of cross references that the session started, as
+  /// it closes.
+  member _.CancelCrossReferences() =
+    for job in crossReferences.Values do job.Cancel()
 
 and IBrewLoadable<'FnCtx, 'GlCtx> =
   /// Tells what opening the file at the given path comes to, which for a

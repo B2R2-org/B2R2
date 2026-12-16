@@ -24,6 +24,7 @@
 
 namespace B2R2.RearEnd.BinExplore.GUI
 
+open System.Collections.Generic
 open B2R2
 open B2R2.FrontEnd
 open B2R2.FrontEnd.BinFile
@@ -36,7 +37,8 @@ type LinearDocument =
     LinearItems: ResizeArray<LinearItem>
     Metrics: LinearDocumentMetrics
     BinHandle: BinHandle
-    LiftingUnit: LiftingUnit }
+    LiftingUnit: LiftingUnit
+    FunctionNames: IDictionary<Addr, string> }
 
 /// Stores layout-oriented metrics computed once when the linear document is
 /// built.
@@ -85,8 +87,6 @@ and LinearItem =
 
 [<RequireQualifiedAccess>]
 module LinearDocument =
-  open System.Collections.Generic
-
   let private buildInstructionInfo brew (lifter: LiftingUnit) =
     let disasms = Dictionary<Addr, string * uint32>()
     for fn in (brew: BinaryBrew<_, _>).Functions.Sequence do
@@ -137,12 +137,12 @@ module LinearDocument =
     | false, _ ->
       ()
 
-  let private buildItems (brew: BinaryBrew<_, _>) (bytes: byte[]) sections =
+  let private buildItems (brew: BinaryBrew<_, _>) bytes sections funcNames =
+    let bytes: byte[] = bytes
     let lifter = brew.BinHandle.NewLiftingUnit()
     lifter.ConfigureDisassembly(showAddr = false)
     let disasms = buildInstructionInfo brew lifter
     let secHeaders = buildSectionHeadersByOffset sections
-    let funcNames = buildFunctionNameMap brew
     let items = ResizeArray<LinearItem>(bytes.Length + secHeaders.Count)
     let mutable baseAddress = 0UL
     let mutable baseOffset = 0
@@ -232,13 +232,15 @@ module LinearDocument =
     let bytes = hdl.File.RawBytes.ToArray()
     let lifter = hdl.NewLiftingUnit()
     lifter.ConfigureDisassembly(showAddr = false)
-    let items = buildItems brew bytes sections
+    let funcNames = buildFunctionNameMap brew
+    let items = buildItems brew bytes sections funcNames
     { LinearBaseAddress = hdl.File.BaseAddress
       LinearTotalLength = bytes.LongLength
       LinearItems = items
       Metrics = computeMetrics hdl.File.BaseAddress items
       BinHandle = hdl
-      LiftingUnit = lifter }
+      LiftingUnit = lifter
+      FunctionNames = funcNames }
 
   let tryGetItem doc index =
     if index < 0 || index >= doc.LinearItems.Count then None

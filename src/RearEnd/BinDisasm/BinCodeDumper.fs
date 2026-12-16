@@ -92,12 +92,15 @@ type BinCodeDumper(hdl, isTable, showSymbol, showColor, dumpMode) =
   let convertToDisasmStr (words: AsmWord[]) =
     let cs = ColoredString()
     for word in words do
+      let append color = cs.Append(color, word.AsmWordValue) |> ignore
       match word.AsmWordKind with
       | AsmWordKind.Address -> ()
-      | AsmWordKind.Mnemonic -> cs.Append(Green, word.AsmWordValue) |> ignore
-      | AsmWordKind.Variable -> cs.Append(Blue, word.AsmWordValue) |> ignore
-      | AsmWordKind.Value -> cs.Append(Red, word.AsmWordValue) |> ignore
-      | _ -> cs.Append(NoColor, word.AsmWordValue) |> ignore
+      | AsmWordKind.Mnemonic -> append Green
+      | AsmWordKind.Variable -> append Blue
+      | AsmWordKind.Value -> append Red
+      | AsmWordKind.CommentDelimiter -> append DarkCyan
+      | AsmWordKind.Comment -> append DarkCyan
+      | _ -> append NoColor
     cs
 
   let printColorDisasm words addr bytes =

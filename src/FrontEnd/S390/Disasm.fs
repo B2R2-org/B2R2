@@ -1269,12 +1269,12 @@ let inline buildOpcode (ins: Instruction) (builder: IDisasmBuilder) =
   let opcode = ins.Opcode
   builder.Accumulate(AsmWordKind.Mnemonic, opCodeToString opcode)
 
-let prefix = { AsmWordKind = AsmWordKind.String; AsmWordValue = "<" }
+let prefix = { AsmWordKind = AsmWordKind.Comment; AsmWordValue = "<" }
 
-let suffix = { AsmWordKind = AsmWordKind.String; AsmWordValue = ">" }
+let suffix = { AsmWordKind = AsmWordKind.Comment; AsmWordValue = ">" }
 
 let private mapNoSymbol addr =
-  [| { AsmWordKind = AsmWordKind.Value
+  [| { AsmWordKind = AsmWordKind.Comment
        AsmWordValue = HexString.ofUInt64 addr } |]
 
 (* The delimiter is written here rather than folded into the prefix and the
@@ -1282,7 +1282,9 @@ let private mapNoSymbol addr =
    kind that colouring expects. *)
 let private buildComment targetAddr (builder: IDisasmBuilder) =
   builder.Accumulate(AsmWordKind.CommentDelimiter, " ; ")
-  builder.AccumulateSymbol(targetAddr, prefix, suffix, mapNoSymbol)
+  builder.AccumulateSymbol(
+    targetAddr, AsmWordKind.Comment, prefix, suffix, mapNoSymbol
+  )
 
 (* ESA/390 forms a branch address in the 31-bit addressing mode, where bit 32 of
    the sum is set to zero and the bits to its left are ignored, so the target

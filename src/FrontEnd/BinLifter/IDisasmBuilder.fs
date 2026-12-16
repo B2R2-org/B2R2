@@ -45,11 +45,12 @@ type IDisasmBuilder =
   abstract Accumulate: kind: AsmWordKind * value: string -> unit
 
   /// Accumulates a symbol that is mapped from the given address into the
-  /// disassembly builder. The final disassembly string uses the provided prefix
-  /// and suffix. When the symbol is not found, we use the noSymbolMapper
-  /// function to generate a string.
+  /// disassembly builder, as a word of the given kind between the provided
+  /// prefix and suffix. When the symbol is not found, we use the
+  /// noSymbolMapper function to generate the words instead.
   abstract AccumulateSymbol:
        addr: Addr
+     * kind: AsmWordKind
      * prefix: AsmWord
      * suffix: AsmWord
      * noSymbolMapper: (Addr -> AsmWord[])

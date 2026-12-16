@@ -30,6 +30,7 @@ module internal B2R2.RearEnd.BinExport.Calls
 open System.Collections.Generic
 open B2R2
 open B2R2.FrontEnd.NameMangling
+open B2R2.MiddleEnd
 open B2R2.MiddleEnd.ControlFlowAnalysis
 open B2R2.RearEnd.BinExport.BinExport2
 
@@ -67,14 +68,10 @@ let private callSitesOf (fn: Function) =
   if fn.IsExternal then
     [||]
   else
-    fn.Callees
-    |> Seq.choose (fun (KeyValue(site, callee)) ->
-      let addr = site.CallSiteAddress
-      match callee with
-      | RegularCallee target -> Some(addr, [| target |])
-      | IndirectCallees targets -> Some(addr, Set.toArray targets)
-      | _ -> None)
-    |> Seq.toArray
+    CrossReferences.callsOf fn
+    |> Array.groupBy (fun xref -> xref.Source)
+    |> Array.map (fun (site, xrefs) ->
+      site, xrefs |> Array.map (fun xref -> xref.Target))
 
 let private toEdges (vertexIndices: Dictionary<Addr, int>) src targets =
   targets

@@ -53,6 +53,7 @@ with
     | AsmWordKind.String -> [| s; "string" |]
     | AsmWordKind.InstructionDelimiter -> [| s; "ins_delim" |]
     | AsmWordKind.CommentDelimiter -> [| s; "comment_delim" |]
+    | AsmWordKind.Comment -> [| s; "comment" |]
     | _ -> B2R2.Terminator.impossible ()
 
 /// Represents a kind of a assembly word.
@@ -69,6 +70,9 @@ and AsmWordKind =
   | InstructionDelimiter = 5
   /// A delimiter introducing a comment or annotation, such as " ; ".
   | CommentDelimiter = 6
+  /// A word of a comment or annotation, which follows a comment delimiter,
+  /// such as the address that a relative branch reaches.
+  | Comment = 7
   /// A simple string that can be ignored.
   | String = 0
 
