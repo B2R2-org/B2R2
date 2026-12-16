@@ -1464,6 +1464,13 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
   /// global variable, which their addresses tell.
   let memDefs = Dictionary<IVertex<LowUIRBasicBlock>, Dictionary<_, _>>()
 
+  /// Counts the blocks whose statements define each global variable.
+  let globalDefiners = Dictionary<VarKind, int>()
+
+  /// Maps each global variable that no block defines to the blocks whose
+  /// lookups found so, which a block that comes to define it undoes.
+  let undefinedGlobals = Dictionary<VarKind, HashSet<IVertex<_>>>()
+
   let key (v: IVertex<LowUIRBasicBlock>) kind =
     { ProgramPoint = v.VData.Internals.PPoint; VarKind = kind }
 
@@ -1486,6 +1493,22 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
         | true, vs -> vs.Add v |> ignore
         | _ -> dependents[pred] <- HashSet [ v ]
       ps
+
+  /// Updates the count of the blocks that define each global variable that
+  /// the given index of a block names.
+  let countGlobals (idx: Dictionary<VarKind, ResizeArray<int>>) delta =
+    for KeyValue(kind, _) in idx do
+      match kind with
+      | Global _ ->
+        let prev =
+          match globalDefiners.TryGetValue kind with
+          | true, n -> n
+          | _ -> 0
+        let n = prev + delta
+        if n = 0 then globalDefiners.Remove kind |> ignore
+        else globalDefiners[kind] <- n
+      | _ ->
+        ()
 
   /// Builds the index of the statements that define each variable, either
   /// the registers and temporaries or the variables in memory.
@@ -1519,6 +1542,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     | _ ->
       let idx = buildDefIndex stmts memory
       cache[v] <- idx
+      if memory then countGlobals idx 1 else ()
       idx
 
   /// Finds the index of the last statement of the block at or before limit
@@ -1713,7 +1737,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
         ()
 
   /// Visit predecessors in postorder without consuming the process stack.
-  let solve g root kind =
+  let solveAux g root kind =
     let work = Stack<_>()
     let joins = ResizeArray<_>()
     work.Push(root, false)
@@ -1737,6 +1761,33 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
           | None -> work.Push(pred, false)
           | _ -> ()
     finishJoins outgoing joins kind
+
+  /// Checks if no block of the given graph defines the given global
+  /// variable, as SH4 code reads its literal pools.
+  let isUndefinedGlobal (g: IDiGraph<LowUIRBasicBlock, _>) kind =
+    match kind with
+    | Global _ ->
+      if memDefs.Count <> g.VertexCount then
+        for v in g.Vertices do
+          defIndexOf v kind (state.GetStmtInfos v) |> ignore
+      else
+        ()
+      not (globalDefiners.ContainsKey kind)
+    | _ ->
+      false
+
+  /// Resolves the entry of the given block, where a global variable that no
+  /// block defines holds what it holds on entry, without walking the graph.
+  let solve g root kind =
+    if isUndefinedGlobal g kind then
+      let id = key root kind
+      recordCachedVar root id
+      incoming[id] <- getFakeVarPoint kind
+      match undefinedGlobals.TryGetValue kind with
+      | true, roots -> roots.Add root |> ignore
+      | _ -> undefinedGlobals[kind] <- HashSet [ root ]
+    else
+      solveAux g root kind
 
   let lookup g v kind =
     let id = key v kind
@@ -1976,6 +2027,9 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     uses.Remove v |> ignore
     positions.Remove v |> ignore
     regDefs.Remove v |> ignore
+    match memDefs.TryGetValue v with
+    | true, idx -> countGlobals idx (-1)
+    | _ -> ()
     memDefs.Remove v |> ignore
     match cachedVars.TryGetValue v with
     | true, ids ->
@@ -2047,6 +2101,24 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
       | _ ->
         ()
 
+  /// Finds the blocks whose lookups found nowhere a global variable that
+  /// one of the given blocks, which have changed, now defines.
+  let collectNewlyDefinedGlobals (g: IDiGraph<_, _>) (affected: seq<_>) =
+    let roots = ResizeArray()
+    for v in affected do
+      if g.Contains v && undefinedGlobals.Count > 0 then
+        let idx = defIndexOf v (Global 0UL) (state.GetStmtInfos v)
+        for KeyValue(kind, _) in idx do
+          match undefinedGlobals.TryGetValue kind with
+          | true, vs ->
+            roots.AddRange vs
+            undefinedGlobals.Remove kind |> ignore
+          | _ ->
+            ()
+      else
+        ()
+    roots
+
   let refreshEntries (g: IDiGraph<_, _>) (removed: ResizeArray<_>) =
     let changed = ResizeArray<_>()
     for KeyValue(v, pi) in state.PiInfos do
@@ -2079,6 +2151,8 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
         if g.Contains v then noteStackFacts v else ()
     else
       ()
+    let undone = collectNewlyDefinedGlobals g affected
+    if undone.Count > 0 then invalidate undone |> ignore else ()
     affected.Count > 0
 
   let updateBlocks (g: IDiGraph<_, CFGEdgeKind>) =
