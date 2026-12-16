@@ -129,8 +129,8 @@ let private tabContentView createProvider pane model dispatch =
   match pane.ActiveTab, provider with
   | Some { Content = CFGContent _ }, Some tokenContextProvider ->
     CFGContent.view tokenContextProvider pane model dispatch
-  | Some { Content = LinearContent }, _ ->
-    LinearContent.view pane model dispatch
+  | Some { Content = LinearContent }, Some tokenContextProvider ->
+    LinearContent.view tokenContextProvider pane model dispatch
   | Some { Content = HexContent }, _ ->
     HexContent.view pane model dispatch
   | Some { Content = SectionContent }, _ ->
@@ -257,19 +257,50 @@ let private mainArea tokenContextProvider (model: Model) dispatch =
   else
     workspaceView tokenContextProvider model dispatch
 
-let private onMainViewKeyDown (e: KeyEventArgs) =
-  if e.Key = Key.F && e.KeyModifiers.HasFlag KeyModifiers.Control then
+/// Focuses the search box on Ctrl+F, and goes back or forward on Alt+Left or
+/// Alt+Right. The window takes these keys, even when nothing has the focus,
+/// as when a jump takes away the control that had it.
+let onShortcutKeyDown dispatch (e: KeyEventArgs) =
+  match e.Key with
+  | Key.F when e.KeyModifiers.HasFlag KeyModifiers.Control ->
     Toolbar.SearchBox.focus ()
     e.Handled <- true
-  else
+  | Key.Left when e.KeyModifiers = KeyModifiers.Alt ->
+    dispatch GoBack
+    e.Handled <- true
+  | Key.Right when e.KeyModifiers = KeyModifiers.Alt ->
+    dispatch GoForward
+    e.Handled <- true
+  | _ ->
     ()
 
+/// Goes back or forward on a press of the back or forward button of a mouse,
+/// anywhere in the window.
+let onShortcutPointerPressed dispatch (e: PointerPressedEventArgs) =
+  match e.GetCurrentPoint(null).Properties.PointerUpdateKind with
+  | PointerUpdateKind.XButton1Pressed ->
+    dispatch GoBack
+    e.Handled <- true
+  | PointerUpdateKind.XButton2Pressed ->
+    dispatch GoForward
+    e.Handled <- true
+  | _ ->
+    ()
+
+/// Returns the main view, along with the window over it that lists the
+/// references to an address, if one is open.
 let view tokenContextProvider (model: Model) (dispatch: Message -> unit) =
-  DockPanel.create [
-    Tunnel.OnKeyDown onMainViewKeyDown
-    DockPanel.children [
-      MenuBar.view model dispatch
-      StatusBar.view model
-      mainArea tokenContextProvider model dispatch
+  let main =
+    DockPanel.create [
+      DockPanel.children [
+        MenuBar.view model dispatch
+        StatusBar.view model
+        mainArea tokenContextProvider model dispatch
+      ]
+    ]
+  Grid.create [
+    Grid.children [
+      main :> IView
+      yield! Option.toList (ReferenceList.tryView model dispatch)
     ]
   ]

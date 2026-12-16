@@ -105,6 +105,15 @@ module Program =
   let withErrorHandler onError program =
     { program with Program.OnError = onError }
 
+  /// Runs, along with the commands that the program starts with, those that
+  /// the given function makes of the first model, such as one that dispatches
+  /// messages for events from outside the view of the program.
+  let withSubscription subscribe (program: Program<_, _, _>) =
+    let init () =
+      let model, cmd = program.Init()
+      model, Cmd.batch [ cmd; subscribe model ]
+    { program with Program.Init = init }
+
   /// Shows each model in the given host, by building its view.
   let withHost (host: HostControl) (program: Program<_, _, #IView>) =
     let setState model dispatch =

@@ -46,7 +46,7 @@ type StringDisasmBuilder(showAddr,
 
     member _.Accumulate(_, value: string) = sb.Append value |> ignore
 
-    member _.AccumulateSymbol(addr, prefix, suffix, noSymbolMapper) =
+    member _.AccumulateSymbol(addr, _, prefix, suffix, noSymbolMapper) =
       (* An empty name stands for every way of having no symbol to show: no
          resolver, symbols turned off, or an address the resolver does not know.
          All of them owe the caller the mapped fallback, since the caller has

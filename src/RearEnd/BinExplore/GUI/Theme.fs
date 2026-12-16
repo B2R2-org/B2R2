@@ -109,7 +109,9 @@ and LinearTheme =
     SectionHeaderBackground: string
     FunctionHeaderBackground: string
     LinkageTableHeaderBackground: string
-    HeaderBorder: string }
+    HeaderBorder: string
+    /// The text of a cross reference to what the view cannot show.
+    UnreachableText: string }
 
 /// Represents the theme settings for the hexdump view.
 and HexTheme =
@@ -224,7 +226,8 @@ module Theme =
           SectionHeaderBackground = "#2D2D30"
           FunctionHeaderBackground = "#252526"
           LinkageTableHeaderBackground = "#1E1E1E"
-          HeaderBorder = "#3E3E42" }
+          HeaderBorder = "#3E3E42"
+          UnreachableText = "#6A6A6A" }
       Hex =
         { CodeArea = "#001155"
           LinkageArea = "#770055"
@@ -306,7 +309,8 @@ module Theme =
           SectionHeaderBackground = "#ECECEC"
           FunctionHeaderBackground = "#FFFFFF"
           LinkageTableHeaderBackground = "#F3F3F3"
-          HeaderBorder = "#CFCFCF" }
+          HeaderBorder = "#CFCFCF"
+          UnreachableText = "#ABABAB" }
       Hex =
         { CodeArea = "#A9CCFF"
           LinkageArea = "#E2C8FF"

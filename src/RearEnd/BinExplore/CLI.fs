@@ -39,6 +39,7 @@ let spec =
     Commands.Print()
     Commands.Search()
     Commands.Show()
+    Commands.XRef()
     Commands.GadgetSearch()
     Commands.ROP() ]
 

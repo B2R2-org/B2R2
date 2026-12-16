@@ -21,6 +21,7 @@
     <Compile Include="BinaryInfo.fs" />
     <Compile Include="SessionSnapshot.fs" />
     <Compile Include="IBinarySource.fs" />
+    <Compile Include="CrossReferenceJob.fs" />
     <Compile Include="AnalysisSession.fs" />
     <Compile Include="Arbiter.fs" />
     <Compile Include="API.fs" />
@@ -38,6 +39,7 @@
     <Compile Include="Commands\Print.fs" />
     <Compile Include="Commands\Search.fs" />
     <Compile Include="Commands\Show.fs" />
+    <Compile Include="Commands\XRef.fs" />
     <Compile Include="Commands\ROP.fs" />
     <Compile Include="CmdStore.fs" />
     <Compile Include="CLI.fs" />
@@ -88,6 +90,7 @@
     <Compile Include="GUI\MVU\DSL\Canvas.fs" />
     <Compile Include="GUI\ThemeMode.fs" />
     <Compile Include="GUI\Theme.fs" />
+    <Compile Include="GUI\MenuStyles.fs" />
     <Compile Include="GUI\FunctionItem.fs" />
     <Compile Include="GUI\SectionItem.fs" />
     <Compile Include="GUI\CFGViewState.fs" />
@@ -96,7 +99,9 @@
     <Compile Include="GUI\LoadedCFGState.fs" />
     <Compile Include="GUI\LinearDocument.fs" />
     <Compile Include="GUI\LinearViewState.fs" />
+    <Compile Include="GUI\NavigationHistory.fs" />
     <Compile Include="GUI\LinearProjection.fs" />
+    <Compile Include="GUI\AddressPreview.fs" />
     <Compile Include="GUI\HexdumpState.fs" />
     <Compile Include="GUI\WorkspacePanel.fs" />
     <Compile Include="GUI\AnalysisRequest.fs" />
@@ -104,6 +109,8 @@
     <Compile Include="GUI\Pane.fs" />
     <Compile Include="GUI\OffsetSnapshot.fs" />
     <Compile Include="GUI\StatusBarState.fs" />
+    <Compile Include="GUI\CrossReferenceState.fs" />
+    <Compile Include="GUI\ReferenceListState.fs" />
     <Compile Include="GUI\SearchState.fs" />
     <Compile Include="GUI\BinaryLoad.fs" />
     <Compile Include="GUI\UserPreferences.fs" />
@@ -112,6 +119,8 @@
     <Compile Include="GUI\Clipboard.fs" />
     <Compile Include="GUI\Model.fs" />
     <Compile Include="GUI\Message.fs" />
+    <Compile Include="GUI\CommentPiece.fs" />
+    <Compile Include="GUI\CrossReferenceItem.fs" />
     <Compile Include="GUI\Views\IconAssets.fs" />
     <Compile Include="GUI\Views\StringUtils.fs" />
     <Compile Include="GUI\Views\FileDrop.fs" />
@@ -124,9 +133,11 @@
     <Compile Include="GUI\Views\NavigationPanel.fs" />
     <Compile Include="GUI\Views\Toolbar.fs" />
     <Compile Include="GUI\Views\WorkspaceTabs.fs" />
+    <Compile Include="GUI\Views\TokenMenu.fs" />
     <Compile Include="GUI\Views\CFGContent.fs" />
     <Compile Include="GUI\Views\LinearContent.fs" />
     <Compile Include="GUI\Views\HexContent.fs" />
+    <Compile Include="GUI\Views\ReferenceList.fs" />
     <Compile Include="GUI\Views\MainView.fs" />
     <Compile Include="GUI\Dialogs.fs" />
     <Compile Include="GUI\Update.fs" />

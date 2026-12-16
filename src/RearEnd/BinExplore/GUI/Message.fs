@@ -54,6 +54,9 @@ type Message =
     AnalysisRequest * LinearDocument * LinearViewState
   /// Message emitted when linear-view analysis failed.
   | LinearAnalysisFailed of AnalysisRequest * reason: string
+  /// Message emitted as the collection of the cross references of a binary
+  /// goes on, carrying how far it has gone.
+  | CrossReferencesUpdated of BinaryID * CrossReferenceState
   /// Routes a view event through its originating tab's binary and pane.
   | TabMsg of tabID: string * Message
   /// Selects an opened binary and restores its last active tab.
@@ -68,6 +71,30 @@ type Message =
   | FocusPane of paneID: PaneID
   /// Message to open a new tab for a specific function.
   | OpenCFGTab of fn: FunctionItem
+  /// Message to open the tab of the given function, focused on the
+  /// instruction at the given address.
+  | OpenCFGTabAt of fn: FunctionItem * addr: Addr
+  /// Message to open the shared linear view at the given address.
+  | OpenLinearViewAt of addr: Addr
+  /// Message to go where the given message goes, as following a reference
+  /// does, remembering the place that it leaves so that going back returns
+  /// there.
+  | Navigate of Message
+  /// Message to go back to the place that the last navigation left.
+  | GoBack
+  /// Message to go forward to the place that the last going back left.
+  | GoForward
+  /// Message to open the list of all the references to the given address,
+  /// under the given title, for which a menu has no room.
+  | OpenReferenceList of title: string * addr: Addr
+  /// Message to show only the references in the list whose rows contain the
+  /// given text.
+  | SetReferenceFilter of text: string
+  /// Message to select the row of the list of references at the given index
+  /// among those shown.
+  | SelectReferenceRow of index: int
+  /// Message to close the list of references.
+  | CloseReferenceList
   /// Message to open the shared hexdump in a tab, or activate it if already
   /// open.
   | OpenHexdumpTab
@@ -180,7 +207,8 @@ and CFGPaneMessage =
   | EndPan
   /// Message to jump the CFG view to a specific graph coordinate.
   | JumpPan of gx: float * gy: float
-  /// Message to jump the CFG view to the node containing the given address.
+  /// Message to jump the CFG view to the instruction at the given address,
+  /// which it selects.
   | JumpPanToAddr of addr: Addr
   /// Message to update the currently selected disassembly token in the CFG.
   | SetSelectedToken of token: SelectedToken option
@@ -205,6 +233,16 @@ and LinearPaneMessage =
   | ChangeFontSize of delta: float
   /// Updates the measured font metrics of the linear view.
   | UpdateFontMetrics of charWidth: float * rowHeight: float
+  /// Selects the given token of the linear view, or none.
+  | SelectToken of LinearSelection option
+  /// Starts a press that may drag the view, at the given vertical position
+  /// of the pointer in the coordinates of the window.
+  | StartDrag of y: float
+  /// Drags the view along with the pointer, now at the given vertical
+  /// position, once it has gone far enough from where the press started.
+  | MoveDrag of y: float
+  /// Ends the press that may drag the view.
+  | EndDrag
 
 /// Represents messages that affect the active hexdump tab.
 and HexdumpPaneMessage =

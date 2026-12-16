@@ -36,6 +36,7 @@ open Avalonia.Layout
 open Avalonia.Media
 open Avalonia.Input
 open B2R2.FrontEnd.BinLifter
+open B2R2.MiddleEnd
 open B2R2.MiddleEnd.BinGraph
 open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.RearEnd.BinExplore.GUI.MVU
@@ -197,186 +198,6 @@ let private onEdgePressed dispatch view (points: Point[]) e =
   else
     ()
 
-let private tokenTextViewUnselectable model txt =
-  TextBlock.create [
-    TextBlock.text txt
-    TextBlock.foreground model.Theme.Text.Secondary
-    TextBlock.fontSize model.Theme.Font.Scale.Small
-  ]
-
-let private makeDisasmLine words =
-  words
-  |> Array.filter (fun word ->
-    word.AsmWordKind <> AsmWordKind.Address &&
-    word.AsmWordKind <> AsmWordKind.InstructionDelimiter)
-  |> Array.map (fun word -> word.AsmWordValue)
-  |> String.concat ""
-
-let private compactMenuItemPadding =
-  AttrBuilder<MenuItem>.CreateProperty<Thickness>(
-    TemplatedControl.PaddingProperty,
-    Thickness(12.0, 1.0, 12.0, 1.0),
-    ValueNone
-  )
-
-let private compactMenuItemMinHeight =
-  AttrBuilder<MenuItem>.CreateProperty<float>(
-    Layoutable.MinHeightProperty,
-    0.0,
-    ValueNone
-  )
-
-let private compactTitleMenuItem model dispatch txt txtToCopy =
-  MenuItem.create [
-    compactMenuItemPadding
-    compactMenuItemMinHeight
-    MenuItem.header (tokenTextViewUnselectable model txt)
-    MenuItem.onClick (fun e ->
-      Clipboard.setText
-        (fun msg -> dispatch (UpdateStatusMsg msg)) e.Source txtToCopy
-    )
-  ]
-
-let private monoTextBlock model (txt: string) =
-  TextBlock.create [
-    TextBlock.text txt
-    TextBlock.fontSize model.Theme.Font.Monospace.FontSize
-    TextBlock.padding 0.0
-    TextBlock.fontFamily model.Theme.Font.Monospace.FontFamily
-  ]
-
-let private compactMonoMenuItem dispatch (header: IView) txtToCopy =
-  MenuItem.create [
-    compactMenuItemPadding
-    compactMenuItemMinHeight
-    MenuItem.header header
-    MenuItem.onClick (fun e ->
-      Clipboard.setText
-        (fun msg -> dispatch (UpdateStatusMsg msg)) e.Source txtToCopy
-    )
-  ]
-
-let private compactMonoMenuItemWithString model dispatch txt txtToCopy =
-  match txtToCopy with
-  | Some copy -> compactMonoMenuItem dispatch (monoTextBlock model txt) copy
-  | None -> compactMonoMenuItem dispatch (monoTextBlock model txt) txt
-
-let private compactMonoActionMenuItem model onClick txt =
-  MenuItem.create [
-    compactMenuItemPadding
-    compactMenuItemMinHeight
-    MenuItem.header (monoTextBlock model txt)
-    MenuItem.onClick (fun _ -> onClick ())
-  ]
-
-let private addressTokenMenuItems fnAddr provider model dispatch word =
-  let callers = (provider: ITokenContextProvider).GetCallers fnAddr
-  [ compactTitleMenuItem model dispatch "Address" word.AsmWordValue :> IView
-    compactMonoMenuItemWithString model dispatch word.AsmWordValue None
-    if callers.Length > 0 then
-      Separator.create []
-      compactTitleMenuItem model dispatch "Caller(s) of this function" ""
-      for caller in callers do
-        let callerText = $"0x{caller:X}"
-        model.Functions
-        |> List.tryFind (fun fn -> fn.Address = caller)
-        |> function
-          | Some fnItem ->
-            compactMonoActionMenuItem
-              model
-              (fun () -> dispatch (OpenCFGTab fnItem))
-              $"Call from {callerText}"
-          | None ->
-            compactMonoMenuItemWithString model dispatch callerText None
-    else
-      () ]
-
-let private appendMenuSection title items model dispatch =
-  if Array.isEmpty items then
-    []
-  else
-    [ Separator.create [] :> IView
-      compactTitleMenuItem model dispatch title ""
-      for item in items do
-        compactMonoMenuItemWithString model dispatch item None ]
-
-let private openPCTarget provider model dispatch fnAddr target =
-  let model: Model = model
-  if (provider: ITokenContextProvider).IsAddressInFunction(fnAddr, target) then
-    dispatch (CFGPaneMsg(JumpPanToAddr target))
-  else
-    model.Functions
-    |> List.tryFind (fun fn -> fn.Address = target)
-    |> function
-      | Some fnItem -> dispatch (OpenCFGTab fnItem)
-      | None -> ()
-
-let private pcTargetMenuItem provider model dispatch fnAddr target =
-  let targetText = $"0x{target:X}"
-  compactMonoActionMenuItem
-    model
-    (fun () -> openPCTarget provider model dispatch fnAddr target)
-    $"Jump to {targetText}"
-
-let private mnemonicTokenMenuItems provider model dispatch fnAddr addr words =
-  let disasmLine = makeDisasmLine words
-  let info = (provider: ITokenContextProvider).GetInstructionInfo addr
-  let irBlock = info.Stmts |> String.concat Environment.NewLine
-  let readAddrs = info.ReadAddrs |> Array.map (fun addr -> $"0x{addr}")
-  let writeAddrs = info.WriteAddrs |> Array.map (fun addr -> $"0x{addr}")
-  [ compactTitleMenuItem model dispatch "Instruction" disasmLine :> IView
-    compactMonoMenuItemWithString model dispatch disasmLine None
-    Separator.create []
-    compactTitleMenuItem model dispatch "Semantics" irBlock
-    compactMonoMenuItemWithString model dispatch irBlock None
-    yield! appendMenuSection "Address(es) to Read" readAddrs model dispatch
-    yield! appendMenuSection "Address(es) to Write" writeAddrs model dispatch
-    if info.ConstDefs.Length > 0 then
-      Separator.create []
-      compactTitleMenuItem model dispatch "Register Constant Definitions" ""
-      for r, v in info.ConstDefs do
-        compactMonoMenuItemWithString model dispatch $"{r} = {v}" (Some v)
-    else
-      ()
-    if info.PCTargets.Length > 0 then
-      Separator.create []
-      compactTitleMenuItem model dispatch "PC Target(s)" ""
-      for target in info.PCTargets do
-        pcTargetMenuItem provider model dispatch fnAddr target
-    else
-      () ]
-
-let private valueTokenMenuItems provider model dispatch word =
-  let value = word.AsmWordValue
-  let normalized = if value.StartsWith "0x" then value.Substring 2 else value
-  [ compactTitleMenuItem model dispatch "Value" value :> IView
-    match UInt64.TryParse(normalized, NumberStyles.HexNumber, null) with
-    | true, num ->
-      let sectionSuffix =
-        (provider: ITokenContextProvider).TryGetSectionName num
-        |> Option.map (fun name -> $" ({name})")
-        |> Option.defaultValue ""
-      let menuText = $"{value}{sectionSuffix}"
-      compactMonoMenuItemWithString model dispatch menuText (Some value)
-    | false, _ ->
-      compactMonoMenuItemWithString model dispatch value None ]
-
-let private tokenContextMenu fnAddr provider model dispatch word token words =
-  ContextMenu.create [
-    ContextMenu.viewItems [
-      match word.AsmWordKind, (token: SelectedToken).Range with
-      | AsmWordKind.Address, _ ->
-        yield! addressTokenMenuItems fnAddr provider model dispatch word
-      | AsmWordKind.Mnemonic, Some range ->
-        let addr = range.Min
-        yield! mnemonicTokenMenuItems provider model dispatch fnAddr addr words
-      | AsmWordKind.Value, _ ->
-        yield! valueTokenMenuItems provider model dispatch word
-      | _ ->
-        compactTitleMenuItem model dispatch "Copy" word.AsmWordValue
-    ]
-  ]
-
 let [<Literal>] private ZoomDelta = 0.05
 let [<Literal>] private CFGPanStartThresholdSquared = 16.0
 
@@ -437,7 +258,19 @@ let private onTapped dispatch (e: TappedEventArgs) =
   dispatch (CFGPaneMsg(SetSelectedToken None))
   e.Handled <- true
 
-let private onMoved (pressed, isPanning) dispatch (e: PointerEventArgs) =
+let private isAnyButtonPressed (e: PointerEventArgs) =
+  let props = e.GetCurrentPoint(null).Properties
+  props.IsLeftButtonPressed
+  || props.IsRightButtonPressed
+  || props.IsMiddleButtonPressed
+
+/// Checks whether the given press is one whose release never came, as when a
+/// double click takes the view away before the button goes up, which the
+/// pointer moving with no button down tells.
+let private isLostPress pressed (e: PointerEventArgs) =
+  Option.isSome pressed && not (isAnyButtonPressed e)
+
+let private panAlong (pressed, isPanning) dispatch (e: PointerEventArgs) =
   let struct (x, y) = pointerXY e
   let shouldStartPan =
     match pressed with
@@ -453,6 +286,12 @@ let private onMoved (pressed, isPanning) dispatch (e: PointerEventArgs) =
   else
     ()
   if shouldStartPan || isPanning then e.Handled <- true else ()
+
+/// Pans the view as the pointer moves with a button down, or ends a press
+/// whose release never came.
+let private onMoved (pressed, isPanning) dispatch e =
+  if isLostPress pressed e then dispatch (CFGPaneMsg EndPan)
+  else panAlong (pressed, isPanning) dispatch e
 
 (* A release that ends a pan is the pan's; any other release, a click, is
    left to the controls beneath, which is where a right click finds the
@@ -484,6 +323,8 @@ let private tokenForeground (theme: Theme) = function
   | AsmWordKind.Mnemonic -> theme.Text.Mnemonic
   | AsmWordKind.Variable -> theme.Text.Variable
   | AsmWordKind.Value -> theme.Text.Value
+  | AsmWordKind.CommentDelimiter -> theme.Text.Secondary
+  | AsmWordKind.Comment -> theme.Text.Secondary
   | _ -> theme.Text.Primary
 
 let private makeMonoText (theme: Theme) text (brush: IBrush) =
@@ -957,19 +798,78 @@ let private onNodeTapped dispatch (e: TappedEventArgs) =
   | _ ->
     ()
 
+/// Selects the token under a right press, so that its menu is of the token
+/// that it selects, which a jump from the menu leaves, as the linear view
+/// does.
+let private onNodePressed dispatch (e: PointerPressedEventArgs) =
+  match e.Source with
+  | :? CFGNodeVisual as node
+    when e.GetCurrentPoint(node).Properties.IsRightButtonPressed ->
+    match node.TryFindToken(e.GetPosition node) with
+    | Some token -> dispatch (CFGPaneMsg(SetSelectedToken(Some token)))
+    | None -> ()
+  | _ ->
+    ()
+
 let private tokenWords loaded token =
   let vertex = loaded.Graph.Vertices[token.NodeID]
   let lines = (vertex.VData :> IVisualizable).Visualize()
   lines[token.LineIndex]
 
-/// Opens the context menu of the given token. Building the menu lifts the
-/// instruction, so it happens here, once per request, rather than for every
-/// visible token on every render.
+/// Goes to the given address from the CFG of the function at the given
+/// address: to its instruction if the function has it, or else to the CFG of
+/// the function that starts there, or else to the linear view. Going back
+/// returns from there.
+let private openPCTarget provider model dispatch fnAddr target =
+  let model: Model = model
+  if (provider: ITokenContextProvider).IsAddressInFunction(fnAddr, target) then
+    dispatch (Navigate(CFGPaneMsg(JumpPanToAddr target)))
+  else
+    match Map.tryFind target model.FunctionsByAddress with
+    | Some fnItem -> dispatch (Navigate(OpenCFGTab fnItem))
+    | None -> dispatch (Navigate(OpenLinearViewAt target))
+
+/// Returns where the comment token of the given line leads: the address that
+/// the comment names, or else the target of the cross reference of its
+/// instruction, as the name that the comment gives does.
+let private tryCommentLink (model: Model) words token =
+  let word: AsmWord = (words: AsmWord[])[(token: SelectedToken).WordIndex]
+  match token.Range with
+  | Some range when word.AsmWordKind = AsmWordKind.Comment ->
+    let primary () =
+      CrossReferenceState.tryGetCrossReferences model.CrossReferences
+      |> Option.bind (fun xrefs ->
+        CrossReferenceItem.tryPrimaryReference xrefs range.Min)
+      |> Option.map (fun xref -> xref.Target)
+    CrossReferenceItem.tryCommentAddress words |> Option.orElseWith primary
+  | _ ->
+    None
+
+/// Returns the ways that the token menu of the CFG of the function at the
+/// given address goes: to CFGs, unless what it goes to has none.
+let private navigationOf provider (model: Model) dispatch fnAddr =
+  let functions = model.FunctionsByAddress
+  { TokenMenu.ToSource =
+      fun xref -> dispatch (CrossReferenceItem.goToSource functions xref)
+    TokenMenu.ToTarget =
+      fun xref -> dispatch (CrossReferenceItem.goToTarget functions xref)
+    TokenMenu.ToAddress = openPCTarget provider model dispatch fnAddr }
+
+/// Opens the context menu of the given token, which the linear view shares.
+/// Building the menu lifts the instruction, so it happens here, once per
+/// request, rather than for every visible token on every render.
 let private openTokenMenu provider model dispatch loaded token target =
   let words = tokenWords loaded token
-  let word = words[token.WordIndex]
   let fnAddr = loaded.FunctionAddress
-  let menu = tokenContextMenu fnAddr provider model dispatch word token words
+  let subject =
+    { TokenMenu.Word = words[token.WordIndex]
+      TokenMenu.Words = words
+      TokenMenu.Address =
+        token.Range |> Option.map (fun r -> r.Min) |> Option.defaultValue fnAddr
+      TokenMenu.FunctionEntry = Some fnAddr
+      TokenMenu.Link = tryCommentLink model words token }
+  let nav = navigationOf provider model dispatch fnAddr
+  let menu = TokenMenu.create provider model dispatch nav subject
   (VirtualDom.create menu :?> ContextMenu).Open target
 
 let private onNodeContextRequested provider model dispatch loaded e =
@@ -988,11 +888,55 @@ let private onNodeContextRequested provider model dispatch loaded e =
   | _ ->
     ()
 
+/// Follows what the instruction in the given range, whose disassembly is of
+/// the given words, refers to: the target of its cross reference, or else
+/// where it branches, or else the address that its comment names, as that of
+/// an instruction that computes an address does. Falling through to the next
+/// instruction is no branch to follow.
+let private followInstruction provider model dispatch fnAddr range words =
+  let model: Model = model
+  let addr, next = (range: B2R2.AddrRange).Min, range.Max + 1UL
+  let primary =
+    CrossReferenceState.tryGetCrossReferences model.CrossReferences
+    |> Option.bind (fun xrefs ->
+      CrossReferenceItem.tryPrimaryReference xrefs addr)
+  match primary with
+  | Some xref ->
+    dispatch (CrossReferenceItem.goToTarget model.FunctionsByAddress xref)
+  | None ->
+    let info = (provider: ITokenContextProvider).GetInstructionInfo addr
+    let branch = info.PCTargets |> Array.tryFind (fun t -> t <> next)
+    let commentTarget = CrossReferenceItem.tryCommentAddress words
+    match branch |> Option.orElse commentTarget with
+    | Some target -> openPCTarget provider model dispatch fnAddr target
+    | None -> ()
+
+let private onNodeDoubleTapped provider model dispatch loaded e =
+  match (e: TappedEventArgs).Source with
+  | :? CFGNodeVisual as node ->
+    match node.TryFindToken(e.GetPosition node) with
+    | Some({ Range = Some range } as token) ->
+      let fnAddr = loaded.FunctionAddress
+      let words = tokenWords loaded token
+      (* Following may take the view away before the button goes up, so the
+         press that a pan starts from ends here. *)
+      dispatch (CFGPaneMsg EndPan)
+      followInstruction provider model dispatch fnAddr range words
+      e.Handled <- true
+    | _ ->
+      ()
+  | _ ->
+    ()
+
 let private nodeLayerView provider model dispatch state =
   let loaded = state.Loaded
   CFGNodeLayer.create [
     CFGNodeLayer.State state
+    Tunnel.OnPointerPressed(onNodePressed dispatch)
     Control.onTapped (onNodeTapped dispatch)
+    InputElement.onDoubleTapped (
+      onNodeDoubleTapped provider model dispatch loaded
+    )
     Tunnel.OnContextRequested(
       onNodeContextRequested provider model dispatch loaded
     )
@@ -1036,9 +980,12 @@ let private onMinimapClick dispatch (minimap: MinimapStaticCache) viewState e =
     ()
 
 let private onRectMoved dispatch minimapScale e =
-  let struct (x, y) = pointerXY e
-  dispatch (CFGPaneMsg(MovePan(x, y, MinimapSpace minimapScale)))
-  e.Handled <- true
+  if isAnyButtonPressed e then
+    let struct (x, y) = pointerXY e
+    dispatch (CFGPaneMsg(MovePan(x, y, MinimapSpace minimapScale)))
+    e.Handled <- true
+  else
+    dispatch (CFGPaneMsg EndPan)
 
 let private onRectReleased dispatch (e: PointerReleasedEventArgs) =
   dispatch (CFGPaneMsg EndPan)

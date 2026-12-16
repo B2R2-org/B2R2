@@ -26,6 +26,7 @@ module B2R2.RearEnd.BinExplore.GUI.Update
 
 open System
 open System.IO
+open System.Threading.Tasks
 open Avalonia.Controls
 open Avalonia.Media
 open Avalonia.Styling
@@ -33,6 +34,7 @@ open Avalonia.Threading
 open B2R2
 open B2R2.Collections
 open B2R2.FrontEnd.BinFile
+open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.RearEnd.BinExplore
 open B2R2.RearEnd.BinExplore.GUI.MVU
 open B2R2.RearEnd.Visualization
@@ -323,6 +325,69 @@ let private ensureLinearAnalysis arbiter (model: Model) id =
   | _ ->
     model, Cmd.none
 
+let [<Literal>] private XRefPollInterval = 250
+
+let private finalCrossReferenceState (job: CrossReferenceJob) =
+  match job.All.Status with
+  | TaskStatus.RanToCompletion ->
+    Some(CrossReferenceState.Ready job.All.Result)
+  | TaskStatus.Faulted ->
+    let reason = job.All.Exception.GetBaseException().Message
+    Some(CrossReferenceState.Failed reason)
+  | _ ->
+    None (* The session that started the collection has closed. *)
+
+/// Reports how many functions the given collection has done whenever the
+/// number changes from the given one, until the collection ends.
+let rec private pollCrossReferences report job calls reported =
+  async {
+    let job: CrossReferenceJob = job
+    let finished = job.Finished
+    if job.All.IsCompleted then
+      finalCrossReferenceState job |> Option.iter report
+    elif finished = reported then
+      do! Async.Sleep XRefPollInterval
+      return! pollCrossReferences report job calls reported
+    else
+      report (CrossReferenceState.CallsReady(calls, finished, job.Total))
+      do! Async.Sleep XRefPollInterval
+      return! pollCrossReferences report job calls finished
+  }
+
+/// Reports how far the given collection of the cross references of the given
+/// binary goes, until it ends.
+let private watchCrossReferencesCmd id (job: CrossReferenceJob) =
+  cmdOfSub (fun dispatch ->
+    let report state = dispatchOnUi dispatch (CrossReferencesUpdated(id, state))
+    Async.Start(async {
+      try
+        let! calls = Async.AwaitTask job.Calls
+        return! pollCrossReferences report job calls -1
+      with e ->
+        report (CrossReferenceState.Failed e.Message)
+    }))
+
+let private setCrossReferenceState id state model =
+  Model.mapBinary id (fun b -> { b with CrossReferences = state }) model
+
+/// Starts collecting the cross references of the given binary in the
+/// background, unless it already has.
+let private ensureCrossReferences (arbiter: Arbiter<_, _>) model id =
+  match Map.tryFind id (model: Model).Binaries with
+  | Some { CrossReferences = CrossReferenceState.NotStarted } ->
+    match arbiter.GetCrossReferences(id: BinaryID) with
+    | Ok job ->
+      let model = setCrossReferenceState id CrossReferenceState.Started model
+      model, watchCrossReferencesCmd id job
+    | Error reason ->
+      let failed = CrossReferenceState.Failed reason
+      setCrossReferenceState id failed model, Cmd.none
+  | _ ->
+    model, Cmd.none
+
+let crossReferencesUpdated model id state =
+  setCrossReferenceState id state model, Cmd.none
+
 let private mkText typeface fontSize text =
   FormattedText(
     text,
@@ -519,6 +584,10 @@ let private buildLoadedBinaryModel source model info =
         API.getSections source,
         API.getFile source with
   | Ok fns, Ok secs, Ok file ->
+    let externalNames =
+      match API.getFunctions source false with
+      | Ok fns -> fns |> Array.map (fun fn -> fn.EntryPoint, fn.Name)
+      | Error _ -> [||]
     let sections =
       secs |> ImmutableArray.map SectionItem.make |> List.ofArray
     let numDigits = (file.ISA.WordSize |> WordSize.toByteWidth) * 2
@@ -529,8 +598,7 @@ let private buildLoadedBinaryModel source model info =
       |> initializeHexdumpTabView model
     let functionItems =
       fns |> Array.map (FunctionItem.ofFunction file) |> List.ofArray
-    { binary with
-        Functions = functionItems
+    { BinaryModel.withFunctions functionItems externalNames binary with
         Sections = sections
         Hexdump = Some hexdump
         StatusBarState = FileLoaded(info.Target.Path, formatOf info file) }
@@ -572,7 +640,9 @@ let private activateLoadedBinary arbiter (model: Model) id =
       match model.ActiveTab with
       | Some tab when tab.BinaryID = id -> Model.followFocusedTab model
       | _ -> model
-    ensureLinearAnalysis arbiter model id
+    let model, linearCmd = ensureLinearAnalysis arbiter model id
+    let model, xrefCmd = ensureCrossReferences arbiter model id
+    model, Cmd.batch [ linearCmd; xrefCmd ]
   | None ->
     model, Cmd.none
 
@@ -750,32 +820,6 @@ let private syncOffsetSnapshotWithActiveTab arbiter (model: Model) =
         Viewport = tryGetViewportOffsetRangeInfo arbiter model }
     Model.mapSelectedBinary (fun binary ->
       { binary with OffsetSnapshot = snapshot }) model
-
-let linearAnalysisCompleted arbiter model request doc state =
-  let model: Model = model
-  let request: AnalysisRequest = request
-  match Map.tryFind request.BinaryID model.Binaries with
-  | Some binary when binary.LinearRequest = Some request ->
-    let context =
-      match Model.tryFindBinaryTab request.BinaryID Tab.isLinearView model with
-      | Some(paneID, _, _, _) -> Model.forPane paneID model
-      | None -> model
-    let state = initializeLinearView context doc state
-    let model =
-      Model.mapBinary request.BinaryID (fun binary ->
-        { binary with
-            LinearRequest = None
-            LinearError = None
-            LinearDocument = Some doc
-            LinearViewState = Some state }) model
-    let model =
-      if model.SelectedBinaryID = Some request.BinaryID then
-        syncOffsetSnapshotWithActiveTab arbiter model
-      else
-        model
-    model, Cmd.none
-  | _ ->
-    model, Cmd.none
 
 let linearAnalysisFailed (model: Model) request reason =
   let request: AnalysisRequest = request
@@ -1213,6 +1257,95 @@ let setTopFileOffset arbiter (model: Model) offset =
   syncLinearWithFileOffset model (int offset)
   |> syncOffsetSnapshotWithActiveTab arbiter, Cmd.none
 
+let private tryGetFileOffsetOfAddr source addr =
+  match API.getFile source with
+  | Ok file when file.IsAddrMappedToFile addr ->
+    let ptr = file.GetBoundedPointer addr
+    if ptr.IsNull then None else Some(int64 ptr.Offset)
+  | _ ->
+    None
+
+/// Selects the address of the row of the linear view that starts at the given
+/// file offset, as a jump lands on it.
+let private selectLinearRowAt offset (model: Model) =
+  match model.LinearDocument, model.LinearViewState with
+  | Some doc, Some state ->
+    let index = LinearProjection.tryFindRowIndexAtOffset doc (int offset)
+    let state = { state with TokenSelection = Option.map AddressOf index }
+    Model.mapSelectedBinary (fun binary ->
+      { binary with LinearViewState = Some state }) model
+  | _ ->
+    model
+
+let private setLinearFocusOffset offset (model: Model) =
+  Model.mapSelectedBinary (fun binary ->
+    { binary with LinearFocusOffset = offset }) model
+
+/// Tells that the given address has no bytes in the file, along with the
+/// section that it is in, if any.
+let private noBytesMessage source addr =
+  let section =
+    API.getFile source
+    |> Result.bind (fun file ->
+      BinFileOps.tryFindSectionNameByAddr file addr
+      |> Result.mapError ErrorCase.toMessage)
+  match section with
+  | Ok name -> $"0x{addr:X} is in {name}, which has no bytes in the file."
+  | Error _ -> $"0x{addr:X} has no bytes in the file."
+
+/// Scrolls the views to the offset that a request left for the linear view
+/// before its document came, if any.
+let private takeLinearFocusOffset arbiter offset model =
+  match offset with
+  | Some offset ->
+    let model, _ = setTopFileOffset arbiter model offset
+    setLinearFocusOffset None model |> selectLinearRowAt offset
+  | None ->
+    model
+
+let linearAnalysisCompleted arbiter model request doc state =
+  let model: Model = model
+  let request: AnalysisRequest = request
+  match Map.tryFind request.BinaryID model.Binaries with
+  | Some binary when binary.LinearRequest = Some request ->
+    let context =
+      match Model.tryFindBinaryTab request.BinaryID Tab.isLinearView model with
+      | Some(paneID, _, _, _) -> Model.forPane paneID model
+      | None -> model
+    let state = initializeLinearView context doc state
+    let model =
+      Model.mapBinary request.BinaryID (fun binary ->
+        { binary with
+            LinearRequest = None
+            LinearError = None
+            LinearDocument = Some doc
+            LinearViewState = Some state }) model
+    let model =
+      if model.SelectedBinaryID = Some request.BinaryID then
+        syncOffsetSnapshotWithActiveTab arbiter model
+        |> takeLinearFocusOffset arbiter binary.LinearFocusOffset
+      else
+        model
+    model, Cmd.none
+  | _ ->
+    model, Cmd.none
+
+/// Opens the shared linear view at the given address, which waits for the
+/// document if it has yet to come.
+let openLinearViewAt arbiter (model: Model) addr =
+  match tryGetFileOffsetOfAddr (getBinarySource arbiter model) addr with
+  | Some offset ->
+    let model, cmd = openLinearViewTab arbiter model
+    match model.LinearDocument with
+    | Some _ ->
+      let model, _ = setTopFileOffset arbiter model offset
+      selectLinearRowAt offset model, cmd
+    | None ->
+      setLinearFocusOffset (Some offset) model, cmd
+  | None ->
+    let message = noBytesMessage (getBinarySource arbiter model) addr
+    { model with StatusMessage = Some message }, Cmd.none
+
 let updateHexdump arbiter (model: Model) msg =
   match msg with
   | SetHighlightSpans spans ->
@@ -1312,6 +1445,32 @@ let updateHexdump arbiter (model: Model) msg =
   | _ ->
     model, Cmd.none
 
+/// Starts a press at the given position that may drag the linear view.
+let private startLinearDrag (model: Model) y =
+  match model.LinearViewState with
+  | Some state ->
+    let drag =
+      { StartY = y
+        StartOffsetY = state.ScrollOffsetY
+        IsDragging = false }
+    { model with LinearDrag = Some drag }
+  | None ->
+    model
+
+let [<Literal>] private LinearDragThreshold = 4.0
+
+/// Drags the linear view along with the pointer at the given position, once
+/// it has gone far enough from where the press started.
+let private moveLinearDrag arbiter (model: Model) y =
+  match model.LinearDrag with
+  | Some drag
+    when drag.IsDragging || abs (y - drag.StartY) >= LinearDragThreshold ->
+    let model = { model with LinearDrag = Some { drag with IsDragging = true } }
+    updateLinearViewState arbiter model (fun _ viewState ->
+      { viewState with ScrollOffsetY = drag.StartOffsetY - (y - drag.StartY) })
+  | _ ->
+    model
+
 let updateLinear arbiter (model: Model) msg =
   match msg with
   | LinearPaneMessage.HandleScrollChanged(offsetY, _) ->
@@ -1345,6 +1504,15 @@ let updateLinear arbiter (model: Model) msg =
           CharWidth = charWidth
           RowHeight = rowHeight }
       |> LinearViewState.rebuildUniformLayout rowHeight doc), Cmd.none
+  | LinearPaneMessage.SelectToken token ->
+    updateLinearViewState arbiter model (fun _ viewState ->
+      { viewState with TokenSelection = token }), Cmd.none
+  | LinearPaneMessage.StartDrag y ->
+    startLinearDrag model y, Cmd.none
+  | LinearPaneMessage.MoveDrag y ->
+    moveLinearDrag arbiter model y, Cmd.none
+  | LinearPaneMessage.EndDrag ->
+    { model with LinearDrag = None }, Cmd.none
   | _ ->
     model, Cmd.none
 
@@ -1733,44 +1901,6 @@ let private computeInitialCFGViewState cfgKind (cfg: VisGraph) (model: Model) =
         GraphMaxX = maxX
         GraphMaxY = maxY }
 
-let private isPendingCFG request (tab: Tab) =
-  tab.BinaryID = request.Analysis.BinaryID
-  && match tab.Content with
-     | CFGContent(_, Loading pending) -> pending = request.Analysis
-     | _ -> false
-
-let loadCFGCompleted arbiter model request cfg =
-  match Model.tryFindTab model request.TabID with
-  | Some(paneID, _, tab, _) when isPendingCFG request tab ->
-    let context = Model.forPane paneID model
-    let viewState = computeInitialCFGViewState request.Kind cfg context
-    let loaded =
-      { Graph = cfg
-        FunctionAddress = request.Address
-        ViewState = viewState
-        Minimap = createMinimapCache context viewState cfg
-        RenderCache = CFGRenderCache.create cfg }
-    let tab = mapCFGTabState (Loaded loaded) tab
-    let model = replaceTabReferences model tab
-    let model =
-      match model.ActiveTab with
-      | Some active when active.ID = tab.ID ->
-        syncOffsetSnapshotWithActiveTab arbiter model
-        |> syncViewsWithActiveCFGIfEnabled arbiter
-      | _ ->
-        model
-    model, Cmd.none
-  | _ ->
-    model, Cmd.none
-
-let loadCFGFailed (model: Model) request _reason =
-  match Model.tryFindTab model request.TabID with
-  | Some(_, _, tab, _) when isPendingCFG request tab ->
-    let tab = mapCFGTabState NotLoaded tab
-    replaceTabReferences model tab, Cmd.none
-  | _ ->
-    model, Cmd.none
-
 let private updateCFGViewState target update =
   match target.Content with
   | CFGContent(fn, Loaded loaded) ->
@@ -1791,6 +1921,108 @@ let private clampPanToGraphBounds panX panY viewState (model: Model) =
   let clampedPanX = viewportWidth / 2.0 - clampedCenterX * viewState.Zoom
   let clampedPanY = viewportHeight / 2.0 - clampedCenterY * viewState.Zoom
   clampedPanX, clampedPanY
+
+let private panCFGViewTo (model: Model) gx gy viewState =
+  let viewportWidth, viewportHeight = model.ContentViewportSize
+  let panX = viewportWidth / 2.0 - gx * viewState.Zoom
+  let panY = viewportHeight / 2.0 - gy * viewState.Zoom
+  let clampedPanX, clampedPanY =
+    clampPanToGraphBounds panX panY viewState model
+  { viewState with PanX = clampedPanX; PanY = clampedPanY }
+
+/// Finds the node of the given CFG that shows the instruction at the given
+/// address, along with the line of the node that shows it.
+let private tryFindCFGLineByAddr loaded addr =
+  loaded.Graph.Vertices
+  |> Array.indexed
+  |> Array.tryPick (fun (nodeID, v) ->
+    if v.VData.IsDummy then
+      None
+    else
+      (v.VData :> IVisualizable).LineAddrRanges
+      |> Array.tryFindIndex (fun range -> range.IsIncluding addr)
+      |> Option.map (fun line -> nodeID, line))
+
+/// Pans the view of the given CFG to the given line of the given node, and
+/// selects the first token of the line.
+let private focusCFGLine model loaded nodeID line viewState =
+  let vData = loaded.Graph.Vertices[nodeID].VData
+  let ranges = (vData :> IVisualizable).LineAddrRanges
+  let gx = vData.Coordinate.X + vData.Width / 2.0
+  let lineY = vData.Height * (float line + 0.5) / float ranges.Length
+  let token =
+    { NodeID = nodeID
+      LineIndex = line
+      WordIndex = 0
+      Range = Some ranges[line] }
+  let viewState = panCFGViewTo model gx (vData.Coordinate.Y + lineY) viewState
+  { viewState with SelectedToken = Some token }
+
+/// Focuses the CFG of the given tab on the instruction at the given address,
+/// if the CFG has come and shows it.
+let private focusCFGTabAt model (tab: Tab) addr =
+  match tab.Content with
+  | CFGContent(fn, Loaded loaded) ->
+    match tryFindCFGLineByAddr loaded addr with
+    | Some(nodeID, line) ->
+      let viewState = focusCFGLine model loaded nodeID line loaded.ViewState
+      let loaded = { loaded with ViewState = viewState }
+      { tab with Content = CFGContent(fn, Loaded loaded) }
+    | None ->
+      tab
+  | _ ->
+    tab
+
+/// Focuses the given tab, whose CFG has just come, on the address that a
+/// request left for it, if any.
+let private takeCFGFocusRequest context (tab: Tab) (model: Model) =
+  match Map.tryFind tab.ID model.CFGFocusRequests with
+  | Some addr ->
+    let requests = Map.remove tab.ID model.CFGFocusRequests
+    focusCFGTabAt context tab addr, { model with CFGFocusRequests = requests }
+  | None ->
+    tab, model
+
+let private isPendingCFG request (tab: Tab) =
+  tab.BinaryID = request.Analysis.BinaryID
+  && match tab.Content with
+     | CFGContent(_, Loading pending) -> pending = request.Analysis
+     | _ -> false
+
+let loadCFGCompleted arbiter model request cfg =
+  match Model.tryFindTab model request.TabID with
+  | Some(paneID, _, tab, _) when isPendingCFG request tab ->
+    let context = Model.forPane paneID model
+    let viewState = computeInitialCFGViewState request.Kind cfg context
+    let loaded =
+      { Graph = cfg
+        FunctionAddress = request.Address
+        ViewState = viewState
+        Minimap = createMinimapCache context viewState cfg
+        RenderCache = CFGRenderCache.create cfg }
+    let tab = mapCFGTabState (Loaded loaded) tab
+    let tab, model = takeCFGFocusRequest context tab model
+    let model = replaceTabReferences model tab
+    let model =
+      match model.ActiveTab with
+      | Some active when active.ID = tab.ID ->
+        syncOffsetSnapshotWithActiveTab arbiter model
+        |> syncViewsWithActiveCFGIfEnabled arbiter
+      | _ ->
+        model
+    model, Cmd.none
+  | _ ->
+    model, Cmd.none
+
+let loadCFGFailed (model: Model) request _reason =
+  match Model.tryFindTab model request.TabID with
+  | Some(_, _, tab, _) when isPendingCFG request tab ->
+    let tab = mapCFGTabState NotLoaded tab
+    let requests = Map.remove tab.ID model.CFGFocusRequests
+    let model = { model with CFGFocusRequests = requests }
+    replaceTabReferences model tab, Cmd.none
+  | _ ->
+    model, Cmd.none
 
 let setCFGZoom (model: Model) delta mouseX mouseY =
   match model.ActiveTab with
@@ -1875,36 +2107,136 @@ let endCFGPan (model: Model) =
 let jumpCFGPan (model: Model) gx gy =
   match model.ActiveTab with
   | Some tab ->
-    let update viewState =
-      let viewportWidth, viewportHeight = model.ContentViewportSize
-      let panX = viewportWidth / 2.0 - gx * viewState.Zoom
-      let panY = viewportHeight / 2.0 - gy * viewState.Zoom
-      let clampedPanX, clampedPanY =
-        clampPanToGraphBounds panX panY viewState model
-      { viewState with PanX = clampedPanX; PanY = clampedPanY }
-    let tab = updateCFGViewState tab update
+    let tab = updateCFGViewState tab (panCFGViewTo model gx gy)
     replaceTabReferences model tab, Cmd.none
   | None ->
     model, Cmd.none
 
-let private tryFindCFGNodeCenterByAddr loaded addr =
-  loaded.Graph.Vertices
-  |> Array.tryPick (fun n ->
-    if n.VData.BlockAddress = addr then
-      let x = n.VData.Coordinate.X + n.VData.Width / 2.0
-      let y = n.VData.Coordinate.Y + n.VData.Height / 2.0
-      Some(x, y)
-    else
-      None)
-
+/// Jumps the active CFG to the instruction at the given address, which it
+/// selects, as a jump within the function lands on it.
 let jumpCFGPanToAddr (model: Model) addr =
   match model.ActiveTab with
-  | Some { Content = CFGContent(_, Loaded loaded) } ->
-    match tryFindCFGNodeCenterByAddr loaded addr with
-    | Some(gx, gy) -> jumpCFGPan model gx gy
-    | None -> model, Cmd.none
+  | Some({ Content = CFGContent(_, Loaded _) } as tab) ->
+    replaceTabReferences model (focusCFGTabAt model tab addr), Cmd.none
   | _ ->
     model, Cmd.none
+
+/// Opens the CFG of the given function, focused on the instruction at the
+/// given address, which waits for the CFG if it has yet to come.
+let openCFGTabAt arbiter (model: Model) fnItem addr =
+  let model, cmd = openCFGTab arbiter model fnItem
+  match model.ActiveTab with
+  | Some({ Content = CFGContent(_, Loaded _) } as tab) ->
+    replaceTabReferences model (focusCFGTabAt model tab addr)
+    |> syncOffsetSnapshotWithActiveTab arbiter
+    |> syncViewsWithActiveCFGIfEnabled arbiter, cmd
+  | Some tab ->
+    let requests = Map.add tab.ID addr model.CFGFocusRequests
+    { model with CFGFocusRequests = requests }, cmd
+  | None ->
+    model, cmd
+
+/// Returns the place that the focused tab shows, if it is a CFG or the linear
+/// view: the instruction selected in the CFG, or else its entry, or the item
+/// at the top of the linear view along with its selected token.
+let private tryCurrentPlace (model: Model) =
+  match model.ActiveTab, model.LinearViewState with
+  | Some { Content = CFGContent(fn, Loaded loaded) }, _ ->
+    let addr =
+      loaded.ViewState.SelectedToken
+      |> Option.bind (fun token -> token.Range)
+      |> Option.map (fun range -> range.Min)
+      |> Option.defaultValue fn.Address
+    Some(CFGPlace(fn.Address, addr))
+  | Some { Content = CFGContent(fn, _) }, _ ->
+    Some(CFGPlace(fn.Address, fn.Address))
+  | Some { Content = LinearContent }, Some state ->
+    let top, _ = LinearViewState.findVisibleRange 0.0 state
+    Some(LinearPlace(top, state.TokenSelection))
+  | _ ->
+    None
+
+let private mapHistory update (model: Model) =
+  Model.mapSelectedBinary (fun binary ->
+    { binary with History = update binary.History }) model
+
+/// Goes where the given message goes, along the given update, as following a
+/// reference does, and records the place that it leaves, unless it goes
+/// nowhere.
+let navigate update (model: Model) message =
+  let before = tryCurrentPlace model
+  let updated, cmd = update message model
+  match before with
+  | Some place when tryCurrentPlace updated <> before ->
+    mapHistory (NavigationHistory.record place) updated, cmd
+  | _ ->
+    updated, cmd
+
+/// Goes to the given place, as going back or forward does.
+let private goTo arbiter (model: Model) place =
+  match place with
+  | CFGPlace(entry, addr) ->
+    match Map.tryFind entry model.FunctionsByAddress with
+    | Some fn -> openCFGTabAt arbiter model fn addr
+    | None -> model, Cmd.none
+  | LinearPlace(top, selection) ->
+    let model, cmd = openLinearViewTab arbiter model
+    let model =
+      updateLinearViewState arbiter model (fun _ state ->
+        { state with
+            ScrollOffsetY = LinearViewState.itemTop state top
+            TokenSelection = selection })
+    model, cmd
+
+/// Goes to the place that the given function takes from the history, leaving
+/// the place that the views show in the history in turn.
+let private travel arbiter tryTravel (model: Model) =
+  match tryTravel (tryCurrentPlace model) model.History with
+  | Some(place, history) ->
+    goTo arbiter (mapHistory (fun _ -> history) model) place
+  | None ->
+    model, Cmd.none
+
+/// Opens the list of all the references to the given address under the given
+/// title, each row telling of its instruction by the disassembly that the
+/// linear view has once it has come, or else by its address.
+let openReferenceList (model: Model) title addr =
+  let functions = model.FunctionsByAddress
+  let instructionOf (source: Addr) =
+    model.LinearDocument
+    |> Option.bind (fun doc -> AddressPreview.tryInstructionLine doc source)
+    |> Option.defaultValue $"0x{source:X}"
+  let rows =
+    CrossReferenceItem.listAllTo functions model.CrossReferences addr
+    |> Array.map (fun (location, xref) ->
+      { Location = location
+        Instruction = instructionOf xref.Source
+        Reference = xref })
+  let note = CrossReferenceItem.progressNote model.CrossReferences
+  let list = ReferenceListState.create title rows note
+  { model with ReferenceList = Some list }, Cmd.none
+
+let private mapReferenceList update (model: Model) =
+  { model with ReferenceList = Option.map update model.ReferenceList },
+  Cmd.none
+
+/// Shows only the references in the list whose rows contain the given text.
+let setReferenceFilter model text =
+  mapReferenceList (ReferenceListState.filter text) model
+
+/// Selects the row of the list of references at the given index.
+let selectReferenceRow model index =
+  mapReferenceList (ReferenceListState.select index) model
+
+/// Closes the list of references.
+let closeReferenceList (model: Model) =
+  { model with ReferenceList = None }, Cmd.none
+
+/// Goes back to the place that the last navigation left.
+let goBack arbiter model = travel arbiter NavigationHistory.tryBack model
+
+/// Goes forward to the place that the last going back left.
+let goForward arbiter model = travel arbiter NavigationHistory.tryForward model
 
 let setCFGSelectedToken arbiter (model: Model) selectedToken =
   match model.ActiveTab with
@@ -2233,7 +2565,8 @@ let routeTabMessage update model tabID message =
     let updated, cmd = update message (Model.forPane paneID model)
     let updated =
       match message with
-      | OpenCFGTab _ | PinCFGTab _ | OpenHexdumpTab | OpenLinearViewTab ->
+      | OpenCFGTab _ | OpenCFGTabAt _ | PinCFGTab _ | Navigate _
+      | OpenHexdumpTab | OpenLinearViewTab | OpenLinearViewAt _ ->
         updated
       | _ ->
         Model.restoreContext model updated

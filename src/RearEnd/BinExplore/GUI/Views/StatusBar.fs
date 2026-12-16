@@ -135,6 +135,30 @@ let private fileOffsetCtxView model offsetCtx =
   | None ->
     messageView model "" :> IView
 
+let private crossReferenceText = function
+  | CrossReferenceState.Started ->
+    Some "Collecting cross references..."
+  | CrossReferenceState.CallsReady(_, finished, total) ->
+    Some $"Collecting cross references ({finished}/{total})"
+  | CrossReferenceState.Failed reason ->
+    Some $"Failed to collect cross references: {reason}"
+  | CrossReferenceState.NotStarted | CrossReferenceState.Ready _ ->
+    None
+
+let private crossReferenceView (model: Model) =
+  match crossReferenceText model.CrossReferences with
+  | Some text ->
+    [ TextBlock.create [
+        TextBlock.dock Dock.Right
+        TextBlock.margin (8.0, 0.0)
+        TextBlock.text text
+        TextBlock.fontSize model.Theme.Font.Scale.Small
+        TextBlock.foreground model.Theme.StatusBar.MutedForeground
+        TextBlock.verticalAlignment VerticalAlignment.Center
+      ] :> IView ]
+  | None ->
+    []
+
 let private getDisplayedOffsetRangeInfo (model: Model) =
   model.OffsetSnapshot.Selection
   |> Option.orElse model.OffsetSnapshot.Viewport
@@ -153,7 +177,8 @@ let view (model: Model) =
           | MessageOnly msg ->
             [ messageView model msg ]
           | FileLoaded(path, fmt) ->
-            [ filePathView model path
+            [ yield! crossReferenceView model
+              filePathView model path
               separator model
               fileFormatView model fmt
               separator model

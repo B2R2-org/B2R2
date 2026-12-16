@@ -26,6 +26,8 @@ namespace B2R2.RearEnd.BinExplore.GUI
 
 open System
 open Avalonia.Controls
+open Avalonia.Input
+open Avalonia.Interactivity
 open Avalonia.Platform
 open B2R2
 open B2R2.BinIR
@@ -77,10 +79,30 @@ type MainWindow<'FnCtx, 'GlCtx>
       Update.linearAnalysisCompleted arbiter model request doc state
     | LinearAnalysisFailed(request, reason) ->
       Update.linearAnalysisFailed model request reason
+    | CrossReferencesUpdated(id, state) ->
+      Update.crossReferencesUpdated model id state
     | CloseWorkspace ->
       Update.closeWorkspace arbiter model
     | OpenCFGTab fnItem ->
       Update.openCFGTab arbiter model fnItem
+    | OpenCFGTabAt(fnItem, addr) ->
+      Update.openCFGTabAt arbiter model fnItem addr
+    | OpenLinearViewAt addr ->
+      Update.openLinearViewAt arbiter model addr
+    | Navigate message ->
+      Update.navigate update model message
+    | GoBack ->
+      Update.goBack arbiter model
+    | GoForward ->
+      Update.goForward arbiter model
+    | OpenReferenceList(title, addr) ->
+      Update.openReferenceList model title addr
+    | SetReferenceFilter text ->
+      Update.setReferenceFilter model text
+    | SelectReferenceRow index ->
+      Update.selectReferenceRow model index
+    | CloseReferenceList ->
+      Update.closeReferenceList model
     | OpenHexdumpTab ->
       Update.openHexdumpTab arbiter model
     | OpenLinearViewTab ->
@@ -144,6 +166,19 @@ type MainWindow<'FnCtx, 'GlCtx>
     | ExitApplication ->
       this.Close()
       model, Cmd.none
+
+  /// Makes the window dispatch the messages of the shortcuts that it takes
+  /// before any of its controls, whichever has the focus, if any.
+  let subscribeShortcuts _ =
+    let tunnel = RoutingStrategies.Tunnel
+    let subscribe dispatch =
+      let onKey = MainView.onShortcutKeyDown dispatch
+      let onPress = MainView.onShortcutPointerPressed dispatch
+      let keyDown = EventHandler<KeyEventArgs>(fun _ e -> onKey e)
+      let pressed = EventHandler<PointerPressedEventArgs>(fun _ e -> onPress e)
+      this.AddHandler(InputElement.KeyDownEvent, keyDown, tunnel)
+      this.AddHandler(InputElement.PointerPressedEvent, pressed, tunnel)
+    [ subscribe ]
 
   let tokenContextProvider (binaryID: BinaryID) =
     { new ITokenContextProvider with
@@ -213,5 +248,6 @@ type MainWindow<'FnCtx, 'GlCtx>
       ()
     base.Content <- host
     Program.mkProgram init update (MainView.view tokenContextProvider)
+    |> Program.withSubscription subscribeShortcuts
     |> Program.withHost host
     |> Program.run

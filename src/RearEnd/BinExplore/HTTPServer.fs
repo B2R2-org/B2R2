@@ -95,6 +95,11 @@ let invokeAPI (req: HttpListenerRequest) arbiter =
     let register = req.QueryString["register"]
     JsonAPI.getImmediateDataflowChain arbiter fnAddr insAddr register
     |> Some
+  | "getXRefs" ->
+    let addr = req.QueryString["addr"]
+    let direction = req.QueryString["dir"]
+    JsonAPI.getCrossReferences arbiter addr direction
+    |> Some
   | _ ->
     eprintsn $"Unknown API query: {query}"
     None

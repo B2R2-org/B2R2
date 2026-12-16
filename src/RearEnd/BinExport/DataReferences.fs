@@ -30,18 +30,13 @@ module internal B2R2.RearEnd.BinExport.DataReferences
 open System.Collections.Generic
 open B2R2
 open B2R2.FrontEnd.BinFile
+open B2R2.MiddleEnd
 open B2R2.MiddleEnd.ControlFlowAnalysis
 open B2R2.RearEnd.BinExport.BinExport2
 
-/// Returns the references of the given function, or none if the constant
-/// propagation that finds them fails, so that the failure costs the export
-/// only what the function refers to.
-let private referencesOf (fn: Function) =
-  try fn.References with _ -> [||]
-
-let private toDataReference (indices: Dictionary<Addr, int>) reference =
-  { InstructionIndex = indices[reference.Instruction]
-    Address = reference.Target }
+let private toDataReference (indices: Dictionary<Addr, int>) xref =
+  { InstructionIndex = indices[xref.Source]
+    Address = xref.Target }
 
 /// Builds the data references of the given functions, sorted by instruction,
 /// along the given indices of the instructions by address. A reference goes in
@@ -50,8 +45,7 @@ let private toDataReference (indices: Dictionary<Addr, int>) reference =
 /// parallel, as that is where most of the time of an export goes.
 let build (file: IBinFile) indices (fns: Function[]) =
   fns
-  |> Array.Parallel.collect referencesOf
-  |> Array.filter (fun reference -> file.IsValidAddr reference.Target)
+  |> Array.Parallel.collect (CrossReferences.dataOf file)
   |> Array.map (toDataReference indices)
   |> Array.distinct
   |> Array.sort

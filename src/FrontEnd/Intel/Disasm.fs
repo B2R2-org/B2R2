@@ -75,17 +75,19 @@ let inline private buildAbsAddr selector (offset: Addr) builder =
   builder.Accumulate(AsmWordKind.String, ":")
   uToHexStr offset builder
 
-let private prefix = { AsmWordKind = AsmWordKind.String; AsmWordValue = "<" }
+let private prefix = { AsmWordKind = AsmWordKind.Comment; AsmWordValue = "<" }
 
-let private suffix = { AsmWordKind = AsmWordKind.String; AsmWordValue = ">" }
+let private suffix = { AsmWordKind = AsmWordKind.Comment; AsmWordValue = ">" }
 
 let private mapNoSymbol addr =
-  [| { AsmWordKind = AsmWordKind.Value
+  [| { AsmWordKind = AsmWordKind.Comment
        AsmWordValue = HexString.ofUInt64 addr } |]
 
 let private buildComment (builder: IDisasmBuilder) targetAddr =
   builder.Accumulate(AsmWordKind.CommentDelimiter, " ; ")
-  builder.AccumulateSymbol(targetAddr, prefix, suffix, mapNoSymbol)
+  builder.AccumulateSymbol(
+    targetAddr, AsmWordKind.Comment, prefix, suffix, mapNoSymbol
+  )
 
 let inline private buildRelAddr offset (builder: IDisasmBuilder) addr =
   let prefix = if offset < 0L then "-" else "+"

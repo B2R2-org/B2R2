@@ -473,19 +473,21 @@ let private accumulateIndexed (mem: IndexedMem) builder =
     accumulateDisp (int64 od) builder
     accumulateStr ")" builder
 
-let private prefix = { AsmWordKind = AsmWordKind.String; AsmWordValue = "<" }
+let private prefix = { AsmWordKind = AsmWordKind.Comment; AsmWordValue = "<" }
 
-let private suffix = { AsmWordKind = AsmWordKind.String; AsmWordValue = ">" }
+let private suffix = { AsmWordKind = AsmWordKind.Comment; AsmWordValue = ">" }
 
 let private mapNoSymbol addr =
-  [| { AsmWordKind = AsmWordKind.Value
+  [| { AsmWordKind = AsmWordKind.Comment
        AsmWordValue = HexString.ofUInt64 addr } |]
 
 /// Writes the address a relative branch reaches, as a comment after the
 /// displacement the encoding actually carries.
 let private accumulateTarget target (builder: IDisasmBuilder) =
   builder.Accumulate(AsmWordKind.CommentDelimiter, " ; ")
-  builder.AccumulateSymbol(target, prefix, suffix, mapNoSymbol)
+  builder.AccumulateSymbol(
+    target, AsmWordKind.Comment, prefix, suffix, mapNoSymbol
+  )
 
 /// Whether a register belongs to a bank whose members an assembler writes as a
 /// range. The general registers and the floating-point data registers each do;

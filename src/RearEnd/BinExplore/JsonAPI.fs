@@ -29,6 +29,7 @@ open System
 open System.Text.Json
 open B2R2.Collections
 open B2R2.FrontEnd
+open B2R2.MiddleEnd
 open B2R2.MiddleEnd.DataFlow
 open B2R2.RearEnd.Visualization
 
@@ -163,3 +164,21 @@ let getSections arbiter =
     |> ImmutableArray.map (fun s ->
       { SectionName = s.Name; SectionAddr = s.Address }))
   |> answer (writeArray writeSection)
+
+let private writeCrossReference (writer: Utf8JsonWriter) xref =
+  writer.WriteStartObject()
+  writer.WriteNumber("source", xref.Source)
+  writer.WriteNumber("function", xref.FunctionEntry)
+  writer.WriteNumber("target", xref.Target)
+  writer.WriteString("kind", xref.Kind.ToString())
+  writer.WriteEndObject()
+
+/// Answers the cross references to the given address, or those from it if the
+/// given direction is "from", once all of them have been collected.
+let getCrossReferences (arbiter: Arbiter<_, _>) addrString direction =
+  let addr = try Convert.ToUInt64(addrString, 16) with _ -> 0UL
+  arbiter.GetCrossReferences()
+  |> Result.map (fun job ->
+    let xrefs = job.All.Result
+    if direction = "from" then xrefs.From(addr) else xrefs.To(addr))
+  |> answer (writeArray writeCrossReference)

@@ -54,13 +54,26 @@ type DisasmBuilderTests() =
        AsmWordDisasmBuilder(false, names, WordSize.Bit64) :> IDisasmBuilder |]
 
   static let render (builder: IDisasmBuilder) addr =
-    builder.AccumulateSymbol(addr, prefix, suffix, mapNoSymbol)
+    let kind = AsmWordKind.Value
+    builder.AccumulateSymbol(addr, kind, prefix, suffix, mapNoSymbol)
     builder.ToString()
 
   [<TestMethod>]
   member _.``[DisasmBuilder] a resolved symbol wins test``() =
     for builder in builders resolver do
       Assert.AreEqual<string>("<main>", render builder known)
+
+  (* The name used to be a Value whatever the caller wrote around it, so a
+     symbol in a comment broke the comment into words of other kinds. *)
+  [<TestMethod>]
+  member _.``[DisasmBuilder] a symbol takes the given kind test``() =
+    let builder =
+      AsmWordDisasmBuilder(false, resolver, WordSize.Bit64) :> IDisasmBuilder
+    let kind = AsmWordKind.Comment
+    builder.AccumulateSymbol(known, kind, prefix, suffix, mapNoSymbol)
+    let name = builder.ToAsmWords()[1]
+    Assert.AreEqual(AsmWordKind.Comment, name.AsmWordKind)
+    Assert.AreEqual<string>("main", name.AsmWordValue)
 
   (* The three cases below all mean "no symbol to show", and the interface
      promises noSymbolMapper covers exactly that. The implementations kept the

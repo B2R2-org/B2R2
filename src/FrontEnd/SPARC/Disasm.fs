@@ -573,12 +573,12 @@ let buildComment2 opr1 opr2 (builder: IDisasmBuilder) =
   match opr1, opr2 with
   | OprImm imm, _ | _, OprImm imm ->
     startComment builder
-    builder.Accumulate(AsmWordKind.Value, string imm)
+    builder.Accumulate(AsmWordKind.Comment, string imm)
   | OprMemory addrMode, _ | _, OprMemory addrMode ->
     match addrMode with
     | DispMode(reg, c) ->
       startComment builder
-      builder.Accumulate(AsmWordKind.Value, HexString.ofInt32 c)
+      builder.Accumulate(AsmWordKind.Comment, HexString.ofInt32 c)
     | _ ->
       ()
   | _ ->
@@ -588,13 +588,13 @@ let buildComment3 opr1 opr2 opr3 (builder: IDisasmBuilder) =
   match opr1, opr2, opr3 with
   | OprImm imm, _, _ | _, OprImm imm, _ | _, _, OprImm imm ->
     startComment builder
-    builder.Accumulate(AsmWordKind.Value, string imm)
+    builder.Accumulate(AsmWordKind.Comment, string imm)
   | OprMemory addrMode, _, _ | _, OprMemory addrMode, _
   | _, _, OprMemory addrMode ->
     match addrMode with
     | DispMode(reg, c) ->
       startComment builder
-      builder.Accumulate(AsmWordKind.Value, HexString.ofInt32 c)
+      builder.Accumulate(AsmWordKind.Comment, HexString.ofInt32 c)
     | _ ->
       ()
   | _ ->
@@ -605,14 +605,14 @@ let buildComment3Bracket opr1 opr2 opr3 (builder: IDisasmBuilder) =
   | OprImm imm, _, _ | _, OprImm imm, _ | _, _, OprImm imm ->
     builder.Accumulate(AsmWordKind.String, "]")
     startComment builder
-    builder.Accumulate(AsmWordKind.Value, string imm)
+    builder.Accumulate(AsmWordKind.Comment, string imm)
   | OprMemory addrMode, _, _ | _, OprMemory addrMode, _
   | _, _, OprMemory addrMode ->
     match addrMode with
     | DispMode(reg, c) ->
       builder.Accumulate(AsmWordKind.String, "]")
       startComment builder
-      builder.Accumulate(AsmWordKind.Value, HexString.ofInt32 c)
+      builder.Accumulate(AsmWordKind.Comment, HexString.ofInt32 c)
     | _ ->
       ()
   | OprReg _, OprReg _, OprReg _ ->
@@ -625,7 +625,7 @@ let buildComment4 opr1 opr2 opr3 opr4 (builder: IDisasmBuilder) =
   | OprImm imm, _, _, _ | _, OprImm imm, _, _ | _, _, OprImm imm, _
   | _, _, _, OprImm imm ->
     startComment builder
-    builder.Accumulate(AsmWordKind.Value, string imm)
+    builder.Accumulate(AsmWordKind.Comment, string imm)
   | _ ->
     ()
 
@@ -634,14 +634,14 @@ let buildComment5 opr1 opr2 opr3 opr4 opr5 (builder: IDisasmBuilder) =
   | OprImm imm, _, _, _, _ | _, OprImm imm, _, _, _ | _, _, OprImm imm, _, _
   | _, _, _, OprImm imm, _ | _, _, _, _, OprImm imm ->
     startComment builder
-    builder.Accumulate(AsmWordKind.Value, string imm)
+    builder.Accumulate(AsmWordKind.Comment, string imm)
   | OprMemory addrMode, _, _, _, _ | _, OprMemory addrMode, _, _, _
   | _, _, OprMemory addrMode, _, _ | _, _, _, OprMemory addrMode, _
   | _, _, _, _, OprMemory addrMode ->
     match addrMode with
     | DispMode(reg, c) ->
       startComment builder
-      builder.Accumulate(AsmWordKind.Value, HexString.ofInt32 c)
+      builder.Accumulate(AsmWordKind.Comment, HexString.ofInt32 c)
     | _ ->
       ()
   | _ ->
