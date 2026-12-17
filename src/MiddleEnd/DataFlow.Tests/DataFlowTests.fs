@@ -669,6 +669,28 @@ type DataFlowTests() =
     Assert.AreEqual<ConstantDomain.Lattice>(ConstantDomain.NotAConst, v0)
     Assert.AreEqual<ConstantDomain.Lattice>(mkConst 2u 32<rt>, v1)
 
+  /// Checks that a released state holds no statement, and that it gives what
+  /// it gave before once every vertex is pending again, as CFG recovery brings
+  /// back the state of a function that it released. What the callee writes
+  /// rests on the facts of the stack that the vertices note when pending.
+  [<TestMethod>]
+  member _.``Constant Propagation computes again after a release``() =
+    let callee =
+      [ "03e00008" (* jr ra *)
+        "a0800000" (* sb zero, 0(a0) *) ]
+    let brew = loadCallWithSlotAddress callee
+    let cfg = brew.Functions[0x400000UL].CFG
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    let dfa = cp :> IDataFlowComputable<_, _, _>
+    dfa.Compute cfg |> ignore
+    cp.State.Release()
+    Assert.AreEqual<int>(0, cp.State.StmtOfBBLs.Count)
+    for v in cfg.Vertices do cp.State.MarkVertexAsPending v
+    dfa.Compute cfg |> ignore
+    let v0, v1 = readSlotsAfterCall cp.State
+    Assert.AreEqual<ConstantDomain.Lattice>(ConstantDomain.NotAConst, v0)
+    Assert.AreEqual<ConstantDomain.Lattice>(mkConst 2u 32<rt>, v1)
+
   /// A slot stays as it was across a callee that writes nothing through the
   /// address of the slot.
   [<TestMethod>]

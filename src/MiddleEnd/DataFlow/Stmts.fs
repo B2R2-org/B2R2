@@ -92,6 +92,13 @@ type LowUIRStmtCache() =
     stmtInfos.Clear()
     stmtOfBBLs.Clear()
 
+  /// Forgets everything, giving back the room that it took up as well.
+  member _.Release() =
+    stmtInfos.Clear()
+    stmtInfos.TrimExcess()
+    stmtOfBBLs.Clear()
+    stmtOfBBLs.TrimExcess()
+
 /// Represents a Low-UIR statement and its corresponding program point.
 and StmtInfo = Stmt * ProgramPoint
 

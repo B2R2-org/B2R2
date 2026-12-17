@@ -942,6 +942,25 @@ type State<'Lattice when 'Lattice: equality>
   /// Resets this state.
   member _.Reset() = reset ()
 
+  /// Resets this state and gives back the room that its facts and statements
+  /// took up, as a function that is done needs none of them until the CFG
+  /// recovery comes back to it, which marks every vertex pending again.
+  member _.Release() =
+    reset ()
+    stmtCache.Release()
+    piInfos.TrimExcess()
+    phiInfos.TrimExcess()
+    perVertexIncomingDefs.TrimExcess()
+    perVertexOutgoingDefs.TrimExcess()
+    defUseMap.TrimExcess()
+    useDefMap.TrimExcess()
+    verticesForProcessing.TrimExcess()
+    verticesForRemoval.TrimExcess()
+    registerSaves.TrimExcess()
+    callClobbers.TrimExcess()
+    vpToSSAVar.TrimExcess()
+    ssaVarToVp.TrimExcess()
+
   interface IAbsValProvider<VarPoint, 'Lattice> with
     member _.GetAbsValue absLoc = domainGetAbsValue absLoc
 
