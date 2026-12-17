@@ -61,21 +61,38 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
     | _ ->
       ARM32Mode.ARM
 
-  /// Makes the collection of the instructions in the given instruction set,
-  /// which starts sweeping the binary in it.
-  let collectInstructions mode =
+  /// Makes the collector of the instructions in the given instruction set,
+  /// which parses at any address from any thread.
+  let newCollector mode =
     let unit = hdl.NewLiftingUnit()
     unit.IsThumb <- (mode = ARM32Mode.Thumb)
-    InstructionCollection(LinearSweepInstructionCollector(hdl, unit))
+    LinearSweepInstructionCollector(hdl, unit) :> IInstructionCollectable
 
-  let armInstrs = lazy collectInstructions ARM32Mode.ARM
+  /// Makes the parser of the instructions in the given instruction set, which
+  /// keeps none of what it parses. Each function keeps those that it parsed
+  /// only until it is done, and its BBLs those they hold, which is what lets
+  /// the recovery of a big binary not hold every instruction of it at once.
+  let newParser mode =
+    let collector = newCollector mode
+    fun addr ->
+      match collector.ParseInstructionCandidate addr with
+      | Ok(OnlyOne ins) -> Ok ins
+      | Ok _ -> Error ErrorCase.ParsingFailure
+      | Error e -> Error e
 
-  let thumbInstrs = lazy collectInstructions ARM32Mode.Thumb
+  let armParser = lazy newParser ARM32Mode.ARM
 
-  let instrsOf mode =
-    if mode = ARM32Mode.Thumb then thumbInstrs.Value else armInstrs.Value
+  let thumbParser = lazy newParser ARM32Mode.Thumb
 
-  let defaultInstrs = instrsOf defaultEntryMode
+  let parserOf mode =
+    if mode = ARM32Mode.Thumb then thumbParser.Value else armParser.Value
+
+  /// The collection of the instructions in the instruction set that functions
+  /// start in when nothing says otherwise, which the recovery does not use.
+  /// Making it starts sweeping the whole binary, so the table makes it once
+  /// asked for.
+  let defaultInstrs =
+    lazy InstructionCollection(newCollector defaultEntryMode)
 
   /// The instruction sets that functions are known to start in, noted before
   /// their builders are made.
@@ -144,7 +161,7 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
       let builder =
         InternalFnCFGBuilder(hdl,
                              exnInfo,
-                             instrsOf mode,
+                             parserOf mode,
                              addr,
                              managerMsgbox,
                              irBlkOptimizer,
@@ -273,12 +290,18 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
   member _.Values with get() = builders.Values |> Seq.toArray
 
   /// The instructions in the instruction set that functions start in when
-  /// nothing says otherwise.
-  member _.Instructions with get() = defaultInstrs
+  /// nothing says otherwise, whose collection starts sweeping the binary once
+  /// first asked for.
+  member _.Instructions with get() = defaultInstrs.Value
 
   /// Whether the table makes no more builders of functions that the binary
   /// defines.
   member internal _.IsClosed with get() = isClosed
+
+  /// Whether the table has made the collection of instructions, which sweeps
+  /// the binary.
+  member internal _.HasInstructionCollection
+    with get() = defaultInstrs.IsValueCreated
 
   /// Returns where the function at the given address starts, and notes the
   /// instruction set that the address states for the builder to come.

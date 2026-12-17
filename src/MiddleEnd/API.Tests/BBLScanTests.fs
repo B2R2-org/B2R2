@@ -62,6 +62,15 @@ type BBLScanTests() =
     | Ok _ -> Assert.AreEqual<int>(1, bblFactory.Count)
     | Error e -> Assert.Fail $"Unexpected failure: {e}"
 
+  [<TestMethod>]
+  member _.``Scan Keeps What It Parsed Until A Release``() =
+    let bblFactory = BBLFactory(hdl, instrs)
+    bblFactory.ScanBBLs [| 0x0UL |] |> ignore
+    Assert.AreEqual<int>(2, bblFactory.ParsedInstructionCount)
+    bblFactory.ReleaseInstructions()
+    Assert.AreEqual<int>(0, bblFactory.ParsedInstructionCount)
+    Assert.AreEqual<int>(1, bblFactory.Count)
+
   (* A failed scan leaves no block where it could not parse, so a later scan
      of that address has to fail as well. Passing it would tell the caller
      that a block is there, and the caller then looks the block up. *)

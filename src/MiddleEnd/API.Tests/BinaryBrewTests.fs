@@ -393,6 +393,34 @@ type BinaryBrewTests() =
       Assert.AreNotEqual<int>(0, blk.Internals.LiftedInstructions.Length)
     Assert.AreEqual<bool>(true, blocks |> List.forall _.HoldsStatements)
 
+  /// The recovery parses only what it reaches, so it sweeps no binary, which
+  /// the collection of instructions does once someone asks for it.
+  [<TestMethod>]
+  member _.``BinaryBrew recovers functions without sweeping the binary``() =
+    let bytes = readZippedBinary "elf_x64_jmptbl"
+    let brew = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64"))
+    let fn = brew.Functions.Sequence |> Seq.find (fun fn -> not fn.IsExternal)
+    Assert.AreEqual<bool>(false, brew.Builders.HasInstructionCollection)
+    let ins = brew.Instructions.TryFind fn.EntryPoint
+    Assert.AreEqual<bool>(true, Result.isOk ins)
+    Assert.AreEqual<bool>(true, brew.Builders.HasInstructionCollection)
+
+  [<TestMethod>]
+  member _.``BinaryBrew forgets what done functions parsed``() =
+    let bytes = readZippedBinary "elf_x64_jmptbl"
+    let brew = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64"))
+    let factories =
+      brew.Builders.Values
+      |> Array.choose (function
+        | :? ICFGBuildable<DummyContext, DummyContext> as builder
+          when builder.BuilderState = Finished -> Some builder.Context
+        | _ -> None)
+      |> Array.map _.BBLFactory
+    Assert.AreNotEqual<int>(0, factories.Length)
+    for factory in factories do
+      Assert.AreNotEqual<int>(0, factory.Count)
+      Assert.AreEqual<int>(0, factory.ParsedInstructionCount)
+
   [<TestMethod>]
   [<Timeout(10000)>]
   member _.``BinaryBrew reads a jump table past holes at the next function``() =

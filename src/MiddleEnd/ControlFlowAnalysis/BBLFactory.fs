@@ -41,10 +41,16 @@ open B2R2.MiddleEnd.ControlFlowGraph
 /// with any other member; concurrent reads alone are fine. The CFG recovery
 /// satisfies this as each builder is owned by one thread at a time and handed
 /// over through the scheduler's message channels.
-type BBLFactory(hdl: BinHandle,
-                instrs,
-                blkOptimizer: IIRBlockOptimizable | null) =
+type BBLFactory internal(hdl: BinHandle,
+                         parse: Addr -> Result<IInstruction, ErrorCase>,
+                         blkOptimizer: IIRBlockOptimizable | null) =
   let irBuilder = ArchSupport.createBuilder hdl.ISA hdl.RegisterFactory
+
+  /// The instructions that the scans parsed, kept so that a scan parses none
+  /// of them twice until the function is done. Only ScanBBLs adds to it, and a
+  /// release swaps it for an empty one instead of clearing it, as readers may
+  /// be looking it up meanwhile.
+  let mutable parsed = Dictionary<Addr, IInstruction>()
 
   /// Inter-instruction (i.e., disassembly level) leaders.
   let interLeaders = SortedSet<Addr>()
@@ -81,8 +87,29 @@ type BBLFactory(hdl: BinHandle,
             builder.Stream.InstructionAddress <- ins.Address
             ins.Translate builder |> blkOptimizer.Optimize) }
 
+  /// Finds the instruction at the given address among those that the scans
+  /// parsed, or parses it and keeps it for the scans to come.
+  let findInstruction addr =
+    match parsed.TryGetValue addr with
+    | true, ins ->
+      Ok ins
+    | false, _ ->
+      match parse addr with
+      | Ok ins ->
+        parsed[addr] <- ins
+        Ok ins
+      | Error e ->
+        Error e
+
+  /// Finds the instruction at the given address among those that the scans
+  /// parsed, or parses it without keeping it, as only scans add to them.
+  let peekInstruction addr =
+    match parsed.TryGetValue addr with
+    | true, ins -> Ok ins
+    | false, _ -> parse addr
+
   let rec parseBlock (blocks: List<_>) acc insCount addr leader prev =
-    match (instrs: InstructionCollection).TryFind addr with
+    match findInstruction addr with
     | Ok ins ->
       let nextAddr = addr + uint64 ins.Length
       if ins.IsTerminator prev || interLeaders.Contains nextAddr then
@@ -427,16 +454,29 @@ type BBLFactory(hdl: BinHandle,
         ()
     Ok dividedEdges
 
+  /// Creates a factory that takes the instructions from the given collection.
+  new(hdl, instrs: InstructionCollection, blkOptimizer) =
+    BBLFactory(hdl, instrs.TryFind, blkOptimizer)
+
   /// Creates a factory that lifts basic blocks without optimizing their IR.
-  new(hdl: BinHandle, instrs) = BBLFactory(hdl, instrs, null)
+  new(hdl: BinHandle, instrs: InstructionCollection) =
+    BBLFactory(hdl, instrs, null)
 
   /// Returns the number of BBLs in the factory.
   member _.Count with get() = bbls.Count
+
+  /// Gets how many of the instructions that the scans parsed the factory
+  /// keeps.
+  member internal _.ParsedInstructionCount with get() = parsed.Count
 
   /// Releases the statements of every BBL in the factory, which lifting their
   /// instructions again gives back once they are asked for.
   member _.ReleaseStatements() =
     for bbl in bbls.Values do bbl.ReleaseStatements()
+
+  /// Forgets the instructions that the scans parsed. The BBLs keep their own,
+  /// and a scan parses again those it needs.
+  member internal _.ReleaseInstructions() = parsed <- Dictionary()
 
   /// Scans all directly reachable intra-procedural BBLs from the given
   /// addresses. This function does not handle indirect branches nor call
@@ -460,23 +500,23 @@ type BBLFactory(hdl: BinHandle,
   /// useful when we want to check if an arbitrary address contains a meaningful
   /// BBL without affecting the BBLFactory state.
   member _.PeekBBL(addr) =
-    let rec parse acc addr prevIns =
-      match instrs.TryFind addr with
+    let rec peek acc addr prevIns =
+      match peekInstruction addr with
       | Ok ins ->
         let nextAddr = addr + uint64 ins.Length
         if ins.IsTerminator prevIns then Ok(List.rev (ins :: acc))
-        else parse (ins :: acc) nextAddr ins
+        else peek (ins :: acc) nextAddr ins
       | Error _ ->
 #if CFGDEBUG
         dbglog ManagerTid (nameof BBLFactory)
         <| $"Failed to parse instruction at {addr:x}"
 #endif
         Error(List.rev acc)
-    parse [] addr null
+    peek [] addr null
 
   /// Peeks at the instruction at the given address without making a BBL of it,
-  /// parsing it if no one has yet.
-  member _.PeekInstruction(addr) = instrs.TryFind addr
+  /// parsing it unless a scan has.
+  member _.PeekInstruction(addr) = peekInstruction addr
 
   /// Checks if there is a BBL at the given program point.
   member _.Contains(ppoint: ProgramPoint) = bbls.ContainsKey ppoint

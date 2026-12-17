@@ -437,14 +437,16 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     this.ExitDefs <- [||]
 
   /// Releases what the recovery of this function needs only while it is in
-  /// progress, the statements of its BBLs and the states of its analyses,
-  /// which come back once they are asked for. A recovery of a big binary
-  /// otherwise holds those of every function at once.
+  /// progress, the statements of its BBLs, the instructions that its scans
+  /// parsed, and the states of its analyses, which come back once they are
+  /// asked for. A recovery of a big binary otherwise holds those of every
+  /// function at once.
   member internal _.ReleaseRecoveryState() =
     cp.State.Release()
     uva.State.Release()
     releasedAnalyses <- true
     bblFactory.ReleaseStatements()
+    bblFactory.ReleaseInstructions()
     for v in cfg.Vertices do v.VData.ReleaseStatements()
 
   /// Scans basic blocks starting from the given entry points. By discovering
