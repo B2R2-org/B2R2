@@ -375,6 +375,24 @@ type BinaryBrewTests() =
     let actual = jmptbl.NumEntries, jumpTargets fn jmptbl
     Assert.AreEqual<int * Addr list>(expected, actual)
 
+  /// Checks that a function lets go of the statements of its blocks once it
+  /// is done, as a recovery of a big binary otherwise holds those of every
+  /// function at once, and that its blocks give them back when asked.
+  [<TestMethod>]
+  member _.``BinaryBrew releases the statements of done functions``() =
+    let blocks =
+      (recoverFunctions "elf_x64_jmptbl").Sequence
+      |> Seq.filter (fun fn -> not fn.IsExternal)
+      |> Seq.collect (fun fn -> fn.CFG.Vertices)
+      |> Seq.map _.VData
+      |> Seq.filter (fun blk -> not blk.Internals.IsAbstract)
+      |> Seq.toList
+    Assert.AreNotEqual<int>(0, blocks.Length)
+    Assert.AreEqual<bool>(false, blocks |> List.exists _.HoldsStatements)
+    for blk in blocks do
+      Assert.AreNotEqual<int>(0, blk.Internals.LiftedInstructions.Length)
+    Assert.AreEqual<bool>(true, blocks |> List.forall _.HoldsStatements)
+
   [<TestMethod>]
   [<Timeout(10000)>]
   member _.``BinaryBrew reads a jump table past holes at the next function``() =

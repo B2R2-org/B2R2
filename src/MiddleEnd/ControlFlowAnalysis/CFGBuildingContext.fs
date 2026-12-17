@@ -48,6 +48,21 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
 
   let uva = UntouchedValueAnalysis(hdl, cfg.Vertices)
 
+  /// Tells whether the states of the analyses are released, which the next
+  /// access to them brings back.
+  let mutable releasedAnalyses = false
+
+  /// Brings back the states of the analyses once they are released, marking
+  /// every vertex pending, from which they compute again once asked to.
+  let restoreAnalyses () =
+    if releasedAnalyses then
+      releasedAnalyses <- false
+      for v in cfg.Vertices do
+        cp.State.MarkVertexAsPending v
+        uva.State.MarkVertexAsPending v
+    else
+      ()
+
   let mutable noretStatus = UnknownNoRet
 
   let jmptblRecoveryStatus = Stack<Addr * int>()
@@ -155,11 +170,17 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
 
   /// Constant propagation analyzer that is used to incrementally update
   /// the dataflow state of the CFG as we recover it.
-  member _.CP with get() = cp
+  member _.CP
+    with get() =
+      restoreAnalyses ()
+      cp
 
   /// Untouched value analysis that the non-returning analysis uses to
   /// incrementally update the dataflow state of the CFG as we recover it.
-  member internal _.UVA with get() = uva
+  member internal _.UVA
+    with get() =
+      restoreAnalyses ()
+      uva
 
   /// The basic block factory.
   member _.BBLFactory with get(): BBLFactory = bblFactory
@@ -390,8 +411,9 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   member internal this.Reset() =
     this.Vertices.Clear()
     this.CFG <- LowUIRCFG.create this.CFG.ImplementationType
-    this.CP.State.Reset()
-    this.UVA.State.Reset()
+    cp.State.Reset()
+    uva.State.Reset()
+    releasedAnalyses <- false
     (* N.B. We should keep the value of `NonReturningStatus` (i.e., leave the
        below line commented out) because we should be able to compare the
        difference before/after rebuilding the CFG. *)
@@ -413,6 +435,17 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     this.BlocksPastBoundary.Clear()
     this.UnwindingBytes <- 0
     this.ExitDefs <- [||]
+
+  /// Releases what the recovery of this function needs only while it is in
+  /// progress, the statements of its BBLs and the states of its analyses,
+  /// which come back once they are asked for. A recovery of a big binary
+  /// otherwise holds those of every function at once.
+  member internal _.ReleaseRecoveryState() =
+    cp.State.Release()
+    uva.State.Release()
+    releasedAnalyses <- true
+    bblFactory.ReleaseStatements()
+    for v in cfg.Vertices do v.VData.ReleaseStatements()
 
   /// Scans basic blocks starting from the given entry points. By discovering
   /// new basic blocks, existing blocks can be divided into multiple blocks, in

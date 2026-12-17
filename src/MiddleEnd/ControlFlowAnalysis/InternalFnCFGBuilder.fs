@@ -180,6 +180,7 @@ type internal InternalFnCFGBuilder<'FnCtx, 'GlCtx>
       assert (state = Verifying)
       state <- Finished
       calleeInfo <- ctx.ToCalleeInfo()
+      ctx.ReleaseRecoveryState()
 
     member _.ReInitialize() =
       assert (state = Finished || state = ForceFinished)
