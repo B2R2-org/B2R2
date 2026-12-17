@@ -104,15 +104,18 @@ type FunctionSummarizer<'FnCtx, 'GlCtx>() =
     Intel.Register.toRegID register
     |> hdl.RegisterFactory.GetRegVar
 
+  /// Finds the register that an x86 thunk reading the PC loads the return
+  /// address into: mov reg, [esp]; ret. A function too short for it may end
+  /// the bytes of the binary, so that reading as much there fails.
   let tryFindLiveRegFromGetPCThunk (hdl: BinHandle) (addr: Addr) =
-    match hdl.ReadUInt(addr, 4) with
-    | 0xc324048bUL -> Some(toRegExpr hdl Intel.Register.EAX)
-    | 0xc3241c8bUL -> Some(toRegExpr hdl Intel.Register.EBX)
-    | 0xc3240c8bUL -> Some(toRegExpr hdl Intel.Register.ECX)
-    | 0xc324148bUL -> Some(toRegExpr hdl Intel.Register.EDX)
-    | 0xc324348bUL -> Some(toRegExpr hdl Intel.Register.ESI)
-    | 0xc3243c8bUL -> Some(toRegExpr hdl Intel.Register.EDI)
-    | 0xc3242c8bUL -> Some(toRegExpr hdl Intel.Register.EBP)
+    match hdl.TryReadUInt(addr, 4) with
+    | Ok 0xc324048bUL -> Some(toRegExpr hdl Intel.Register.EAX)
+    | Ok 0xc3241c8bUL -> Some(toRegExpr hdl Intel.Register.EBX)
+    | Ok 0xc3240c8bUL -> Some(toRegExpr hdl Intel.Register.ECX)
+    | Ok 0xc324148bUL -> Some(toRegExpr hdl Intel.Register.EDX)
+    | Ok 0xc324348bUL -> Some(toRegExpr hdl Intel.Register.ESI)
+    | Ok 0xc3243c8bUL -> Some(toRegExpr hdl Intel.Register.EDI)
+    | Ok 0xc3242c8bUL -> Some(toRegExpr hdl Intel.Register.EBP)
     | _ -> None
 
   let genFreshStackVarExpr hdl =

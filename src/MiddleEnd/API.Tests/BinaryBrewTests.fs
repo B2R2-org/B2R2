@@ -962,6 +962,16 @@ type BinaryBrewTests() =
     Assert.AreEqual<CFGEdgeKind list>([ InterJmpEdge ], edgesFrom fns[0UL] 0UL)
 
   [<TestMethod>]
+  member _.``BinaryBrew calls a function shorter than a PC thunk``() =
+    (* call 0x20; ret; int3 x 26; ret. The callee ends the image, too short to
+       read as a thunk that reads the PC, mov reg, [esp]; ret. *)
+    let padding = String.replicate 26 "cc"
+    let code = ByteArray.ofHexString ("e81b000000c3" + padding + "c3")
+    let fns = BinaryBrew(BinHandle.LoadRawImage(code, ISA "x86")).Functions
+    let addrs = fns.Addresses |> Seq.sort |> Seq.toArray
+    CollectionAssert.AreEqual([| 0x0UL; 0x20UL |], addrs)
+
+  [<TestMethod>]
   member _.``BinaryBrew goes on past no breakpoint``() =
     (* MSVC lays int3 right past a call that never returns, and the data of a
        jump table may follow, which no code reaches. *)
