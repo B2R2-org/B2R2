@@ -89,6 +89,21 @@ type BBLCutTests() =
     Assert.AreEqual<bool>(true, (before = List.map stmtsOf pps))
     Assert.AreEqual<bool>(true, latter.HoldsStatements)
 
+  /// Checks that a released block tells its terminator without lifting its
+  /// instructions again, as the recovery asks every block of every function
+  /// for it once all of them are done.
+  [<TestMethod>]
+  member _.``BBL Terminator After Release Test``() =
+    let bblFactory = BBLFactory(hdl, instrs)
+    scanBBLs bblFactory [| 0x0UL; 0x1UL |]
+    let pps = [ ProgramPoint(0x0UL, 0); ProgramPoint(0x1UL, 0) ]
+    let bbls = pps |> List.map bblFactory.Find
+    let before = bbls |> List.map _.Internals.Terminator
+    bblFactory.ReleaseStatements()
+    let after = bbls |> List.map _.Internals.Terminator
+    Assert.AreEqual<Stmt list>(before, after)
+    Assert.AreEqual<bool>(false, bbls |> List.exists _.HoldsStatements)
+
   /// Checks that a released block gets back the labels that it had. The s390
   /// lifter makes those of MOVE LONG EXTENDED before it marks where the
   /// instruction starts, so they took the address of the instruction lifted

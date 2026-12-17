@@ -68,6 +68,10 @@ type LowUIRBasicBlock internal(pp, summary, liftedInss, lblMap, replay) =
   /// Lifted instructions of the block, or null once it releases them.
   let mutable lifted: LiftedInstruction[] | null = liftedInss
 
+  /// Terminator of the block, which it keeps once it releases the statements,
+  /// as the recovery asks every block of every function for it.
+  let mutable terminator: Stmt | null = null
+
   /// Lifts the instructions of the block again and takes the statements that
   /// the block holds of each.
   let replayStatements (r: Replay) =
@@ -131,6 +135,20 @@ type LowUIRBasicBlock internal(pp, summary, liftedInss, lblMap, replay) =
     | SideEffect(Effect = Interrupt _) -> true
     | _ -> false
 
+  /// Picks the terminator out of the given last statements of a block: the
+  /// one that ends its flow, or the last one if none or several do.
+  let pickTerminator (stmts: Stmt[]) =
+    stmts
+    |> Array.filter isTerminatingStmt
+    |> Array.tryExactlyOne
+    |> Option.defaultValue stmts[stmts.Length - 1]
+
+  /// Finds the terminator among the statements of the last of the given
+  /// lifted instructions.
+  let terminatorOf (liftedInss: LiftedInstruction[]) =
+    let stmts = liftedInss[liftedInss.Length - 1].Stmts
+    pickTerminator stmts[stmts.Length - 2..]
+
   let rec isSemanticallyNop (stmts: Stmt[]) len idx =
     if idx < len then
       match stmts[idx] with
@@ -189,15 +207,20 @@ type LowUIRBasicBlock internal(pp, summary, liftedInss, lblMap, replay) =
     LowUIRBasicBlock(pp, Some summary, [||], empty, ValueNone)
 
   /// Releases the statements of the instructions of the block, which lifting
-  /// the instructions again gives back once they are asked for. A block that
-  /// cannot lift them again, such as an abstract one, keeps them.
+  /// the instructions again gives back once they are asked for, all but the
+  /// terminator, which the block keeps. A block that cannot lift them again,
+  /// such as an abstract one, keeps them.
   member _.ReleaseStatements() =
-    if replay.IsSome then
+    match Volatile.Read &lifted with
+    | null ->
+      ()
+    | arr when replay.IsSome ->
 #if DEBUG
       assertReplayable ()
 #endif
+      terminator <- terminatorOf arr
       Volatile.Write(&lifted, null)
-    else
+    | _ ->
       ()
 
   /// Cuts the basic block at the given address and returns the two new basic
@@ -255,17 +278,12 @@ type LowUIRBasicBlock internal(pp, summary, liftedInss, lblMap, replay) =
       assert ((Option.isNone summary && not <| Array.isEmpty instrs)
            || (Option.isSome summary &&
                not <| Array.isEmpty summary.Value.Rundown))
-      let stmts =
-        if Option.isNone summary then
-          let liftedInss = materialize ()
-          let stmts = liftedInss[liftedInss.Length - 1].Stmts
-          stmts[stmts.Length - 2..]
-        else
-          summary.Value.Rundown
-      stmts
-      |> Array.filter isTerminatingStmt
-      |> Array.tryExactlyOne
-      |> Option.defaultValue stmts[stmts.Length - 1]
+      if Option.isSome summary then
+        pickTerminator summary.Value.Rundown
+      else
+        match Volatile.Read &lifted with
+        | null -> nonNull terminator
+        | liftedInss -> terminatorOf liftedInss
 
     member _.Instructions with get() = Array.copy instrs
 
