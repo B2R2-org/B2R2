@@ -124,11 +124,25 @@ type MutableDiGraph<'V, 'E when 'V: equality and 'E: equality>
     if succs[srcID].Count = 0 then exits.Add src |> ignore else ()
     edges.Remove(struct (srcID, dstID)) |> ignore
 
+  (* The edges of a vertex to go leave only the lists of its neighbors, as its
+     own lists go with it. Removing each edge from both lists instead would
+     walk the list of the vertex once for every edge, which costs the square
+     of the edges of a vertex that a hundred thousand others call. *)
   let removeVertex v =
     let v = findOwnVertex v
     let vid = v.ID
-    preds[vid] |> Seq.toArray |> Array.iter (fun e -> removeEdge e.First v)
-    succs[vid] |> Seq.toArray |> Array.iter (fun e -> removeEdge v e.Second)
+    for e in preds[vid] do
+      let src = e.First
+      if src.ID <> vid then
+        succs[src.ID].Remove e |> ignore
+        if succs[src.ID].Count = 0 then exits.Add src |> ignore else ()
+      else
+        ()
+      edges.Remove(struct (src.ID, vid)) |> ignore
+    for e in succs[vid] do
+      let dst = e.Second
+      if dst.ID <> vid then preds[dst.ID].Remove e |> ignore else ()
+      edges.Remove(struct (vid, dst.ID)) |> ignore
     vertices.Remove vid |> ignore
     preds.Remove vid |> ignore
     succs.Remove vid |> ignore
