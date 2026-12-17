@@ -50,3 +50,22 @@ and LiftedInstruction =
     Stmts: LowUIR.Stmt[]
     /// Corresponding BBL's address.
     BBLAddr: Addr }
+
+/// Represents where the counters of temporary variables and labels of a
+/// lifting stood right before it lifted an instruction, from which lifting
+/// the instruction again names its temporaries and labels as before.
+and [<Struct>] LiftingCounters =
+  { /// How many temporary variables the lifting had made.
+    TempVars: int
+    /// How many labels the lifting had made.
+    Labels: int }
+
+  override this.ToString() =
+    $"{nameof LiftingCounters}({this.TempVars}, {this.Labels})"
+
+/// Represents a lifter that lifts instructions again, giving each of them the
+/// statements that it got when it was first lifted.
+and ILiftingReplayable =
+  /// Lifts the given instructions again, each from the counters that its first
+  /// lifting started from.
+  abstract Replay: IInstruction[] * LiftingCounters[] -> LowUIR.Stmt[][]

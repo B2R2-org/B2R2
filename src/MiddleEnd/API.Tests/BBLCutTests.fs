@@ -68,3 +68,44 @@ type BBLCutTests() =
       Assert.AreEqual<bool>(true, latter.LabelMap.ContainsKey fLbl)
     | terminator ->
       Assert.Fail $"Unexpected terminator: {terminator}"
+
+  /// Checks that a factory gives back the statements of its blocks once it
+  /// drops them, by lifting their instructions again: here a cut leaves the
+  /// nop alone, and the labels of fptan split it into blocks of its own.
+  [<TestMethod>]
+  member _.``BBL Statements After Release Test``() =
+    let bblFactory = BBLFactory(hdl, instrs)
+    scanBBLs bblFactory [| 0x0UL |]
+    scanBBLs bblFactory [| 0x1UL |]
+    let latter = bblFactory.Find(ProgramPoint(0x1UL, 0))
+    let pps =
+      [ ProgramPoint(0x0UL, 0); ProgramPoint(0x1UL, 0) ]
+      @ List.ofSeq latter.LabelMap.Values
+    let stmtsOf pp =
+      (bblFactory.Find pp).Internals.LiftedInstructions |> Array.map _.Stmts
+    let before = List.map stmtsOf pps
+    bblFactory.ReleaseStatements()
+    Assert.AreEqual<bool>(false, latter.HoldsStatements)
+    Assert.AreEqual<bool>(true, (before = List.map stmtsOf pps))
+    Assert.AreEqual<bool>(true, latter.HoldsStatements)
+
+  /// Checks that a released block gets back the labels that it had. The s390
+  /// lifter makes those of MOVE LONG EXTENDED before it marks where the
+  /// instruction starts, so they took the address of the instruction lifted
+  /// before it, which lifting it alone again did not know.
+  [<TestMethod>]
+  member _.``BBL Labels After Release Test``() =
+    (* mvcle %r2, %r4, 0; br %r14 *)
+    let code = [| 0xa8uy; 0x24uy; 0x00uy; 0x00uy; 0x07uy; 0xfeuy |]
+    let isa = ISA(Architecture.S390, Endian.Big, WordSize.Bit32)
+    let hdl = BinHandle.LoadRawImage(code, isa)
+    let instrs = InstructionCollection(LinearSweepInstructionCollector hdl)
+    let bblFactory = BBLFactory(hdl, instrs)
+    scanBBLs bblFactory [| 0x0UL |]
+    let entry = bblFactory.Find(ProgramPoint(0x0UL, 0))
+    let pps = ProgramPoint(0x0UL, 0) :: List.ofSeq entry.LabelMap.Values
+    let stmtsOf pp =
+      (bblFactory.Find pp).Internals.LiftedInstructions |> Array.map _.Stmts
+    let before = List.map stmtsOf pps
+    bblFactory.ReleaseStatements()
+    Assert.AreEqual<bool>(true, (before = List.map stmtsOf pps))

@@ -67,6 +67,20 @@ type BBLFactory(hdl: BinHandle,
     else
       blkOptimizer
 
+  /// Lifts instructions again as liftAndFill first lifted them, each from the
+  /// counters that it recorded, so that a BBL can release its statements.
+  let replayer =
+    { new ILiftingReplayable with
+        member _.Replay(instrs, counters) =
+          let builder = ArchSupport.createBuilder hdl.ISA hdl.RegisterFactory
+          instrs
+          |> Array.mapi (fun i ins ->
+            let c = counters[i]
+            builder.BeginRegion()
+            builder.Stream.RewindCounters(c.TempVars, c.Labels)
+            builder.Stream.InstructionAddress <- ins.Address
+            ins.Translate builder |> blkOptimizer.Optimize) }
+
   let rec parseBlock (blocks: List<_>) acc insCount addr leader prev =
     match (instrs: InstructionCollection).TryFind addr with
     | Ok ins ->
@@ -169,12 +183,19 @@ type BBLFactory(hdl: BinHandle,
 #endif
 
   /// Lifts the given instructions and fills the array in reverse order, as the
-  /// given list is reversed.
-  let rec liftAndFill bblAddr (arr: LiftedInstruction[]) instrs ndx =
+  /// given list is reversed, noting the counters from which each is lifted.
+  let rec liftAndFill bblAddr (arr: LiftedInstruction[]) counters instrs ndx =
     match instrs with
     | ins :: tl ->
+      let stream = irBuilder.Stream
+      (counters: LiftingCounters[])[ndx] <-
+        { TempVars = stream.TempVarCount; Labels = stream.LabelCount }
+      (* A lifter may make labels before it marks the start of the instruction,
+         which then carry the address of the instruction lifted before, and a
+         replay lifts no instruction before. *)
+      stream.InstructionAddress <- (ins: IInstruction).Address
       let stmts =
-        (ins: IInstruction).Translate irBuilder
+        ins.Translate irBuilder
         |> blkOptimizer.Optimize
 #if DEBUG
       assert (hasProperISMark stmts)
@@ -182,7 +203,7 @@ type BBLFactory(hdl: BinHandle,
 #endif
       let liftedIns = { Original = ins; Stmts = stmts; BBLAddr = bblAddr }
       arr[ndx] <- liftedIns
-      liftAndFill bblAddr arr tl (ndx - 1)
+      liftAndFill bblAddr arr counters tl (ndx - 1)
     | [] ->
       arr
 
@@ -242,6 +263,14 @@ type BBLFactory(hdl: BinHandle,
       r[0] <- { r[0] with Stmts = r[0].Stmts[stmStartNdx..] }
       r
 
+  /// Takes the counters of the instructions that extractInstrs takes.
+  let extractCounters (counters: LiftingCounters[]) startNdxs endNdxs =
+    let insStartNdx = fst startNdxs
+    match endNdxs with
+    | Some(insEndNdx, 0) -> counters[insStartNdx..insEndNdx-1]
+    | Some(insEndNdx, _) -> counters[insStartNdx..insEndNdx]
+    | None -> counters[insStartNdx..]
+
   let rec extractLabelInfo (lblMap: Dictionary<_, _>) liftedIns insAddr ndx =
     match liftedIns.Stmts[ndx] with
     | IEMark _ ->
@@ -272,37 +301,46 @@ type BBLFactory(hdl: BinHandle,
     else
       ()
 
-  let addIRBBL liftedInss lblMap prevInsNdx prevStmtNdx endNdx =
-    let instrs = extractInstrs liftedInss (prevInsNdx, prevStmtNdx) endNdx
+  let addIRBBL liftedInss counters lblMap prevInsNdx prevStmtNdx endNdx =
+    let startNdxs = prevInsNdx, prevStmtNdx
+    let instrs = extractInstrs liftedInss startNdxs endNdx
+    let counters = extractCounters counters startNdxs endNdx
     let ppoint = ProgramPoint(instrs[0].Original.Address, prevStmtNdx)
     let lastIns = instrs[instrs.Length - 1]
     let lblMap = buildLabelMap lblMap lastIns
-    let bbl = LowUIRBasicBlock.CreateRegular(instrs, ppoint, lblMap)
+    let bbl =
+      LowUIRBasicBlock.CreateRegular(instrs, ppoint, lblMap, replayer, counters)
     if prevStmtNdx = 0 then addInterInstructionLeader ppoint.Address else ()
     addBBL ppoint bbl
 
-  let rec gatherIntraBBLs liftedInss lblMap prevInsNdx prevStmtNdx idxs =
+  /// Adds the BBLs that the given intra-instruction leaders end, each through
+  /// the given function, which adds the one between two leaders.
+  let rec gatherIntraBBLs addIRBBLBetween prevInsNdx prevStmtNdx idxs =
     match idxs with
     | (insNdx, stmtNdx) as endNdx :: tl ->
-      addIRBBL liftedInss lblMap prevInsNdx prevStmtNdx (Some endNdx)
-      gatherIntraBBLs liftedInss lblMap insNdx stmtNdx tl
+      addIRBBLBetween prevInsNdx prevStmtNdx (Some endNdx)
+      gatherIntraBBLs addIRBBLBetween insNdx stmtNdx tl
     | [] ->
-      addIRBBL liftedInss lblMap prevInsNdx prevStmtNdx None
+      addIRBBLBetween prevInsNdx prevStmtNdx None
 
   /// Lifts the block at the given leader, which becomes a leader only once it
   /// is lifted, as a scan skips a leader for the block that it stands for.
   let liftBlock leaderAddr instrs insCount =
     assert (insCount <> 0)
     let arr = Array.zeroCreate insCount
-    let arr = liftAndFill leaderAddr arr instrs (insCount - 1)
+    let counters = Array.zeroCreate insCount
+    let arr = liftAndFill leaderAddr arr counters instrs (insCount - 1)
     addInterInstructionLeader leaderAddr
     let struct (lblMap, intraLeaders) = scanIntraLeaders arr
     if intraLeaders.Count = 0 then
       let ppoint = ProgramPoint(leaderAddr, 0)
-      let bbl = LowUIRBasicBlock.CreateRegular(arr, ppoint)
+      let empty = ImmutableDictionary.Empty
+      let bbl =
+        LowUIRBasicBlock.CreateRegular(arr, ppoint, empty, replayer, counters)
       addBBL ppoint bbl
     else
-      gatherIntraBBLs arr lblMap 0 0 (Seq.toList intraLeaders)
+      let addIRBBLBetween = addIRBBL arr counters lblMap
+      gatherIntraBBLs addIRBBLBetween 0 0 (Seq.toList intraLeaders)
 
   let tryLiftBlock (leaderAddr, instrs, insCount) =
     try
@@ -334,8 +372,8 @@ type BBLFactory(hdl: BinHandle,
     candidates
 
   let isInstructionAddress (currentBBL: LowUIRBasicBlock) addr =
-    currentBBL.Internals.LiftedInstructions
-    |> Array.exists (fun lifted -> lifted.Original.Address = addr)
+    currentBBL.Internals.Instructions
+    |> Array.exists (fun ins -> ins.Address = addr)
 
   /// Finds a subsequent leader that lies on an instruction boundary within the
   /// current BBL.
@@ -394,6 +432,11 @@ type BBLFactory(hdl: BinHandle,
 
   /// Returns the number of BBLs in the factory.
   member _.Count with get() = bbls.Count
+
+  /// Releases the statements of every BBL in the factory, which lifting their
+  /// instructions again gives back once they are asked for.
+  member _.ReleaseStatements() =
+    for bbl in bbls.Values do bbl.ReleaseStatements()
 
   /// Scans all directly reachable intra-procedural BBLs from the given
   /// addresses. This function does not handle indirect branches nor call
