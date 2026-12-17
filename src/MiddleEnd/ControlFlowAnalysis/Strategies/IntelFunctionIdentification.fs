@@ -402,26 +402,42 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   let readsAt fn addr =
     (readOnce displacedByCFG readDisplacedAddresses fn).Contains addr
 
-  /// Finds where the function that follows the given one starts, if one does
-  /// past the int3 that MSVC pads functions with, right past the code that
-  /// the given one has built and its jump tables, which may lie past code
-  /// that it leaves out, or the code that a call that ends its code leaves
-  /// past it and never returns to, before the next entry, in code that no
-  /// function covers: the code there has to lie at a word boundary, as the
-  /// alignment of a function asks, start cleanly, hold no relocation, which
-  /// marks data among the code, and lie where no code of the given one may
-  /// reach or reads as data, and before none of its jump tables, which MSVC
-  /// lays past all of its code. The padding may run past the boundary that
-  /// the alignment asks for, as MSVC pads x64 code with up to six bytes more,
-  /// and code that ends aligned with sixteen bytes. Jump tables end the code
-  /// of their function as well as padding does, as MSVC lays them past all
-  /// of it, so none is needed past them, nor any alignment, as MSVC aligns
+  /// Tells whether the code at the given address, past the given blocks of
+  /// the given function and before the given next entry, may start the
+  /// function that follows: it holds no relocation, which marks data among
+  /// the code, lies where no code of the given function may reach or reads
+  /// as data, and before none of its jump tables, which MSVC lays past all of
+  /// its code, and starts cleanly.
+  let startsNextAt (fn: Function) own start next =
+    let isRelocated =
+      match file.Relocations with
+      | Some relocs -> relocs.IsRelocationAddr start
+      | None -> false
+    not isRelocated
+    && not (mayReach fn own start next)
+    && not (laysTablePast fn start next)
+    && startsCleanly start
+    && not (readsAt fn start)
+
+  /// Finds where the function that follows the given one may start, past the
+  /// int3 that MSVC pads functions with, right past the code that the given
+  /// one has built and its jump tables, which may lie past code that it
+  /// leaves out, or the code that a call that ends its code leaves past it
+  /// and never returns to, before the next entry: the code there has to lie
+  /// at a word boundary, as the alignment of a function asks, where a
+  /// function may start. The padding may run past the boundary that the
+  /// alignment asks for, as MSVC pads x64 code with up to six bytes more, and
+  /// code that ends aligned with sixteen bytes. Jump tables end the code of
+  /// their function as well as padding does, as MSVC lays them past all of
+  /// it, so none is needed past them, nor any alignment, as MSVC aligns
   /// nothing when it builds for size. So does a frame that ends right past
   /// the code where no other frame starts, as code that MSVC does not align
   /// may start right where the frame of the code before it ends, and a ret
   /// that ends the code, past which MSVC pads nothing when the code ends
-  /// aligned or when it aligns nothing.
-  let tryFindStartPast covered (fn: Function, next) =
+  /// aligned or when it aligns nothing. Returns the address with whether
+  /// startsNextAt holds there, which takes more and so waits to be asked, as
+  /// code that another function covers needs no answer.
+  let findCandidatePast (fn: Function, next) =
     match findOwnBlocks fn next with
     | [||] ->
       None
@@ -436,25 +452,31 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       let padStart =
         if tablesEnd > codeEnd then tablesEnd else skipDeadCode own codeEnd
       let start, padding = skipInt3 next padStart 0
-      let isRelocated () =
-        match file.Relocations with
-        | Some relocs -> relocs.IsRelocationAddr start
-        | None -> false
       let endsCode =
         padding > 0 || tablesEnd > codeEnd || frameEnds.Contains codeEnd
         || returnsAt own codeEnd
-      let isStart =
+      let isCandidate =
         endsCode
         && (padding = 0 || start % 4UL = 0UL)
         && start < next
         && isCodePointer start
-        && not (AddrRangeUnion.containsAddr start covered)
-        && not (isRelocated ())
-        && not (mayReach fn own start next)
-        && not (laysTablePast fn start next)
-        && startsCleanly start
-        && not (readsAt fn start)
-      if isStart then Some start else None
+      if isCandidate then Some(start, lazy (startsNextAt fn own start next))
+      else None
+
+  /// Where a function may start past each recovered one, by its CFG, with the
+  /// counts of its vertices and edges and the next entry, as finding it takes
+  /// every block of the function, while most functions stay the same from
+  /// round to round of identification.
+  let candidatesByCFG = ConditionalWeakTable<LowUIRCFG, _>()
+
+  /// Finds where the function that follows the given one starts, if one does,
+  /// where findCandidatePast finds and no function covers the code, which the
+  /// recovery of any function may change from round to round.
+  let tryFindStartPast covered fnAndNext =
+    readOnceUpTo candidatesByCFG findCandidatePast fnAndNext
+    |> Option.filter (fun (start, startsNext: Lazy<bool>) ->
+      not (AddrRangeUnion.containsAddr start covered) && startsNext.Value)
+    |> Option.map fst
 
   /// Finds where the functions that follow the given ones start, which covers
   /// functions that nothing calls or points to, such as dead code that a

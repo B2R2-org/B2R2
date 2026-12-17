@@ -47,6 +47,11 @@ type internal InternalFnCFGBuilder<'FnCtx, 'GlCtx>
 
   let mutable calleeInfo = CalleeInfo.Unknown
 
+  /// The function that the builder has made of what it built since it last
+  /// finished, as each round of identification asks every finished builder
+  /// for its function, while most stay the same from round to round.
+  let mutable finishedFunction: Function | null = null
+
   let managerChannel =
     { new IManagerAccessible<'FnCtx, 'GlCtx> with
         member _.StartBuilding(addr) = manager.Post <| StartBuilding addr
@@ -180,6 +185,7 @@ type internal InternalFnCFGBuilder<'FnCtx, 'GlCtx>
       assert (state = Verifying)
       state <- Finished
       calleeInfo <- ctx.ToCalleeInfo()
+      finishedFunction <- null
       ctx.ReleaseRecoveryState()
 
     member _.ReInitialize() =
@@ -194,18 +200,26 @@ type internal InternalFnCFGBuilder<'FnCtx, 'GlCtx>
 
     member _.Reset contexts =
       state <- Initialized
+      finishedFunction <- null
       ctx.Reset()
       contexts.ResetFunctionContext ctx.UserContext
 
     member _.ToFunction() =
       assert (state = Finished)
-      let jmptbls = Seq.toArray ctx.JumpTables.Values
-      Function(ctx.FunctionAddress,
-               ctx.FunctionName,
-               ctx.CFG,
-               ctx.NonReturningStatus,
-               ctx.IntraCallTable.Callees,
-               ctx.Callers,
-               jmptbls,
-               false,
-               ctx.References)
+      match finishedFunction with
+      | null ->
+        let jmptbls = Seq.toArray ctx.JumpTables.Values
+        let fn =
+          Function(ctx.FunctionAddress,
+                   ctx.FunctionName,
+                   ctx.CFG,
+                   ctx.NonReturningStatus,
+                   ctx.IntraCallTable.Callees,
+                   ctx.Callers,
+                   jmptbls,
+                   false,
+                   ctx.References)
+        finishedFunction <- fn
+        fn
+      | fn ->
+        fn

@@ -421,6 +421,28 @@ type BinaryBrewTests() =
       Assert.AreNotEqual<int>(0, factory.Count)
       Assert.AreEqual<int>(0, factory.ParsedInstructionCount)
 
+  /// Each round of identification asks every finished builder for its
+  /// function, which stays the same until the builder finishes again.
+  [<TestMethod>]
+  member _.``A finished builder makes its function once per finish``() =
+    let bytes = readZippedBinary "elf_x64_jmptbl"
+    let brew = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64"))
+    let isFinishedInternal (builder: ICFGBuildable<_, _>) =
+      builder.BuilderState = Finished && not builder.IsExternal
+    let builder =
+      brew.Builders.Values
+      |> Array.pick (function
+        | :? ICFGBuildable<DummyContext, DummyContext> as builder
+          when isFinishedInternal builder -> Some builder
+        | _ -> None)
+    let fn = builder.ToFunction()
+    Assert.AreSame(fn, builder.ToFunction())
+    builder.ReInitialize()
+    builder.Authorize()
+    builder.StartVerifying()
+    builder.Finalize()
+    Assert.AreNotSame(fn, builder.ToFunction())
+
   [<TestMethod>]
   [<Timeout(10000)>]
   member _.``BinaryBrew reads a jump table past holes at the next function``() =
@@ -962,6 +984,28 @@ type BinaryBrewTests() =
     let code = ByteArray.ofHexString ("ffe0" + padding + "b801000000c3")
     let fns = brewX86Uncovered code
     Assert.AreEqual<bool>(false, Seq.contains 0x10UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``Code past padding starts one once nothing covers it``() =
+    (* call 0x20; ret; int3 x 10; mov eax, 1; ret; int3 x 10, and at 0x20
+       mov eax, 1 and either a jump back to 0x10, which takes the code there
+       into its function, or a ret. The function at zero stays the same from
+       round to round of identification, while whether code covers 0x10 does
+       not. *)
+    let padding = String.replicate 10 "cc"
+    let brew tail =
+      let code = "e81b000000c3" + padding + "b801000000c3" + padding + tail
+      let hdl = BinHandle.LoadRawImage(ByteArray.ofHexString code, ISA "x86")
+      hdl, BinaryBrew(hdl).Functions
+    let hdl, covering = brew "b801000000ebe9"
+    let _, other = brew "b801000000c3"
+    let funcId =
+      IntelFunctionIdentification(hdl, ExceptionInfo hdl)
+      :> IIncrementalFunctionIdentifiable
+    let identifyWith (fns: FunctionCollection) =
+      funcId.IdentifyMore [| covering[0UL]; fns[0x20UL] |]
+    CollectionAssert.AreEqual(Array.empty<Addr>, identifyWith covering)
+    CollectionAssert.AreEqual([| 0x10UL |], identifyWith other)
 
   [<TestMethod>]
   member _.``An ELF image whose frames cover its code keeps its own``() =
