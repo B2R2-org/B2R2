@@ -530,6 +530,19 @@ type BasicTests() =
 
   [<TestMethod>]
   [<DynamicData(nameof BasicTests.GraphTypes)>]
+  member _.``Removal Adjacency Order Test``(t) =
+    let g, vmap = digraph1 t
+    (* Removing an edge or a vertex leaves the other edges of each vertex in
+       the order that they came in, which is what a traversal follows. *)
+    let dataOf (vs: IVertex<int>[]) = vs |> Array.map _.VData
+    g.RemoveEdge(vmap[2], vmap[4])
+    CollectionAssert.AreEqual([| 3; 6 |], dataOf (g.GetSuccs vmap[2]))
+    g.RemoveVertex vmap[3]
+    CollectionAssert.AreEqual([| 6 |], dataOf (g.GetSuccs vmap[2]))
+    CollectionAssert.AreEqual([| 4 |], dataOf (g.GetPreds vmap[5]))
+
+  [<TestMethod>]
+  [<DynamicData(nameof BasicTests.GraphTypes)>]
   member _.``Reverse Dummy Test``(t) =
     let g = emptyDigraph t
     let v1 = g.AddVertex 1

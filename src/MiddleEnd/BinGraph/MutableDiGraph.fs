@@ -24,26 +24,97 @@
 
 namespace B2R2.MiddleEnd.BinGraph
 
+open System
 open System.Collections.Generic
+
+/// Represents a vertex of a mutable graph, which holds the edges into and out
+/// of it, in the order that the graph added them, so that the graph needs no
+/// table of them by vertex. A CFG of a big binary has millions of vertices,
+/// most with an edge or two either way, for which such a table and the lists
+/// that it holds would cost several times the edges themselves.
+type internal AdjacentVertex<'V, 'E when 'V: equality and 'E: equality>
+  (id, data: VertexData<'V> | null) =
+  inherit Vertex<'V>(id, data)
+
+  let mutable preds = Array.Empty<Edge<'V, 'E>>()
+
+  let mutable predCount = 0
+
+  let mutable succs = Array.Empty<Edge<'V, 'E>>()
+
+  let mutable succCount = 0
+
+  /// Appends the edge to the given edges, of which the first count are in
+  /// use, growing them by one up to two edges, and twofold past.
+  static let append (edges: Edge<'V, 'E>[]) count edge =
+    let edges =
+      if count < edges.Length then
+        edges
+      else
+        let size = if count < 2 then count + 1 else count * 2
+        let grown = Array.zeroCreate size
+        Array.blit edges 0 grown 0 count
+        grown
+    edges[count] <- edge
+    edges
+
+  /// Removes the edges that the predicate answers true for from the given
+  /// edges, of which the first count are in use, keeping the order of the
+  /// rest, and returns how many remain.
+  static let removeWhere (edges: Edge<'V, 'E>[]) count pred =
+    let mutable kept = 0
+    for i in 0 .. count - 1 do
+      let e = edges[i]
+      if pred e then
+        ()
+      else
+        edges[kept] <- e
+        kept <- kept + 1
+    Array.fill edges kept (count - kept) Unchecked.defaultof<_>
+    kept
+
+  /// Gets the edges into this vertex, of which the first PredCount are in use.
+  member _.Preds with get() = preds
+
+  /// Gets how many edges come into this vertex.
+  member _.PredCount with get() = predCount
+
+  /// Gets the edges out of this vertex, of which the first SuccCount are in
+  /// use.
+  member _.Succs with get() = succs
+
+  /// Gets how many edges go out of this vertex.
+  member _.SuccCount with get() = succCount
+
+  /// Adds the given edge into this vertex.
+  member _.AddPred edge =
+    preds <- append preds predCount edge
+    predCount <- predCount + 1
+
+  /// Adds the given edge out of this vertex.
+  member _.AddSucc edge =
+    succs <- append succs succCount edge
+    succCount <- succCount + 1
+
+  /// Removes the edges into this vertex that the predicate answers true for.
+  member _.RemovePreds pred =
+    predCount <- removeWhere preds predCount pred
+
+  /// Removes the edges out of this vertex that the predicate answers true for.
+  member _.RemoveSuccs pred =
+    succCount <- removeWhere succs succCount pred
 
 /// Represents a directed graph that is modified in place, keeping its state
 /// in hash tables of its own.
 type MutableDiGraph<'V, 'E when 'V: equality and 'E: equality>
   private(initialID: VertexID) =
 
-  let vertices = Dictionary<VertexID, IVertex<'V>>()
+  let vertices = Dictionary<VertexID, AdjacentVertex<'V, 'E>>()
 
   (* The key is a struct tuple, for a reference tuple would put one allocation
      on every lookup, and looking an edge up is what most of the modifying
      operations start with. *)
   let edges = Dictionary<struct (VertexID * VertexID), Edge<'V, 'E>>()
-
-  (* The adjacency lists hold the edges rather than their far endpoints, which
-     is what lets the edges of a vertex be handed out without a lookup of
-     their own, and is what the persistent graph holds, too. *)
-  let preds = Dictionary<VertexID, List<Edge<'V, 'E>>>()
-
-  let succs = Dictionary<VertexID, List<Edge<'V, 'E>>>()
 
   let exits = HashSet<IVertex<'V>>()
 
@@ -51,26 +122,33 @@ type MutableDiGraph<'V, 'E when 'V: equality and 'E: equality>
 
   let roots = List<IVertex<'V>>()
 
-  (* Reading the endpoints out of an adjacency list one by one is what keeps
-     an accessor to the single allocation of its result; mapping over the list
-     would add one more. *)
-  let toSrcArray (es: List<Edge<'V, 'E>>) =
-    let arr = Array.zeroCreate es.Count
-    for i in 0 .. es.Count - 1 do arr[i] <- es[i].First
+  (* The adjacency lists of a vertex hold the edges rather than their far
+     endpoints, which is what lets the edges of a vertex be handed out without
+     a lookup of their own, and is what the persistent graph holds, too.
+     Reading the endpoints out of them one by one is what keeps an accessor to
+     the single allocation of its result; mapping over them would add one
+     more. *)
+  let toSrcArray (v: AdjacentVertex<'V, 'E>) =
+    let arr = Array.zeroCreate v.PredCount
+    let preds = v.Preds
+    for i in 0 .. v.PredCount - 1 do arr[i] <- preds[i].First
     arr
 
-  let toDstArray (es: List<Edge<'V, 'E>>) =
-    let arr = Array.zeroCreate es.Count
-    for i in 0 .. es.Count - 1 do arr[i] <- es[i].Second
+  let toDstArray (v: AdjacentVertex<'V, 'E>) =
+    let arr = Array.zeroCreate v.SuccCount
+    let succs = v.Succs
+    for i in 0 .. v.SuccCount - 1 do arr[i] <- succs[i].Second
     arr
 
   (* A vertex belongs to this graph only when it is the very object we store
      for its ID. Comparing IDs is not enough, because a vertex of another
      graph can carry an ID we also use. *)
-  let isOwnVertex (v: IVertex<'V>) =
+  let tryFindOwn (v: IVertex<'V>): AdjacentVertex<'V, 'E> | null =
     match vertices.TryGetValue v.ID with
-    | true, v' -> obj.ReferenceEquals(v', v)
-    | false, _ -> false
+    | true, v' when obj.ReferenceEquals(v', v) -> v'
+    | _ -> null
+
+  let isOwnVertex v = not (isNull (tryFindOwn v))
 
   (* An edge is this graph's own only when its endpoints are the very objects
      the given ones are, for the same reason. *)
@@ -79,17 +157,20 @@ type MutableDiGraph<'V, 'E when 'V: equality and 'E: equality>
     && obj.ReferenceEquals(edge.Second, dst)
 
   let findOwnVertex (v: IVertex<'V>) =
-    if isOwnVertex v then vertices[v.ID]
-    else GraphUtils.raiseVertexNotFoundByID v.ID
+    match tryFindOwn v with
+    | null -> GraphUtils.raiseVertexNotFoundByID v.ID
+    | own -> own
+
+  (* An edge of this graph joins vertices of its own, so either end is the
+     object the graph made for it. *)
+  let ownEnd (v: IVertex<'V>) = v :?> AdjacentVertex<'V, 'E>
 
   let addVertex (data: VertexData<'V>) (vid: VertexID) =
-    let v = Vertex(vid, data) :> IVertex<'V>
+    let v = AdjacentVertex<'V, 'E>(vid, data)
     if roots.Count = 0 then roots.Add v else ()
     vertices.Add(vid, v) |> ignore
-    preds.Add(vid, List())
-    succs.Add(vid, List())
     exits.Add v |> ignore
-    v
+    v :> IVertex<'V>
 
   let addVertexWithData (data: VertexData<'V>) =
     id <- id + 1
@@ -110,8 +191,8 @@ type MutableDiGraph<'V, 'E when 'V: equality and 'E: equality>
     else
       let edge = Edge(src, dst, label, hasLabel)
       edges[key] <- edge
-      succs[src.ID].Add edge
-      preds[dst.ID].Add edge
+      src.AddSucc edge
+      dst.AddPred edge
       exits.Remove src |> ignore
 
   let removeEdge (src: IVertex<'V>) (dst: IVertex<'V>) =
@@ -119,9 +200,9 @@ type MutableDiGraph<'V, 'E when 'V: equality and 'E: equality>
     let dst = findOwnVertex dst
     let srcID = src.ID
     let dstID = dst.ID
-    succs[srcID].RemoveAll(fun e -> e.Second.ID = dstID) |> ignore
-    preds[dstID].RemoveAll(fun e -> e.First.ID = srcID) |> ignore
-    if succs[srcID].Count = 0 then exits.Add src |> ignore else ()
+    src.RemoveSuccs(fun e -> e.Second.ID = dstID)
+    dst.RemovePreds(fun e -> e.First.ID = srcID)
+    if src.SuccCount = 0 then exits.Add src |> ignore else ()
     edges.Remove(struct (srcID, dstID)) |> ignore
 
   (* The edges of a vertex to go leave only the lists of its neighbors, as its
@@ -131,21 +212,19 @@ type MutableDiGraph<'V, 'E when 'V: equality and 'E: equality>
   let removeVertex v =
     let v = findOwnVertex v
     let vid = v.ID
-    for e in preds[vid] do
-      let src = e.First
+    for i in 0 .. v.PredCount - 1 do
+      let src = ownEnd v.Preds[i].First
       if src.ID <> vid then
-        succs[src.ID].Remove e |> ignore
-        if succs[src.ID].Count = 0 then exits.Add src |> ignore else ()
+        src.RemoveSuccs(fun e -> e.Second.ID = vid)
+        if src.SuccCount = 0 then exits.Add src |> ignore else ()
       else
         ()
       edges.Remove(struct (src.ID, vid)) |> ignore
-    for e in succs[vid] do
-      let dst = e.Second
-      if dst.ID <> vid then preds[dst.ID].Remove e |> ignore else ()
+    for i in 0 .. v.SuccCount - 1 do
+      let dst = ownEnd v.Succs[i].Second
+      if dst.ID <> vid then dst.RemovePreds(fun e -> e.First.ID = vid) else ()
       edges.Remove(struct (vid, dst.ID)) |> ignore
     vertices.Remove vid |> ignore
-    preds.Remove vid |> ignore
-    succs.Remove vid |> ignore
     exits.Remove v |> ignore
     roots.Remove v |> ignore
 
@@ -154,18 +233,30 @@ type MutableDiGraph<'V, 'E when 'V: equality and 'E: equality>
     if roots.Contains v then () else roots.Add v
 
   let setRoots vs =
-    let vs = vs |> Seq.map findOwnVertex |> Seq.toArray
+    let vs =
+      vs |> Seq.map (fun v -> findOwnVertex v :> IVertex<'V>) |> Seq.toArray
     roots.Clear()
     roots.AddRange vs
 
-  let tryFindVertexBy fn = vertices.Values |> Seq.tryFind fn
+  let tryFindVertexBy fn =
+    vertices.Values
+    |> Seq.tryFind (fun v -> fn (v :> IVertex<'V>))
+    |> Option.map (fun v -> v :> IVertex<'V>)
+
+  let toVertexArray () =
+    let arr = Array.zeroCreate vertices.Count
+    let mutable i = 0
+    for v in vertices.Values do
+      arr[i] <- v :> IVertex<'V>
+      i <- i + 1
+    arr
 
   let clone () =
     let g = MutableDiGraph<'V, 'E>(id)
     let ig = g :> IMutableDiGraph<'V, 'E>
     for v in vertices.Values do ig.AddVertexCopy v |> ignore
     for e in edges.Values do g.CopyEdgeFrom e
-    for KeyValue(vid, ss) in succs do g.CopyAdjacencyOrder(vid, ss, preds[vid])
+    for v in vertices.Values do g.CopyAdjacencyOrder v
     g.CopyRootsFrom roots
     g
 
@@ -189,14 +280,14 @@ type MutableDiGraph<'V, 'E when 'V: equality and 'E: equality>
   /// this graph holds no such vertex.
   member _.FindVertexByID(vid) =
     match vertices.TryGetValue vid with
-    | true, v -> v
+    | true, v -> v :> IVertex<'V>
     | false, _ -> GraphUtils.raiseVertexNotFoundByID vid
 
   /// Finds the vertex of the given ID, answering None when this graph holds no
   /// such vertex.
   member _.TryFindVertexByID(vid) =
     match vertices.TryGetValue vid with
-    | true, v -> Some v
+    | true, v -> Some(v :> IVertex<'V>)
     | false, _ -> None
 
   /// Adds a copy of the given edge, keeping the absence of its label.
@@ -205,16 +296,18 @@ type MutableDiGraph<'V, 'E when 'V: equality and 'E: equality>
     let dst = vertices[e.Second.ID]
     addEdge src dst e.RawLabel e.HasLabel
 
-  /// Rewrites the adjacency lists of the given vertex to follow the order of
-  /// the given ones. Copying the edges above adds them in whatever order the
-  /// edge table hands them out, which is not the order the original was built
-  /// in, and adjacency order is what a traversal order follows.
-  member private _.CopyAdjacencyOrder(vid, ss: List<Edge<'V, 'E>>, ps) =
-    let reorder (dst: List<Edge<'V, 'E>>) (src: List<Edge<'V, 'E>>) =
-      dst.Clear()
-      for e in src do dst.Add edges[struct (e.First.ID, e.Second.ID)]
-    reorder succs[vid] ss
-    reorder preds[vid] ps
+  /// Rewrites the adjacency lists of the copy of the given vertex to follow
+  /// the order of its own. Copying the edges above adds them in whatever order
+  /// the edge table hands them out, which is not the order the original was
+  /// built in, and adjacency order is what a traversal order follows.
+  member private _.CopyAdjacencyOrder(orig: AdjacentVertex<'V, 'E>) =
+    let copy = vertices[orig.ID]
+    let reorder (dst: Edge<'V, 'E>[]) (src: Edge<'V, 'E>[]) count =
+      for i in 0 .. count - 1 do
+        let e = src[i]
+        dst[i] <- edges[struct (e.First.ID, e.Second.ID)]
+    reorder copy.Succs orig.Succs orig.SuccCount
+    reorder copy.Preds orig.Preds orig.PredCount
 
   /// Replaces the roots of this graph with the ones matching the given.
   member private _.CopyRootsFrom(rs: List<IVertex<'V>>) =
@@ -226,7 +319,7 @@ type MutableDiGraph<'V, 'E when 'V: equality and 'E: equality>
 
     member _.EdgeCount with get() = edges.Count
 
-    member _.Vertices with get() = GraphUtils.toArray vertices.Values
+    member _.Vertices with get() = toVertexArray ()
 
     member _.Edges with get() = GraphUtils.toArray edges.Values
 
@@ -268,16 +361,24 @@ type MutableDiGraph<'V, 'E when 'V: equality and 'E: equality>
       | _ -> None
 
     member _.GetPreds(v: IVertex<'V>) =
-      if isOwnVertex v then toSrcArray preds[v.ID] else [||]
+      match tryFindOwn v with
+      | null -> [||]
+      | own -> toSrcArray own
 
     member _.GetPredEdges(v: IVertex<'V>) =
-      if isOwnVertex v then GraphUtils.toArray preds[v.ID] else [||]
+      match tryFindOwn v with
+      | null -> [||]
+      | own -> Array.sub own.Preds 0 own.PredCount
 
     member _.GetSuccs(v: IVertex<'V>) =
-      if isOwnVertex v then toDstArray succs[v.ID] else [||]
+      match tryFindOwn v with
+      | null -> [||]
+      | own -> toDstArray own
 
     member _.GetSuccEdges(v: IVertex<'V>) =
-      if isOwnVertex v then GraphUtils.toArray succs[v.ID] else [||]
+      match tryFindOwn v with
+      | null -> [||]
+      | own -> Array.sub own.Succs 0 own.SuccCount
 
     member this.Reverse vs = ReversedDiGraph(this, Seq.toArray vs)
 
