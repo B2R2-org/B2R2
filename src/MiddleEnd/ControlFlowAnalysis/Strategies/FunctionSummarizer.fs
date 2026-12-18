@@ -24,6 +24,8 @@
 
 namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
+open System
+open System.Collections.Concurrent
 open B2R2
 open B2R2.ABI
 open B2R2.FrontEnd
@@ -241,6 +243,19 @@ type FunctionSummarizer<'FnCtx, 'GlCtx>() =
   let directCallTOCSaveDefs hdl (callIns: IInstruction) =
     if fst (callIns.DirectBranchTarget()) then tocSaveDefs hdl else [||]
 
+  /// Statements that put a value in a variable, one for each pair of them
+  /// that a summary has put so far.
+  let puts = ConcurrentDictionary<struct (Expr * Expr), Stmt>()
+
+  let newPut =
+    Func<struct (Expr * Expr), Stmt>(fun (struct (d, s)) -> AST.put d s)
+
+  /// Makes the statement that puts the given value in the given variable,
+  /// sharing it among summaries, as every summary of a call puts the same
+  /// values in the registers that its callee may modify, and a big binary
+  /// makes millions of calls.
+  let put (dst, src) = puts.GetOrAdd(struct (dst, src), newPut)
+
   /// Makes the statements of a callee that nothing tells about, called with
   /// the given instruction, which leave unknown every register that the
   /// calling convention lets a callee modify, as an external callee does,
@@ -250,7 +265,6 @@ type FunctionSummarizer<'FnCtx, 'GlCtx>() =
   /// convention says keeps a convention of its own, so its statements only pop
   /// the bytes.
   let unknownCalleeStmts hdl callIns unwindingBytes =
-    let put (dst, src) = AST.put dst src
     if linksByConvention hdl callIns then
       let clobbered = ClobberedRegisters.ofCallingConvention hdl
       [| yield! intReturnValueDef hdl |> Array.map put
@@ -304,7 +318,7 @@ type FunctionSummarizer<'FnCtx, 'GlCtx>() =
     let returnAddress = ReturnAddress.ofCall callInstruction
     let stmts = (* For abstraction, we check which var can be defined. *)
       computeLiveDefs ctx.BinHandle callee calleeInfo
-      |> Array.map (fun (dst, src) -> AST.put dst src)
+      |> Array.map put
     let regType = ctx.BinHandle.ISA.WordSize |> WordSize.toRegType
     let fallThrough = AST.num <| BitVector(returnAddress, regType)
     let jmpToFallThrough = AST.interjmp fallThrough InterJmpKind.Base
