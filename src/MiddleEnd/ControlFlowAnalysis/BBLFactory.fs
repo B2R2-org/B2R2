@@ -474,9 +474,12 @@ type BBLFactory internal(hdl: BinHandle,
   member _.ReleaseStatements() =
     for bbl in bbls.Values do bbl.ReleaseStatements()
 
-  /// Forgets the instructions that the scans parsed. The BBLs keep their own,
-  /// and a scan parses again those it needs.
-  member internal _.ReleaseInstructions() = parsed <- Dictionary()
+  /// Forgets the instructions that the scans parsed, along with the room that
+  /// lifting them took. The BBLs keep their own instructions, and a scan
+  /// parses again those it needs.
+  member internal _.ReleaseInstructions() =
+    parsed <- Dictionary()
+    irBuilder.Stream.TrimExcess()
 
   /// Scans all directly reachable intra-procedural BBLs from the given
   /// addresses. This function does not handle indirect branches nor call

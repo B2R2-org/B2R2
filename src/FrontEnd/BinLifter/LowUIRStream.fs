@@ -41,9 +41,11 @@ type LowUIRStream(capacity) =
   let mutable insAddress = 0UL
 
   /// <summary>
-  /// Create a new LowUIRStream.
+  /// Creates a new LowUIRStream, which takes room for statements only once it
+  /// gets them, and only as much as an instruction needs, since a unit that
+  /// only parses holds a stream it never fills.
   /// </summary>
-  new() = LowUIRStream 241
+  new() = LowUIRStream 0
 
   /// Gets how many temporary variables this stream has made so far.
   member _.TempVarCount with get() = tempVarCount

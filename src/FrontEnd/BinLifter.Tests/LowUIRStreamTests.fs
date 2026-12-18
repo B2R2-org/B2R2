@@ -46,3 +46,13 @@ type LowUIRStreamTests() =
     stream.RewindCounters(temps, labels)
     Assert.AreEqual<Expr>(tmp, stream.NewTempVar 32<rt>)
     Assert.AreEqual<Label>(label, stream.NewLabel "L")
+
+  /// Checks that a stream takes room for statements only once it gets them,
+  /// as a unit that only parses holds a stream that it never fills, and a
+  /// recovery of a big binary holds such a unit for every function.
+  [<TestMethod>]
+  member _.``Empty Stream Room Test``() =
+    let stream = LowUIRStream()
+    Assert.AreEqual<int>(0, stream.Capacity)
+    stream.Append(AST.ismark 1u)
+    Assert.AreEqual<int>(1, stream.ToStmts().Length)
