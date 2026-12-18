@@ -61,9 +61,17 @@ type LowUIRBasicBlock internal(pp, summary, liftedInss, lblMap, replay) =
   /// Dominating jump table.
   let mutable domJT = None
 
-  /// Instructions of the block, which it keeps when it releases their
-  /// statements.
-  let instrs = (liftedInss: LiftedInstruction[]) |> Array.map _.Original
+  /// Instructions of the block, or null once it releases them along with
+  /// their statements, which it does when its replayer parses them again.
+  let mutable instrs: IInstruction[] | null =
+    (liftedInss: LiftedInstruction[]) |> Array.map _.Original
+
+  /// Last instruction of the block, or null if it has none, which the block
+  /// keeps when it releases the others, as the recovery asks every block for
+  /// it and for the range that it ends.
+  let lastIns: IInstruction | null =
+    if Array.isEmpty liftedInss then null
+    else liftedInss[liftedInss.Length - 1].Original
 
   /// Lifted instructions of the block, or null once it releases them.
   let mutable lifted: LiftedInstruction[] | null = liftedInss
@@ -72,9 +80,27 @@ type LowUIRBasicBlock internal(pp, summary, liftedInss, lblMap, replay) =
   /// as the recovery asks every block of every function for it.
   let mutable terminator: Stmt | null = null
 
+  /// Gets the instructions of the block: those that it holds, or else those of
+  /// its lifted instructions, or else those that parsing them again gives,
+  /// which it does not keep, as a block that has released its instructions
+  /// holds them again only along with their statements.
+  let getInstrs () =
+    match Volatile.Read &instrs with
+    | null ->
+      match Volatile.Read &lifted with
+      | null ->
+        let r = ValueOption.get replay
+        let count = r.Counters.Length
+        r.Replayer.Reparse((pp: ProgramPoint).Address, count)
+      | liftedInss ->
+        liftedInss |> Array.map _.Original
+    | arr ->
+      arr
+
   /// Lifts the instructions of the block again and takes the statements that
   /// the block holds of each.
   let replayStatements (r: Replay) =
+    let instrs = getInstrs ()
     let stmts = r.Replayer.Replay(instrs, r.Counters)
     let last = stmts.Length - 1
     stmts
@@ -105,7 +131,28 @@ type LowUIRBasicBlock internal(pp, summary, liftedInss, lblMap, replay) =
     | arr ->
       let again = replayStatements (ValueOption.get replay)
       assert (Array.map _.Stmts arr = Array.map _.Stmts again)
+
+  /// Checks that parsing the given instructions of the block again gives the
+  /// same instructions, which releasing them counts on.
+  let assertReparsable (r: Replay) (arr: IInstruction[]) =
+    let describe (ins: IInstruction) = ins.Address, ins.Length, ins.Disasm()
+    let again = r.Replayer.Reparse(pp.Address, arr.Length)
+    assert (Array.map describe arr = Array.map describe again)
 #endif
+
+  /// Lets go of the instructions of the block, but the last, if the replayer
+  /// of the given replay parses them again.
+  let releaseInstructions (r: Replay) =
+    match Volatile.Read &instrs with
+    | null ->
+      ()
+    | arr when r.Replayer.CanReparse ->
+#if DEBUG
+      assertReparsable r arr
+#endif
+      Volatile.Write(&instrs, null)
+    | _ ->
+      ()
 
   /// Splits the counters of the instructions of the block as the given
   /// predicate splits its lifted instructions.
@@ -211,16 +258,19 @@ type LowUIRBasicBlock internal(pp, summary, liftedInss, lblMap, replay) =
   /// terminator, which the block keeps. A block that cannot lift them again,
   /// such as an abstract one, keeps them.
   member _.ReleaseStatements() =
-    match Volatile.Read &lifted with
-    | null ->
-      ()
-    | arr when replay.IsSome ->
+    match replay with
+    | ValueSome r ->
+      match Volatile.Read &lifted with
+      | null ->
+        ()
+      | arr ->
 #if DEBUG
-      assertReplayable ()
+        assertReplayable ()
 #endif
-      terminator <- terminatorOf arr
-      Volatile.Write(&lifted, null)
-    | _ ->
+        terminator <- terminatorOf arr
+        Volatile.Write(&lifted, null)
+      releaseInstructions r
+    | ValueNone ->
       ()
 
   /// Cuts the basic block at the given address and returns the two new basic
@@ -255,7 +305,7 @@ type LowUIRBasicBlock internal(pp, summary, liftedInss, lblMap, replay) =
 
     member _.Range with get() =
       if Option.isNone summary then
-        let lastIns = instrs[instrs.Length - 1]
+        let lastIns = nonNull lastIns
         let lastAddr = lastIns.Address + uint64 lastIns.Length
         AddrRange.create pp.Address (lastAddr - 1UL)
       else
@@ -275,7 +325,7 @@ type LowUIRBasicBlock internal(pp, summary, liftedInss, lblMap, replay) =
       isSemanticallyNop stmts stmts.Length 0
 
     member _.Terminator with get() =
-      assert ((Option.isNone summary && not <| Array.isEmpty instrs)
+      assert ((Option.isNone summary && not (isNull lastIns))
            || (Option.isSome summary &&
                not <| Array.isEmpty summary.Value.Rundown))
       if Option.isSome summary then
@@ -285,19 +335,19 @@ type LowUIRBasicBlock internal(pp, summary, liftedInss, lblMap, replay) =
         | null -> nonNull terminator
         | liftedInss -> terminatorOf liftedInss
 
-    member _.Instructions with get() = Array.copy instrs
+    member _.Instructions with get() = Array.copy (getInstrs ())
 
     member _.LastInstruction with get() =
-      assert (not <| Array.isEmpty instrs)
-      instrs[instrs.Length - 1]
+      assert (not (isNull lastIns))
+      nonNull lastIns
 
     member _.Disassemblies with get() =
-      instrs |> Array.map (fun ins -> ins.Disasm())
+      getInstrs () |> Array.map (fun ins -> ins.Disasm())
 
     member _.BlockAddress with get() = pp.Address
 
     member _.LineAddrRanges with get() =
-      instrs
+      getInstrs ()
       |> Array.map (fun ins ->
         let insAddr = ins.Address
         let insEndAddr = insAddr + uint64 ins.Length - 1UL

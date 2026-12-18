@@ -104,6 +104,32 @@ type BBLCutTests() =
     Assert.AreEqual<Stmt list>(before, after)
     Assert.AreEqual<bool>(false, bbls |> List.exists _.HoldsStatements)
 
+  /// Checks that a released block lets go of its instructions along with their
+  /// statements, but the last, which it keeps, and gives back those that it
+  /// had by parsing them again, without lifting them again for it.
+  [<TestMethod>]
+  member _.``BBL Instructions After Release Test``() =
+    let parses = ref 0
+    let parse addr =
+      parses.Value <- parses.Value + 1
+      instrs.TryFind addr
+    let bblFactory = BBLFactory(hdl, parse, null)
+    scanBBLs bblFactory [| 0x0UL; 0x1UL |]
+    let pps = [ ProgramPoint(0x0UL, 0); ProgramPoint(0x1UL, 0) ]
+    let bbls = pps |> List.map bblFactory.Find
+    let instrsOf (pp: ProgramPoint) =
+      (bblFactory.Find pp).Internals.Instructions
+      |> Array.map (fun ins -> ins.Address, ins.Length)
+    let before = List.map instrsOf pps
+    let lasts = bbls |> List.map _.Internals.LastInstruction
+    bblFactory.ReleaseStatements()
+    let parsed = parses.Value
+    Assert.AreEqual<bool>(true, (before = List.map instrsOf pps))
+    Assert.AreEqual<int>(parsed + List.sumBy Array.length before, parses.Value)
+    for bbl, last in List.zip bbls lasts do
+      Assert.AreSame(last, bbl.Internals.LastInstruction)
+    Assert.AreEqual<bool>(false, bbls |> List.exists _.HoldsStatements)
+
   /// Checks that a released block gets back the labels that it had. The s390
   /// lifter makes those of MOVE LONG EXTENDED before it marks where the
   /// instruction starts, so they took the address of the instruction lifted

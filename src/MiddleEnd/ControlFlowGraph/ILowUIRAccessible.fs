@@ -69,3 +69,12 @@ and ILiftingReplayable =
   /// Lifts the given instructions again, each from the counters that its first
   /// lifting started from.
   abstract Replay: IInstruction[] * LiftingCounters[] -> LowUIR.Stmt[][]
+
+  /// Tells whether parsing an instruction again gives the instruction first
+  /// parsed there, wherever the parsing starts, which lets a basic block let
+  /// go of its instructions along with their statements.
+  abstract CanReparse: bool
+
+  /// Parses again the given number of instructions that lie one right after
+  /// another from the given address.
+  abstract Reparse: Addr * int -> IInstruction[]

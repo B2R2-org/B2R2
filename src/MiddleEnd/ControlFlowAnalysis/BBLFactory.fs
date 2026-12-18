@@ -85,7 +85,27 @@ type BBLFactory internal(hdl: BinHandle,
             builder.BeginRegion()
             builder.Stream.RewindCounters(c.TempVars, c.Labels)
             builder.Stream.InstructionAddress <- ins.Address
-            ins.Translate builder |> blkOptimizer.Optimize) }
+            ins.Translate builder |> blkOptimizer.Optimize)
+
+        (* A Thumb instruction may lie in an IT block, which the parser learns
+           of only by parsing the IT instruction first, so a block of 32-bit
+           ARM code keeps its instructions. *)
+        member _.CanReparse =
+          match hdl.ISA with
+          | ARM32 -> false
+          | _ -> true
+
+        member _.Reparse(addr, count) =
+          let instrs = Array.zeroCreate count
+          let mutable addr = addr
+          for i in 0 .. count - 1 do
+            match parse addr with
+            | Ok ins ->
+              instrs[i] <- ins
+              addr <- addr + uint64 ins.Length
+            | Error _ ->
+              Terminator.impossible ()
+          instrs }
 
   /// Finds the instruction at the given address among those that the scans
   /// parsed, or parses it and keeps it for the scans to come.
