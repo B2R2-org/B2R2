@@ -124,3 +124,8 @@ type internal KnownEntryRules<'FnCtx, 'GlCtx>(archRules) =
 
     member _.FindFunctionsSharingCode builders =
       rules.FindFunctionsSharingCode builders
+
+    (* The rules of an architecture may read every function as they find
+       those that share code, and the recovery of known functions revises
+       them all at once anyway, as it ends after a round or two. *)
+    member _.TryFindRevisionInputs _ = None

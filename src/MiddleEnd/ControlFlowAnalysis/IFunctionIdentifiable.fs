@@ -54,6 +54,25 @@ and IIncrementalFunctionIdentifiable =
   /// are valid only during the call.
   abstract IdentifyMore: recovered: Function[] -> Addr[]
 
+/// Represents an incremental function identification strategy that keeps what
+/// it has gone through, so that a round goes through only the functions that
+/// the recovery has built since the last one, as long as building them is all
+/// that the recovery has done since: it has built no function again and given
+/// none up. What the identification finds in the rest stays what it found
+/// before, but where the new functions change it, as they cover code or start
+/// right past a function, which the identification keeps track of itself.
+and ICumulativeFunctionIdentifiable =
+  inherit IIncrementalFunctionIdentifiable
+
+  /// Finds more candidate functions, as IdentifyMore would in every function
+  /// that the recovery has built: the functions given in the last call of
+  /// IdentifyMore and in the calls of this one since, which the recovery has
+  /// kept as they were, so that they stay valid, and the given ones, which it
+  /// has built since, in the order of their entries, leaving out external
+  /// functions. It may leave out what the earlier calls found, where the
+  /// recovery has started a builder since.
+  abstract IdentifyMoreSince: added: Function[] -> Addr[]
+
 /// Represents an incremental function identification strategy that also
 /// guesses where functions start in what the recovery has built, on what the
 /// recovery may yet find otherwise, such as code right past a call that never

@@ -39,6 +39,8 @@
     <Compile Include="TaskWorkerCommand.fs" />
     <Compile Include="TaskWorkerCommandStream.fs" />
     <Compile Include="JumpTableCoordinator.fs" />
+    <Compile Include="BuilderChanges.fs" />
+    <Compile Include="RevisionWatchers.fs" />
     <Compile Include="TaskScheduler.fs" />
     <Compile Include="TaskManager.fs" />
     <Compile Include="Strategies\DummyContext.fs" />

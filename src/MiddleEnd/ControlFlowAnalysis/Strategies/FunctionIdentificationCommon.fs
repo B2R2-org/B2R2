@@ -224,10 +224,12 @@ module internal FunctionIdentificationCommon =
   /// identification.
   let private coverByCFG = ConditionalWeakTable<LowUIRCFG, _>()
 
+  /// Returns what the code that the recovery has built for the function
+  /// covers, merged, reading the function anew only once it has changed.
+  let coverRangesOf fn = readOnce coverByCFG readCover fn
+
   /// Returns what the code that the recovery has built for the functions
   /// covers, reading the functions in parallel, as reading one reads only its
   /// own CFG.
   let coverOf (fns: Function[]) =
-    fns
-    |> ParallelArray.collect (readOnce coverByCFG readCover)
-    |> AddrRangeUnion.ofArray
+    fns |> ParallelArray.collect coverRangesOf |> AddrRangeUnion.ofArray

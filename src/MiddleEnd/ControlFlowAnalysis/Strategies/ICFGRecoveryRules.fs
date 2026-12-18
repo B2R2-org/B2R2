@@ -283,3 +283,10 @@ type internal ICFGRecoveryRules<'FnCtx, 'GlCtx> =
   /// them are done building, as they jump into the middle of the code of
   /// another, which the building of that one shows to be code they share.
   abstract FindFunctionsSharingCode: IFunctionBuilder[] -> Addr[]
+
+  /// Returns the addresses of the builders that finding whether to build the
+  /// function of the given context again, as the two above do, reads besides
+  /// its own and where the next function starts, or None if it reads more,
+  /// which only going through every function at once tells.
+  abstract TryFindRevisionInputs:
+    CFGBuildingContext<'FnCtx, 'GlCtx> -> Addr[] option

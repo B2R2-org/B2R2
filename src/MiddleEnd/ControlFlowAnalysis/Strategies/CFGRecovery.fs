@@ -306,6 +306,13 @@ type CFGRecovery<'FnCtx, 'GlCtx
       | _ ->
         [||]
 
+  interface ICFGSelectiveRevisingStrategy<'FnCtx, 'GlCtx> with
+    member _.TryFindRevisionInputs builder =
+      if options.UseTailcallHeuristic then
+        (rulesOf builder.Context).TryFindRevisionInputs builder.Context
+      else
+        Some [||]
+
   /// Creates the strategy with the default options.
   new() = CFGRecovery(CFGRecoveryOptions.Default)
 

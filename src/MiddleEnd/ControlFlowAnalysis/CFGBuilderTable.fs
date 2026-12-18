@@ -245,20 +245,6 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
       | None ->
         ()
 
-  let rec getTerminationStatus (builders: IList<IFunctionBuilder>) acc idx =
-    if idx < 0 then
-      if List.isEmpty acc then AllDone else ForceTerminated <| List.toArray acc
-    else
-      let b = builders[idx]
-      match b.BuilderState with
-      | Finished | Invalid ->
-        getTerminationStatus builders acc (idx - 1)
-      | ForceFinished ->
-        let acc = asBuildable b.EntryPoint b :: acc
-        getTerminationStatus builders acc (idx - 1)
-      | _ ->
-        YetDone
-
   /// Splits off the instruction set that a 32-bit ARM binary states in the
   /// lowest bit of a function address, which it sets for Thumb, from where the
   /// function starts. A raw image states nothing that way, as its addresses
@@ -324,9 +310,13 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
   member internal _.InheritEntryMode(callee, caller) =
     noteEntryMode callee (entryModeOf caller)
 
-  /// Returns the current termination status of all function builders.
-  member internal _.GetTerminationStatus() =
-    getTerminationStatus builders.Values [] (builders.Count - 1)
+  /// Returns where the closest builder before the given address starts that
+  /// bounds the functions around it, if any, whose next function the builder
+  /// at the address is.
+  member internal _.TryFindPrecedingEntry(addr: Addr) =
+    match boundingIndexAtOrBefore (builders.IndexOfKey addr - 1) with
+    | idx when idx >= 0 -> Some builders.Keys[idx]
+    | _ -> None
 
   /// Gets or creates the builder of the function at the given address. This
   /// returns None if an external function sits at the address, as there is
@@ -373,14 +363,3 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
     match builders.TryGetValue addr with
     | true, builder -> Ok builder
     | false, _ -> Error ErrorCase.ItemNotFound
-
-/// Represents whether every builder in the table has finished, which tells the
-/// task manager whether the recovery may end.
-and internal TerminationStatus<'FnCtx, 'GlCtx> =
-  /// Everything is finished and there's no forcefully terminated builders.
-  | AllDone
-  /// Everything is finished, but there are some builders that are forcefully
-  /// terminated, which need to be reanalyzed.
-  | ForceTerminated of ICFGBuildable<'FnCtx, 'GlCtx>[]
-  /// Not all builders are finished.
-  | YetDone

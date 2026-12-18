@@ -1018,6 +1018,43 @@ type BinaryBrewTests() =
     CollectionAssert.AreEqual([| 0x10UL |], identifyWith other)
 
   [<TestMethod>]
+  member _.``Code past padding starts a chain of functions round by round``() =
+    (* ret; int3 x 15, and at 0x10, 0x20 and 0x30 mov eax, n; ret, each but
+       the last followed by int3 x 10. Each function comes to light only in
+       the round after the one before it is built. *)
+    let padding = String.replicate 10 "cc"
+    let code =
+      "c3" + String.replicate 15 "cc" + "b801000000c3" + padding
+      + "b802000000c3" + padding + "b803000000c3"
+      |> ByteArray.ofHexString
+    let fns = brewX86Uncovered code
+    let expected = [| 0x0UL; 0x10UL; 0x20UL; 0x30UL |]
+    CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
+
+  [<TestMethod>]
+  member _.``A round of the new functions finds what a round of all finds``() =
+    (* ret; int3 x 15; mov eax, 1; ret; int3 x 10; mov eax, 2; ret. A round
+       that goes through the function at 0x10 alone, once one has gone
+       through the one at zero, finds where the next function starts, as one
+       that goes through both does. *)
+    let padding = String.replicate 10 "cc"
+    let code =
+      "c3" + String.replicate 15 "cc" + "b801000000c3" + padding
+      + "b802000000c3"
+      |> ByteArray.ofHexString
+    let hdl = BinHandle.LoadRawImage(code, ISA "x86")
+    let newFuncId () = IntelFunctionIdentification(hdl, ExceptionInfo hdl)
+    let funcId = newFuncId () :> IFunctionIdentifiable
+    let fns = BinaryBrew(hdl, funcId, CFGRecovery()).Functions
+    let cumulative = newFuncId () :> ICumulativeFunctionIdentifiable
+    cumulative.IdentifyMore [| fns[0UL] |] |> ignore
+    let sinceLast = cumulative.IdentifyMoreSince [| fns[0x10UL] |]
+    let full = newFuncId () :> IIncrementalFunctionIdentifiable
+    let all = full.IdentifyMore [| fns[0UL]; fns[0x10UL] |]
+    let found = Array.toList sinceLast, Array.toList all
+    Assert.AreEqual<Addr list * Addr list>(([ 0x20UL ], [ 0x20UL ]), found)
+
+  [<TestMethod>]
   member _.``An ELF image whose frames cover its code keeps its own``() =
     let hdl = BinHandle.LoadFileBytes(readZippedBinary "elf_x64_exec",
                                       ISA "x64")

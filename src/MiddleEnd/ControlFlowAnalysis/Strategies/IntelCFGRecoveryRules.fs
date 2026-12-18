@@ -329,3 +329,5 @@ type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   /// past a function that came to light after the jump was built.
   override this.FindFunctionsMissingTailCalls builders =
     findFunctionsMissingTailCalls this true builders
+
+  override this.TryFindRevisionInputs ctx = Some(findRevisionInputs this ctx)

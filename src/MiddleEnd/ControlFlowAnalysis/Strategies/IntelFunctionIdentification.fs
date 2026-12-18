@@ -175,14 +175,14 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   let takenByCFG = ConditionalWeakTable<LowUIRCFG, _>()
 
   /// Returns the code addresses that the given recovered functions take, where
-  /// the code starts cleanly and no recovered function covers it, reading the
-  /// functions in parallel. The covered addresses go first, as they are most
-  /// of what the functions take, so that few remain to deduplicate.
-  let findTakenEntries internals covered =
+  /// the code starts cleanly and no recovered function covers it, as the given
+  /// predicate tells, reading the functions in parallel. The covered addresses
+  /// go first, as they are most of what the functions take, so that few
+  /// remain to deduplicate.
+  let findTakenEntries internals isCovered =
     internals
     |> ParallelArray.collect (readOnce takenByCFG readTakenAddresses)
-    |> ParallelArray.filter (fun addr ->
-      not (AddrRangeUnion.containsAddr addr covered))
+    |> ParallelArray.filter (fun addr -> not (isCovered addr))
     |> Array.distinct
     |> Array.filter startsCleanly
 
@@ -475,23 +475,119 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   let candidatesByCFG = ConditionalWeakTable<LowUIRCFG, _>()
 
   /// Finds where the function that follows the given one starts, if one does,
-  /// where findCandidatePast finds and no function covers the code, which the
-  /// recovery of any function may change from round to round.
-  let tryFindStartPast covered fnAndNext =
+  /// where findCandidatePast finds and no function covers the code, as the
+  /// given predicate tells, which the recovery of any function may change
+  /// from round to round.
+  let tryFindStartPast isCovered fnAndNext =
     match readOnceUpTo candidatesByCFG findCandidatePast fnAndNext with
     | Some(start, startsNext: Lazy<bool>)
-      when not (AddrRangeUnion.containsAddr start covered)
-           && startsNext.Value ->
+      when not (isCovered start) && startsNext.Value ->
       ValueSome start
     | _ ->
       ValueNone
 
-  /// Finds where the functions that follow the given ones start, which covers
-  /// functions that nothing calls or points to, such as dead code that a
-  /// linker keeps, reading the functions in parallel, as reading one reads
-  /// only its own CFG and the binary.
-  let findNextStarts internals covered =
-    withNextEntries internals |> ParallelArray.choose (tryFindStartPast covered)
+  /// Finds where the functions that follow the given ones, each paired with
+  /// the next entry, start, which covers functions that nothing calls or
+  /// points to, such as dead code that a linker keeps, reading the functions
+  /// in parallel, as reading one reads only its own CFG and the binary.
+  let findNextStarts pairs isCovered =
+    pairs |> ParallelArray.choose (tryFindStartPast isCovered)
+
+  /// The entries of the recovered functions that the rounds of identification
+  /// have gone through, in order, which a round that goes through only the
+  /// functions recovered since adds to.
+  let roundEntries = List<Addr>()
+
+  /// The functions at the entries of roundEntries, in the same order.
+  let roundFunctions = List<Function>()
+
+  /// What the code of the functions covers that the last round to go through
+  /// every function went through.
+  let mutable baseCover = AddrRangeUnion.ofArray [||]
+
+  /// What the code of the functions covers that the rounds since went through.
+  let mutable laterCover = AddrRangeUnion.ofArray [||]
+
+  /// The most ranges that laterCover holds before they join baseCover.
+  let maxLaterRanges = 65536
+
+  /// The most functions that a round adds to roundFunctions one by one, past
+  /// which it merges them with the others in one go.
+  let maxInsertions = 64
+
+  /// Tells whether the code of a function that the rounds have gone through
+  /// covers the given address.
+  let isCovered addr =
+    AddrRangeUnion.containsAddr addr baseCover
+    || AddrRangeUnion.containsAddr addr laterCover
+
+  /// Keeps the given recovered functions, each paired with the next entry, in
+  /// the order of their entries, along with what they cover, for the rounds
+  /// that go through only the functions recovered since.
+  let remember (pairs: struct (Function * Addr)[]) covered =
+    roundEntries.Clear()
+    roundFunctions.Clear()
+    for struct (fn, _) in pairs do
+      roundEntries.Add fn.EntryPoint
+      roundFunctions.Add fn
+    done
+    baseCover <- covered
+    laterCover <- AddrRangeUnion.ofArray [||]
+
+  /// Inserts the given function among those that the rounds have gone
+  /// through, returning where it lies.
+  let insert (fn: Function) =
+    let idx = ~~~(roundEntries.BinarySearch fn.EntryPoint)
+    roundEntries.Insert(idx, fn.EntryPoint)
+    roundFunctions.Insert(idx, fn)
+    idx
+
+  /// Merges the given functions, in the order of their entries, with those
+  /// that the rounds have gone through, in one go, returning where each lies.
+  let merge (fresh: Function[]) =
+    let merged =
+      Array.append (roundFunctions.ToArray()) fresh
+      |> Array.sortBy (fun fn -> fn.EntryPoint)
+    roundFunctions.Clear()
+    roundFunctions.AddRange merged
+    roundEntries.Clear()
+    roundEntries.AddRange(merged |> Array.map (fun fn -> fn.EntryPoint))
+    fresh |> Array.map (fun fn -> roundEntries.BinarySearch fn.EntryPoint)
+
+  /// Adds the given functions, in the order of their entries, to those that
+  /// the rounds have gone through, returning where each lies. Inserting them
+  /// one by one moves every function past each, so many merge in one go.
+  let addToRound (fresh: Function[]) =
+    if fresh.Length <= maxInsertions then Array.map insert fresh
+    else merge fresh
+
+  /// Adds what the code of the given functions covers to what the rounds have
+  /// gone through covers, merging the ranges of later rounds into those of
+  /// the last round to go through every function once they grow many.
+  let extendCover (fresh: Function[]) =
+    let ranges = fresh |> Array.collect coverRangesOf
+    laterCover <- AddrRangeUnion.ofArray (Array.append laterCover.Ranges ranges)
+    if laterCover.Ranges.Length > maxLaterRanges then
+      let all = Array.append baseCover.Ranges laterCover.Ranges
+      baseCover <- AddrRangeUnion.ofArray all
+      laterCover <- AddrRangeUnion.ofArray [||]
+    else
+      ()
+
+  /// Pairs the functions that the rounds have gone through at the given
+  /// indices, and those right before them, whose next entries they are, with
+  /// their next entries, in the order of their entries.
+  let pairAround (indices: int[]) =
+    indices
+    |> Array.collect (fun idx ->
+      if idx > 0 then [| idx - 1; idx |] else [| idx |])
+    |> Array.distinct
+    |> Array.sort
+    |> Array.map (fun idx ->
+      let next =
+        if idx + 1 < roundEntries.Count then roundEntries[idx + 1]
+        else System.UInt64.MaxValue
+      struct (roundFunctions[idx], next))
 
   /// Checks if the Intel code of the given binary needs this identification:
   /// that of a PE image, whose frames, if any, leave leaf functions out, and
@@ -514,7 +610,24 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     member _.IdentifyMore recovered =
       let internals =
         recovered |> ParallelArray.filter (fun fn -> not fn.IsExternal)
-      let covered = coverOf internals
-      Array.append (findTakenEntries internals covered)
-                   (findNextStarts internals covered)
+      let pairs = withNextEntries internals
+      remember pairs (coverOf internals)
+      Array.append (findTakenEntries internals isCovered)
+                   (findNextStarts pairs isCovered)
+      |> Array.distinct
+
+  /// Goes through the functions recovered since the last round alone: their
+  /// code may take addresses that nothing covers, or a function may start
+  /// right past it, or right past the function before each, whose next entry
+  /// each is now. What the other functions take, or where a function may
+  /// start past each, stays as the last round found, but where the new code
+  /// covers it, as the recovery has given up no function since: what nothing
+  /// covered then, a builder starts at now.
+  interface ICumulativeFunctionIdentifiable with
+    member _.IdentifyMoreSince added =
+      let fresh = added |> Array.filter (fun fn -> not fn.IsExternal)
+      let indices = addToRound fresh
+      extendCover fresh
+      Array.append (findTakenEntries fresh isCovered)
+                   (findNextStarts (pairAround indices) isCovered)
       |> Array.distinct
