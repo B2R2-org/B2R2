@@ -1881,19 +1881,25 @@ module internal CFGRecoveryCommon =
 
   /// Returns the jumps of the function of the given context that call no
   /// function as their tail, each with where a function would start that it
-  /// goes to, reading the function anew only once it has changed.
+  /// goes to, reading the function anew only once it has changed. The counts
+  /// are compared one by one, so that a function that stays the same costs no
+  /// allocation.
   let findUncalledJumps rules (ctx: CFGBuildingContext<_, _>) =
     let cfg = ctx.CFG
-    let stamp = cfg.VertexCount, cfg.EdgeCount, ctx.BlocksPastBoundary.Count
+    let pastCount = ctx.BlocksPastBoundary.Count
     match uncalledByCFG.TryGetValue cfg with
-    | true, (stampOfCache, jumps) when stampOfCache = stamp ->
+    | true, (vertexCount, edgeCount, pastCountOfCache, jumps)
+      when vertexCount = cfg.VertexCount
+           && edgeCount = cfg.EdgeCount
+           && pastCountOfCache = pastCount ->
       jumps
     | _ ->
       let jumps =
         cfg.Vertices
         |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
         |> Array.choose (tryFindUncalledJump rules ctx)
-      uncalledByCFG.AddOrUpdate(cfg, (stamp, jumps))
+      let stamped = cfg.VertexCount, cfg.EdgeCount, pastCount, jumps
+      uncalledByCFG.AddOrUpdate(cfg, stamped)
       jumps
 
   /// Judges the given jump of the function of the given context, which goes

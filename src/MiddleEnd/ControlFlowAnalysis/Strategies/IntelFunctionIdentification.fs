@@ -176,13 +176,15 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
 
   /// Returns the code addresses that the given recovered functions take, where
   /// the code starts cleanly and no recovered function covers it, reading the
-  /// functions and checking the addresses in parallel.
+  /// functions in parallel. The covered addresses go first, as they are most
+  /// of what the functions take, so that few remain to deduplicate.
   let findTakenEntries internals covered =
     internals
     |> ParallelArray.collect (readOnce takenByCFG readTakenAddresses)
-    |> Array.distinct
     |> ParallelArray.filter (fun addr ->
-      not (AddrRangeUnion.containsAddr addr covered) && startsCleanly addr)
+      not (AddrRangeUnion.containsAddr addr covered))
+    |> Array.distinct
+    |> Array.filter startsCleanly
 
   /// Returns the vertices of the blocks that the recovery has built for the
   /// given function from its entry up to the given next entry.
@@ -476,18 +478,20 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// where findCandidatePast finds and no function covers the code, which the
   /// recovery of any function may change from round to round.
   let tryFindStartPast covered fnAndNext =
-    readOnceUpTo candidatesByCFG findCandidatePast fnAndNext
-    |> Option.filter (fun (start, startsNext: Lazy<bool>) ->
-      not (AddrRangeUnion.containsAddr start covered) && startsNext.Value)
-    |> Option.map fst
+    match readOnceUpTo candidatesByCFG findCandidatePast fnAndNext with
+    | Some(start, startsNext: Lazy<bool>)
+      when not (AddrRangeUnion.containsAddr start covered)
+           && startsNext.Value ->
+      ValueSome start
+    | _ ->
+      ValueNone
 
   /// Finds where the functions that follow the given ones start, which covers
   /// functions that nothing calls or points to, such as dead code that a
   /// linker keeps, reading the functions in parallel, as reading one reads
   /// only its own CFG and the binary.
   let findNextStarts internals covered =
-    withNextEntries internals
-    |> ParallelArray.choose (tryFindStartPast covered >> ValueOption.ofOption)
+    withNextEntries internals |> ParallelArray.choose (tryFindStartPast covered)
 
   /// Checks if the Intel code of the given binary needs this identification:
   /// that of a PE image, whose frames, if any, leave leaf functions out, and

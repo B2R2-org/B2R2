@@ -527,14 +527,15 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   /// of every function one after another takes long, as they lie all over the
   /// heap.
   let findRevised (revising: ICFGRevisingStrategy<'FnCtx, 'GlCtx>) =
+    let values = builders.Values
     let contexts =
-      builders.Values
+      values
       |> ParallelArray.choose (function
         | :? ICFGBuildable<'FnCtx, 'GlCtx> as built -> ValueSome built.Context
         | _ -> ValueNone)
     let channels = contexts |> ParallelArray.map lendRevisingChannel
     try
-      revising.FindFunctionsToRebuild builders.Values
+      revising.FindFunctionsToRebuild values
     finally
       contexts
       |> ParallelArray.iteri (fun i ctx -> ctx.ManagerChannel <- channels[i])

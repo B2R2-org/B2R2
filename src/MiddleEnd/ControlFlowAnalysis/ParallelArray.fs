@@ -41,8 +41,10 @@ module internal ParallelArray =
   /// over the heap.
   let private minElementsPerThread = 32768
 
-  /// The elements that a thread takes on at a time.
-  let private chunkSize = 4096
+  /// The elements that a thread takes on at a time, few enough that what a
+  /// chunk of them gives fits in an array too small for the large object heap,
+  /// whose arrays only a full collection frees.
+  let private chunkSize = 2048
 
   /// Takes the chunks of indices that make up the given count one after
   /// another, from the given counter of where the next one starts, applying
@@ -77,19 +79,19 @@ module internal ParallelArray =
     | true, e -> ExceptionDispatchInfo.Capture(e).Throw()
     | false, _ -> ()
 
-  /// Applies the given action to the ranges of indices that make up the given
+  /// Applies the given action to the chunks of indices that make up the given
   /// count, each from where it starts up to right before where it ends, on as
   /// many threads as the count pays for.
-  let private forEachRange count (action: int -> int -> unit) =
+  let private forEachChunk count (action: int -> int -> unit) =
     let numThreads =
       min Environment.ProcessorCount (count / minElementsPerThread)
-    if numThreads <= 1 then action 0 count
+    if numThreads <= 1 then takeChunks (ref 0) count action
     else runOnThreads numThreads count action
 
   /// Builds the array of what the given function gives for each element.
   let map (mapping: 'T -> 'U) (array: 'T[]) =
     let result = Array.zeroCreate array.Length
-    forEachRange array.Length (fun lo hi ->
+    forEachChunk array.Length (fun lo hi ->
       for i = lo to hi - 1 do result[i] <- mapping array[i])
     result
 
@@ -97,38 +99,51 @@ module internal ParallelArray =
   /// with its index.
   let mapi (mapping: int -> 'T -> 'U) (array: 'T[]) =
     let result = Array.zeroCreate array.Length
-    forEachRange array.Length (fun lo hi ->
+    forEachChunk array.Length (fun lo hi ->
       for i = lo to hi - 1 do result[i] <- mapping i array[i])
     result
 
   /// Applies the given action to each element along with its index.
   let iteri (action: int -> 'T -> unit) (array: 'T[]) =
-    forEachRange array.Length (fun lo hi ->
+    forEachChunk array.Length (fun lo hi ->
       for i = lo to hi - 1 do action i array[i])
+
+  /// Gathers what the given function gives for each chunk of the given array,
+  /// in the order of the chunks, so that what a chunk gives lies in an array
+  /// of its own rather than in one as long as the given one.
+  let private gather (gatherChunk: int -> int -> 'U[]) (array: 'T[]) =
+    let parts = Array.zeroCreate ((array.Length + chunkSize - 1) / chunkSize)
+    forEachChunk array.Length (fun lo hi ->
+      parts[lo / chunkSize] <- gatherChunk lo hi)
+    Array.concat parts
 
   /// Builds the array of the values that the given function chooses, in the
   /// order of the elements. The function gives a value option, so that the
   /// choice of each element allocates nothing, as each round of a recovery
   /// chooses among all of its functions.
   let choose (chooser: 'T -> 'U voption) (array: 'T[]) =
-    let chosen = map chooser array
-    let count = chosen |> Array.sumBy (fun c -> if c.IsSome then 1 else 0)
-    let result = ResizeArray<'U>(count)
-    for choice in chosen do
-      if choice.IsSome then result.Add choice.Value else ()
-    result.ToArray()
+    array
+    |> gather (fun lo hi ->
+      let chosen = ResizeArray<'U>()
+      for i = lo to hi - 1 do
+        match chooser array[i] with
+        | ValueSome v -> chosen.Add v
+        | ValueNone -> ()
+      chosen.ToArray())
 
   /// Builds the array of the elements that the given predicate holds for, in
   /// their order.
   let filter (predicate: 'T -> bool) (array: 'T[]) =
-    let holds = map predicate array
-    let count = Array.sumBy (fun h -> if h then 1 else 0) holds
-    let result = ResizeArray<'T>(count)
-    for i = 0 to array.Length - 1 do
-      if holds[i] then result.Add array[i] else ()
-    result.ToArray()
+    array
+    |> gather (fun lo hi ->
+      let kept = ResizeArray<'T>()
+      for i = lo to hi - 1 do
+        if predicate array[i] then kept.Add array[i] else ()
+      kept.ToArray())
 
   /// Builds the array of the arrays that the given function gives for each
   /// element, concatenated in the order of the elements.
   let collect (mapping: 'T -> 'U[]) (array: 'T[]) =
-    map mapping array |> Array.concat
+    array
+    |> gather (fun lo hi ->
+      Array.init (hi - lo) (fun i -> mapping array[lo + i]) |> Array.concat)

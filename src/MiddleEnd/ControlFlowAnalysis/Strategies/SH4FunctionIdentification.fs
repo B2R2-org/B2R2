@@ -330,8 +330,8 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// away only as an accessor does, and no code of the given one, apart from
   /// the data that it reads, may jump there or past it, as the recovery may
   /// have yet to build what jumps there.
-  let tryFindStartPast covered (fn: Function, next) =
-    match readOwnCodeOnce (fn, next) with
+  let tryFindStartPast covered (struct (fn: Function, next)) =
+    match readOwnCodeOnce (struct (fn, next)) with
     | _, None ->
       None
     | _, Some(codeEnd, reads, start) ->

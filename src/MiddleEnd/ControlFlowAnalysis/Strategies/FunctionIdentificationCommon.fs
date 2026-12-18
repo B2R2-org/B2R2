@@ -83,17 +83,18 @@ module internal FunctionIdentificationCommon =
     |> Set.ofSeq
 
   /// Pairs each of the given functions, in the order of their entries, with
-  /// the entry of the next one. The functions are read in parallel, as
-  /// reading those of a large binary one after another takes long, as they
-  /// lie all over the heap.
+  /// the entry of the next one, in struct tuples, as each round of
+  /// identification pairs all of the functions anew. The functions are read
+  /// in parallel, as reading those of a large binary one after another takes
+  /// long, as they lie all over the heap.
   let withNextEntries (fns: Function[]) =
     let entries = fns |> ParallelArray.map (fun fn -> fn.EntryPoint)
     let sorted = Array.copy fns
     System.Array.Sort(entries, sorted)
     sorted
     |> ParallelArray.mapi (fun i fn ->
-      if i + 1 < sorted.Length then fn, entries[i + 1]
-      else fn, System.UInt64.MaxValue)
+      if i + 1 < sorted.Length then struct (fn, entries[i + 1])
+      else struct (fn, System.UInt64.MaxValue))
 
   /// Returns where the direct jump that ends the vertex goes, if it ends with
   /// one.
@@ -144,32 +145,45 @@ module internal FunctionIdentificationCommon =
   /// Returns what reading the given function gives, which the given table
   /// keeps by its CFG, with the counts of its vertices and edges, so that a
   /// function is read anew only once it has changed, while most stay the same
-  /// from round to round of identification.
+  /// from round to round of identification. The counts are compared one by
+  /// one, so that a function that stays the same costs no allocation.
   let readOnce (table: ConditionalWeakTable<LowUIRCFG, _>) read (fn: Function) =
     let cfg = fn.CFG
-    let stamp = cfg.VertexCount, cfg.EdgeCount
     match table.TryGetValue cfg with
-    | true, (stampOfCache, value) when stampOfCache = stamp ->
+    | true, (vertexCount, edgeCount, value)
+      when vertexCount = cfg.VertexCount && edgeCount = cfg.EdgeCount ->
       value
     | _ ->
       let value = read fn
-      table.AddOrUpdate(cfg, (stamp, value))
+      table.AddOrUpdate(cfg, (cfg.VertexCount, cfg.EdgeCount, value))
       value
 
   /// Returns what reading the given function up to the given next entry
   /// gives, which the given table keeps by its CFG, with the counts of its
   /// vertices and edges and the next entry, so that a function is read anew
-  /// only once it or the next entry has changed.
-  let readOnceUpTo table read (fn: Function, next: Addr) =
+  /// only once it or the next entry has changed. Those are compared one by
+  /// one, so that a function that stays the same costs no allocation.
+  let readOnceUpTo table read (struct (fn: Function, next: Addr)) =
     let cfg = fn.CFG
-    let stamp = cfg.VertexCount, cfg.EdgeCount, next
     match (table: ConditionalWeakTable<LowUIRCFG, _>).TryGetValue cfg with
-    | true, (stampOfCache, value) when stampOfCache = stamp ->
+    | true, (vertexCount, edgeCount, nextOfCache, value)
+      when vertexCount = cfg.VertexCount
+           && edgeCount = cfg.EdgeCount
+           && nextOfCache = next ->
       value
     | _ ->
       let value = read (fn, next)
-      table.AddOrUpdate(cfg, (stamp, value))
+      table.AddOrUpdate(cfg, (cfg.VertexCount, cfg.EdgeCount, next, value))
       value
+
+  /// Finds where the jumps that leave the given function, up to the given next
+  /// entry, go, and what it covers but for what it reaches only through them.
+  let private readLeaving (fn: Function, next) =
+    let jumps = findLeavingJumps (fn, next)
+    let home =
+      collectHomeRanges fn (HashSet(Array.map fst jumps))
+      |> AddrRangeUnion.ofArray
+    Array.map snd jumps, home.Ranges
 
   /// Where the jumps that leave each recovered function go, and what it covers
   /// but for what it reaches only through them, by its CFG, with the counts of
@@ -178,22 +192,11 @@ module internal FunctionIdentificationCommon =
   /// round to round of identification.
   let private leavingByCFG = ConditionalWeakTable<LowUIRCFG, _>()
 
-  /// Finds where the jumps that leave the given function, up to the given next
-  /// entry, go, and what it covers but for what it reaches only through them.
-  let private findLeavingOnce (fn: Function, next) =
-    let cfg = fn.CFG
-    let stamp = cfg.VertexCount, cfg.EdgeCount, next
-    match leavingByCFG.TryGetValue cfg with
-    | true, (stampOfCache, leaving) when stampOfCache = stamp ->
-      leaving
-    | _ ->
-      let jumps = findLeavingJumps (fn, next)
-      let home =
-        collectHomeRanges fn (HashSet(Array.map fst jumps))
-        |> AddrRangeUnion.ofArray
-      let leaving = Array.map snd jumps, home.Ranges
-      leavingByCFG.AddOrUpdate(cfg, (stamp, leaving))
-      leaving
+  /// Returns where the jumps that leave the given function, up to the given
+  /// next entry, go, and what it covers but for what it reaches only through
+  /// them, reading the function anew only once it or the entry has changed.
+  let private findLeavingOnce withNext =
+    readOnceUpTo leavingByCFG readLeaving withNext
 
   /// Returns where jumps leave the given functions for code that none of them
   /// covers but through such jumps, as a jump into the middle of a function

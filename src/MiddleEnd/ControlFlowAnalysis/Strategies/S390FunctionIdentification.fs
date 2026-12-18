@@ -335,7 +335,7 @@ type S390FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// recovery has built of it, and where that ends.
   let findResumes internals =
     withNextEntries internals
-    |> Array.fold (fun (reach, starts) (fn: Function, next) ->
+    |> Array.fold (fun (reach, starts) (struct (fn: Function, next)) ->
       let built = findBuiltCode fn
       match tryFindCodeEnd built with
       | Some codeEnd ->
