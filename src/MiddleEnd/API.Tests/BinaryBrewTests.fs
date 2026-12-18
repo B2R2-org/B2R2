@@ -244,6 +244,26 @@ type BinaryBrewTests() =
             asked.Value <- true
             addrs }
 
+  /// Wraps the default strategy so that it notes how many builders there are
+  /// each time it is asked for the functions to build once every builder is
+  /// done.
+  let notingStrategy (counts: ConcurrentQueue<int>) =
+    let inner = CFGRecovery() :> ICFGBuildingStrategy<_, _>
+    { new ICFGBuildingStrategy<DummyContext, DummyContext> with
+        member _.CreateFunctionContext() = inner.CreateFunctionContext()
+        member _.ResetFunctionContext ctx = inner.ResetFunctionContext ctx
+        member _.CreateGlobalContext() = inner.CreateGlobalContext()
+        member _.ActionPrioritizer = inner.ActionPrioritizer
+        member _.RecoveryTargets = inner.RecoveryTargets
+        member _.OnAction(ctx, queue, action) =
+          inner.OnAction(ctx, queue, action)
+        member _.OnCreate ctx = inner.OnCreate ctx
+        member _.OnFinish ctx = inner.OnFinish ctx
+        member _.OnCyclicDependency deps = inner.OnCyclicDependency deps
+        member _.FindCandidatesForPostProcessing builders =
+          counts.Enqueue builders.Length
+          inner.FindCandidatesForPostProcessing builders }
+
   /// Wraps the default strategy so that every action first runs the given
   /// hook, which lets a test make the recovery fail on purpose.
   let hookStrategy hook =
@@ -1030,6 +1050,25 @@ type BinaryBrewTests() =
     let fns = brewX86Uncovered code
     let expected = [| 0x0UL; 0x10UL; 0x20UL; 0x30UL |]
     CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
+
+  [<TestMethod>]
+  member _.``The strategy is asked to post-process once rounds find none``() =
+    (* The chain above: the strategy is asked for the functions to build once
+       every builder is done only after the identification finds no more, by
+       when each of the four functions has a builder, rather than in every
+       round, as asking hands it every builder. *)
+    let padding = String.replicate 10 "cc"
+    let code =
+      "c3" + String.replicate 15 "cc" + "b801000000c3" + padding
+      + "b802000000c3" + padding + "b803000000c3"
+      |> ByteArray.ofHexString
+    let hdl = BinHandle.LoadRawImage(code, ISA "x86")
+    let funcId =
+      IntelFunctionIdentification(hdl, ExceptionInfo hdl)
+      :> IFunctionIdentifiable
+    let counts = ConcurrentQueue<int>()
+    BinaryBrew(hdl, funcId, notingStrategy counts) |> ignore
+    CollectionAssert.AreEqual([| 4 |], counts.ToArray())
 
   [<TestMethod>]
   member _.``A round of the new functions finds what a round of all finds``() =

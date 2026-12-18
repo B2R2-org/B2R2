@@ -516,18 +516,25 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     | Error _ ->
       not builders.IsClosed
 
+  /// Finds the functions that the strategy asks to build once every builder is
+  /// done, as far as building them starts anything.
+  let findPostProcessingCandidates () =
+    strategy.FindCandidatesForPostProcessing builders.Values
+    |> Array.filter startsBuilding
+
   /// Finds the functions to build once every builder is done: those that the
-  /// strategy asks for and, while it identifies, those that the identification
-  /// finds, as far as building them starts anything.
+  /// identification finds while it identifies, or else those that the
+  /// strategy asks for. Asking the strategy hands it every builder, which a
+  /// big binary would copy in every round, so the strategy waits until the
+  /// identification finds no more, as gap analysis does.
   let findMoreCandidates () =
-    let candidates =
-      strategy.FindCandidatesForPostProcessing builders.Values
-      |> Array.filter startsBuilding
     match identification with
     | Some identification when isIdentifying ->
-      Array.append candidates (identifyMore identification)
+      match identifyMore identification with
+      | [||] -> findPostProcessingCandidates ()
+      | found -> found
     | _ ->
-      candidates
+      findPostProcessingCandidates ()
 
   /// Finds the first gap of the function that is worth analyzing, if any. Only
   /// a function with a jump table has one, as its table may reach code that

@@ -508,8 +508,10 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// What the code of the functions covers that the rounds since went through.
   let mutable laterCover = AddrRangeUnion.ofArray [||]
 
-  /// The most ranges that laterCover holds before they join baseCover.
-  let maxLaterRanges = 65536
+  /// The most ranges that laterCover holds before they join baseCover, few
+  /// enough that the array of them, which a round makes anew, stays out of
+  /// the heap of large objects, where it would stay until a full collection.
+  let maxLaterRanges = 4096
 
   /// The most functions that a round adds to roundFunctions one by one, past
   /// which it merges them with the others in one go.
