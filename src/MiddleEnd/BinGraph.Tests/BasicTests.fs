@@ -375,7 +375,7 @@ type BasicTests() =
        that spans them, whatever label either of the two carries. *)
     let g1, vmap1 = digraph1 t
     let e1 = g1.FindEdge(vmap1[1], vmap1[2])
-    let named = Edge<int, int>(vmap1[1], vmap1[2], null)
+    let named = Edge<int, int>(vmap1[1], vmap1[2], 0, false)
     Assert.AreNotSame(e1, named)
     Assert.AreEqual<Edge<int, int>>(e1, named)
     let dict = Dictionary<Edge<int, int>, int>()

@@ -101,14 +101,14 @@ type MutableDiGraph<'V, 'E when 'V: equality and 'E: equality>
     id <- max id vid
     addVertex data vid
 
-  let addEdge (src: IVertex<'V>) (dst: IVertex<'V>) label =
+  let addEdge (src: IVertex<'V>) (dst: IVertex<'V>) label hasLabel =
     let src = findOwnVertex src
     let dst = findOwnVertex dst
     let key = struct (src.ID, dst.ID)
     if edges.ContainsKey key then
       ()
     else
-      let edge = Edge(src, dst, label)
+      let edge = Edge(src, dst, label, hasLabel)
       edges[key] <- edge
       succs[src.ID].Add edge
       preds[dst.ID].Add edge
@@ -203,8 +203,7 @@ type MutableDiGraph<'V, 'E when 'V: equality and 'E: equality>
   member private _.CopyEdgeFrom(e: Edge<'V, 'E>) =
     let src = vertices[e.First.ID]
     let dst = vertices[e.Second.ID]
-    if e.HasLabel then addEdge src dst (EdgeLabel e.Label)
-    else addEdge src dst null
+    addEdge src dst e.RawLabel e.HasLabel
 
   /// Rewrites the adjacency lists of the given vertex to follow the order of
   /// the given ones. Copying the edges above adds them in whatever order the
@@ -297,10 +296,10 @@ type MutableDiGraph<'V, 'E when 'V: equality and 'E: equality>
     member _.RemoveVertex v = removeVertex v
 
     member _.AddEdge(src: IVertex<'V>, dst: IVertex<'V>, label) =
-      addEdge src dst (EdgeLabel label)
+      addEdge src dst label true
 
     member _.AddEdge(src: IVertex<'V>, dst: IVertex<'V>) =
-      addEdge src dst null
+      addEdge src dst Unchecked.defaultof<'E> false
 
     member _.RemoveEdge(src: IVertex<'V>, dst: IVertex<'V>) =
       removeEdge src dst
