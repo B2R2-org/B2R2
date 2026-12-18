@@ -400,12 +400,14 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   /// Asks the identification for more functions in what has been built,
   /// keeping those that no builder starts at yet: a function that is built or
   /// failed to be needs no second start. The functions that it only guesses
-  /// follow.
+  /// follow. The builders are gone through, and each makes its function, in
+  /// parallel, as no builder runs once every one is done.
   let identifyMore (identification: IIncrementalFunctionIdentifiable) =
     let recovered =
       builders.Values
-      |> Array.filter (fun builder -> builder.BuilderState = Finished)
-      |> Array.map (fun builder -> builder.ToFunction())
+      |> ParallelArray.choose (fun builder ->
+        if builder.BuilderState = Finished then ValueSome(builder.ToFunction())
+        else ValueNone)
     let found =
       identification.IdentifyMore recovered
       |> Array.map builders.RegisterEntry
@@ -511,22 +513,31 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
         member _.GetGlobalContext accessor = accessor globalCtx
         member _.UpdateGlobalContext _ = invalidOp changes }
 
+  /// Lets the given context ask the manager through the channel that answers
+  /// right away, returning the channel that it had.
+  let lendRevisingChannel (ctx: CFGBuildingContext<'FnCtx, 'GlCtx>) =
+    let own = ctx.ManagerChannel
+    ctx.ManagerChannel <- revisingChannel
+    own
+
   /// Finds the functions that the given strategy revises, letting the contexts
   /// of the builders ask the manager through the channel that answers right
-  /// away, and giving them back their own afterwards.
+  /// away, and giving them back their own afterwards. The contexts are gone
+  /// through in parallel, as no builder runs then, while going through those
+  /// of every function one after another takes long, as they lie all over the
+  /// heap.
   let findRevised (revising: ICFGRevisingStrategy<'FnCtx, 'GlCtx>) =
     let contexts =
       builders.Values
-      |> Array.choose (function
-        | :? ICFGBuildable<'FnCtx, 'GlCtx> as built -> Some built.Context
-        | _ -> None)
-    let channels = contexts |> Array.map _.ManagerChannel
-    for ctx in contexts do ctx.ManagerChannel <- revisingChannel
+      |> ParallelArray.choose (function
+        | :? ICFGBuildable<'FnCtx, 'GlCtx> as built -> ValueSome built.Context
+        | _ -> ValueNone)
+    let channels = contexts |> ParallelArray.map lendRevisingChannel
     try
       revising.FindFunctionsToRebuild builders.Values
     finally
-      Array.iter2 (fun (ctx: CFGBuildingContext<_, _>) channel ->
-        ctx.ManagerChannel <- channel) contexts channels
+      contexts
+      |> ParallelArray.iteri (fun i ctx -> ctx.ManagerChannel <- channels[i])
 
   /// Builds again the functions that the strategy revises once every builder
   /// is done, telling whether there are any.

@@ -83,12 +83,16 @@ module internal FunctionIdentificationCommon =
     |> Set.ofSeq
 
   /// Pairs each of the given functions, in the order of their entries, with
-  /// the entry of the next one.
+  /// the entry of the next one. The functions are read in parallel, as
+  /// reading those of a large binary one after another takes long, as they
+  /// lie all over the heap.
   let withNextEntries (fns: Function[]) =
-    let sorted = fns |> Array.sortBy (fun fn -> fn.EntryPoint)
+    let entries = fns |> ParallelArray.map (fun fn -> fn.EntryPoint)
+    let sorted = Array.copy fns
+    System.Array.Sort(entries, sorted)
     sorted
-    |> Array.mapi (fun i fn ->
-      if i + 1 < sorted.Length then fn, sorted[i + 1].EntryPoint
+    |> ParallelArray.mapi (fun i fn ->
+      if i + 1 < sorted.Length then fn, entries[i + 1]
       else fn, System.UInt64.MaxValue)
 
   /// Returns where the direct jump that ends the vertex goes, if it ends with
@@ -218,8 +222,9 @@ module internal FunctionIdentificationCommon =
   let private coverByCFG = ConditionalWeakTable<LowUIRCFG, _>()
 
   /// Returns what the code that the recovery has built for the functions
-  /// covers.
+  /// covers, reading the functions in parallel, as reading one reads only its
+  /// own CFG.
   let coverOf (fns: Function[]) =
     fns
-    |> Array.collect (readOnce coverByCFG readCover)
+    |> ParallelArray.collect (readOnce coverByCFG readCover)
     |> AddrRangeUnion.ofArray

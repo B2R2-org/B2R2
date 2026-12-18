@@ -15,6 +15,7 @@
     <Compile Include="JmpTableRecoveryNotebookTests.fs" />
     <Compile Include="JmpTableInfoTests.fs" />
     <Compile Include="FunctionDependenceMapTests.fs" />
+    <Compile Include="ParallelArrayTests.fs" />
     <Compile Include="BinaryBrewTests.fs" />
     <Compile Include="PEBinaryBrewTests.fs" />
     <Compile Include="MachBinaryBrewTests.fs" />

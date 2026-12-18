@@ -1947,13 +1947,15 @@ module internal CFGRecoveryCommon =
   /// code. Without the call frame information of every function, a function
   /// comes to light only as code calls it, which may be after a jump there
   /// has been built. The manager finds them once every builder is done,
-  /// answering itself what the rules ask it.
+  /// answering itself what the rules ask it, and checks the functions in
+  /// parallel, as each check reads only its own function and what the
+  /// manager answers, which no builder changes then.
   let findFunctionsMissingTailCalls rules guesses builders =
     let entries =
       builders
-      |> Array.filter (fun (builder: IFunctionBuilder) ->
-        builder.BuilderState <> Invalid)
-      |> Array.map (fun builder -> builder.EntryPoint)
+      |> ParallelArray.choose (fun (builder: IFunctionBuilder) ->
+        if builder.BuilderState <> Invalid then ValueSome builder.EntryPoint
+        else ValueNone)
       |> HashSet
     let isToRebuild (builder: IFunctionBuilder) =
       match builder with
@@ -1963,7 +1965,7 @@ module internal CFGRecoveryCommon =
       | _ ->
         false
     builders
-    |> Array.filter isToRebuild
+    |> ParallelArray.filter isToRebuild
     |> Array.map (fun builder -> builder.EntryPoint)
 
   /// Returns the ranges of the blocks of the given function from its entry on.

@@ -24,8 +24,10 @@
 
 namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
+open System.Collections.Concurrent
 open System.Collections.Generic
 open System.Runtime.CompilerServices
+open System.Threading
 open B2R2
 open B2R2.FrontEnd
 open B2R2.FrontEnd.BinFile
@@ -89,11 +91,13 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     && not (BinFileOps.isInImportTable file v)
     && (frameStarts.Contains v || not (AddrRangeUnion.containsAddr v frames))
 
-  let lu = hdl.NewLiftingUnit()
+  /// The lifting unit of each thread, as identification reads the recovered
+  /// functions in parallel.
+  let lu = new ThreadLocal<LiftingUnit>(fun () -> hdl.NewLiftingUnit())
 
   /// Whether the code at each address starts cleanly, as telling it takes
   /// lifting, while rounds of identification ask again.
-  let cleanStarts = Dictionary<Addr, bool>()
+  let cleanStarts = ConcurrentDictionary<Addr, bool>()
 
   /// Tells whether the code at the address starts cleanly.
   let startsCleanly addr =
@@ -101,9 +105,7 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     | true, clean ->
       clean
     | false, _ ->
-      let clean = IntelCode.startsCleanly hdl lu addr
-      cleanStarts[addr] <- clean
-      clean
+      cleanStarts.GetOrAdd(addr, IntelCode.startsCleanly hdl lu.Value addr)
 
   /// Tells whether the relocation that the given address holds lies in data,
   /// rather than in code, where it is part of an instruction or of a jump
@@ -173,12 +175,13 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   let takenByCFG = ConditionalWeakTable<LowUIRCFG, _>()
 
   /// Returns the code addresses that the given recovered functions take, where
-  /// the code starts cleanly and no recovered function covers it.
+  /// the code starts cleanly and no recovered function covers it, reading the
+  /// functions and checking the addresses in parallel.
   let findTakenEntries internals covered =
     internals
-    |> Array.collect (readOnce takenByCFG readTakenAddresses)
+    |> ParallelArray.collect (readOnce takenByCFG readTakenAddresses)
     |> Array.distinct
-    |> Array.filter (fun addr ->
+    |> ParallelArray.filter (fun addr ->
       not (AddrRangeUnion.containsAddr addr covered) && startsCleanly addr)
 
   /// Returns the vertices of the blocks that the recovery has built for the
@@ -214,7 +217,7 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     | Some _ as table ->
       table
     | None ->
-      match lu.TryParseInstruction addr with
+      match lu.Value.TryParseInstruction addr with
       | Ok ins when IntelCode.isPadding ins ->
         tryFindTable fn (addr + uint64 ins.Length)
       | _ ->
@@ -280,7 +283,7 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     | Ok 0xccUL ->
       Some addr
     | _ ->
-      match lu.TryParseInstruction addr with
+      match lu.Value.TryParseInstruction addr with
       | Ok ins when n > 0 ->
         tryFindPaddingPast (addr + uint64 ins.Length) (n - 1)
       | _ ->
@@ -480,9 +483,11 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
 
   /// Finds where the functions that follow the given ones start, which covers
   /// functions that nothing calls or points to, such as dead code that a
-  /// linker keeps.
+  /// linker keeps, reading the functions in parallel, as reading one reads
+  /// only its own CFG and the binary.
   let findNextStarts internals covered =
-    withNextEntries internals |> Array.choose (tryFindStartPast covered)
+    withNextEntries internals
+    |> ParallelArray.choose (tryFindStartPast covered >> ValueOption.ofOption)
 
   /// Checks if the Intel code of the given binary needs this identification:
   /// that of a PE image, whose frames, if any, leave leaf functions out, and
@@ -503,7 +508,8 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       |> Array.distinct
 
     member _.IdentifyMore recovered =
-      let internals = recovered |> Array.filter (fun fn -> not fn.IsExternal)
+      let internals =
+        recovered |> ParallelArray.filter (fun fn -> not fn.IsExternal)
       let covered = coverOf internals
       Array.append (findTakenEntries internals covered)
                    (findNextStarts internals covered)
