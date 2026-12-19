@@ -208,17 +208,7 @@ type internal InternalFnCFGBuilder<'FnCtx, 'GlCtx>
       assert (state = Finished)
       match finishedFunction with
       | null ->
-        let jmptbls = Seq.toArray ctx.JumpTables.Values
-        let fn =
-          Function(ctx.FunctionAddress,
-                   ctx.FunctionName,
-                   ctx.CFG,
-                   ctx.NonReturningStatus,
-                   ctx.IntraCallTable.Callees,
-                   ctx.Callers,
-                   jmptbls,
-                   false,
-                   ctx.References)
+        let fn = Function.OfContext ctx
         finishedFunction <- fn
         fn
       | fn ->

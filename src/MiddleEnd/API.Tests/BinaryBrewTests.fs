@@ -689,6 +689,40 @@ type BinaryBrewTests() =
     Assert.AreEqual<(Addr * int * Addr list) list>(beforeGaps, seen[0])
     Assert.AreEqual<(Addr * int * Addr list) list>(expected, jumpTablesOf fn)
 
+  /// Checks that an identification that reads each function as soon as the
+  /// recovery has built it reads every function that the recovery builds
+  /// while it identifies, before the function lets go of the statements of
+  /// its blocks.
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``An eager identification reads functions before they let go``() =
+    let bytes = readZippedBinary "elf_x64_jmptbl"
+    let hdl = BinHandle.LoadFileBytes(bytes, ISA "x64")
+    let found =
+      FunctionIdentification(hdl, ExceptionInfo hdl) :> IFunctionIdentifiable
+    let holding = ConcurrentDictionary<Addr, bool>()
+    let holdsStatements (fn: Function) =
+      fn.CFG.Vertices
+      |> Array.forall (fun v ->
+        v.VData.Internals.IsAbstract || v.VData.HoldsStatements)
+    let identification =
+      { new IEagerFunctionIdentifiable with
+          member _.Identify() = found.Identify()
+          member _.IdentifyMore _ = [||]
+          member _.ReadBuilt fn = holding[fn.EntryPoint] <- holdsStatements fn }
+    let strategy = CFGRecovery(hdl.ISA, CFGRecoveryOptions.Default)
+    let entries =
+      BinaryBrew(hdl, identification, strategy).Functions.Sequence
+      |> Seq.filter (fun fn -> not fn.IsExternal)
+      |> Seq.map _.EntryPoint
+      |> Seq.toList
+    let wasReadHolding addr =
+      match holding.TryGetValue addr with
+      | true, holds -> holds
+      | false, _ -> false
+    Assert.AreNotEqual<int>(0, entries.Length)
+    Assert.AreEqual<bool>(true, entries |> List.forall wasReadHolding)
+
   [<TestMethod>]
   [<Timeout(10000)>]
   member _.``BinaryBrew drops an entry that jumps through its own table``() =

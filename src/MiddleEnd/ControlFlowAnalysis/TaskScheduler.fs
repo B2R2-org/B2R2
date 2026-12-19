@@ -72,6 +72,13 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   /// such a function.
   let mutable isIdentifying = Option.isSome identification
 
+  /// The identification as one that reads each function as soon as it is
+  /// built, if it is one.
+  let eagerIdentification =
+    match identification with
+    | Some(:? IEagerFunctionIdentifiable as eager) -> Some eager
+    | _ -> None
+
   /// Functions with a jump table that finished while gap analysis waited.
   let functionsAwaitingGaps = HashSet<Addr>()
 
@@ -1240,3 +1247,18 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
 
   /// Posts a command to the msgbox.
   member _.PostCommand cmd = msgbox.Post cmd
+
+  /// Lets the identification read the function that the given builder has
+  /// built with the given result, if it reads functions as soon as they are
+  /// built, and the builder has built its function while it identifies. The
+  /// worker that built the function calls this on its own thread before it
+  /// reports the result, so that the identification reads the function before
+  /// the manager finalizes the builder, which has its blocks let go of what
+  /// they hold. The identification may end meanwhile, which costs no more than
+  /// a read that no round asks for.
+  member _.ReadBuilt(builder: ICFGBuildable<_, _>, result) =
+    match eagerIdentification, result with
+    | Some eager, (MoveOn | MoveOnButReloadCallers _) when isIdentifying ->
+      eager.ReadBuilt(Function.OfContext builder.Context)
+    | _ ->
+      ()

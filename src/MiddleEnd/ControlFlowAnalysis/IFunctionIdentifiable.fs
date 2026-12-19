@@ -86,3 +86,19 @@ and IGuessingFunctionIdentifiable =
   /// empty array once it guesses no more. The functions are valid only during
   /// the call.
   abstract GuessMore: recovered: Function[] -> Addr[]
+
+/// Represents an incremental function identification strategy that reads what
+/// it needs of a function as soon as the recovery has built it, while the
+/// blocks of the function still hold their instructions and statements. The
+/// recovery lets those go once the function is done, so a round of
+/// IdentifyMore that reads the function only then would have its blocks parse
+/// and lift them again, and hold the statements again once lifted.
+and IEagerFunctionIdentifiable =
+  inherit IIncrementalFunctionIdentifiable
+
+  /// Reads what the identification needs of the given function, which the
+  /// recovery has just built, keeping it for the rounds of IdentifyMore to
+  /// come as long as the function stays as it is. The recovery calls this on
+  /// the thread that built the function while other threads build others, so
+  /// calls may run at once. The function is valid only during the call.
+  abstract ReadBuilt: built: Function -> unit

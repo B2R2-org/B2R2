@@ -91,5 +91,17 @@ type Function(entryPoint,
   /// raises whatever that raises.
   member _.References with get(): AddressReference[] = references.Value
 
+  /// Creates a function of what the given context has built so far.
+  static member internal OfContext(ctx: CFGBuildingContext<_, _>) =
+    Function(ctx.FunctionAddress,
+             ctx.FunctionName,
+             ctx.CFG,
+             ctx.NonReturningStatus,
+             ctx.IntraCallTable.Callees,
+             ctx.Callers,
+             Seq.toArray ctx.JumpTables.Values,
+             false,
+             ctx.References)
+
   interface ILinkage with
     member _.IsExternal with get() = isExtern
