@@ -249,6 +249,32 @@ type SH4BinaryBrewTests() =
       let entries = fns.Sequence |> Seq.map _.EntryPoint |> Seq.sort
       CollectionAssert.AreEqual([| 0x0UL; 0x10UL |], Seq.toArray entries)
 
+  (* The identification reads the literals that the code of every function
+     loads, which takes the statements of its blocks, so it reads them while
+     the blocks still hold them, and no round lifts them again once the
+     function has let them go. *)
+  [<TestMethod>]
+  member _.``Identification leaves done functions without statements``() =
+    let fns =
+      recoverCode
+        [ "02d1" (* 0x00: mov.l 0xc, r1 *)
+          "0b41" (* jsr @r1 *)
+          "0900" (* nop *)
+          "0b00" (* 0x06: rts *)
+          "00e0" (* mov #0, r0 *)
+          "0900" (* nop *)
+          "10000000" (* 0x0c: .long 0x10 *)
+          "0b00" (* 0x10: rts *)
+          "05e0" (* mov #5, r0 *) ]
+    let blocks =
+      fns.Sequence
+      |> Seq.filter (fun fn -> not fn.IsExternal)
+      |> Seq.collect (fun fn -> fn.CFG.Vertices)
+      |> Seq.filter (fun v -> not v.VData.Internals.IsAbstract)
+      |> Seq.toList
+    Assert.AreNotEqual<int>(0, blocks.Length)
+    Assert.AreEqual<bool>(false, blocks |> List.exists _.VData.HoldsStatements)
+
   (* Nothing tells what the function that r4 points to is, so R0, where it
      returns its value, holds what it returns as the call returns rather than
      the address that MOVA left there, and the call through R0 then reaches
