@@ -441,6 +441,37 @@ type BinaryBrewTests() =
       Assert.AreNotEqual<int>(0, factory.Count)
       Assert.AreEqual<int>(0, factory.ParsedInstructionCount)
 
+  /// Checks that a builder that starts over forgets where a walk that it has
+  /// abandoned cut its blocks, such as a walk into an entry that a jump table
+  /// no longer has, so that what it builds anew does not depend on when it had
+  /// to start over.
+  [<TestMethod>]
+  member _.``A reset builder forgets where abandoned walks cut blocks``() =
+    let bytes = readZippedBinary "elf_x64_jmptbl"
+    let hdl = BinHandle.LoadFileBytes(bytes, ISA "x64")
+    let brew = BinaryBrew hdl
+    let firstLengthOf (ctx: CFGBuildingContext<DummyContext, DummyContext>) =
+      let entry = ProgramPoint(ctx.FunctionAddress, 0)
+      match ctx.BBLFactory.TryFind entry with
+      | Ok blk when blk.Internals.Instructions.Length > 1 ->
+        Some(ctx, blk.Internals.Instructions[0].Length)
+      | _ ->
+        None
+    let ctx, length =
+      brew.Builders.Values
+      |> Array.pick (function
+        | :? ICFGBuildable<DummyContext, DummyContext> as builder
+          when builder.BuilderState = Finished && not builder.IsExternal ->
+          firstLengthOf builder.Context
+        | _ ->
+          None)
+    let cut = ctx.FunctionAddress + uint64 length
+    ctx.ScanBBLs [| cut |] |> ignore
+    Assert.AreEqual<bool>(true, ctx.BBLFactory.Contains(ProgramPoint(cut, 0)))
+    ctx.Reset()
+    ctx.ScanBBLs [| ctx.FunctionAddress |] |> ignore
+    Assert.AreEqual<bool>(false, ctx.BBLFactory.Contains(ProgramPoint(cut, 0)))
+
   /// Each round of identification asks every finished builder for its
   /// function, which stays the same until the builder finishes again.
   [<TestMethod>]

@@ -480,6 +480,7 @@ type ARMBinaryBrewTests() =
      function before f is built, and f calls it as its tail rather than lose
      the code of g past its entry. *)
   [<TestMethod>]
+  [<Timeout(10000)>]
   member _.``Code that runs into another function calls it as its tail``() =
     let fns =
       recoverCode

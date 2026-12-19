@@ -110,6 +110,14 @@ module internal CFGRecoveryCommon =
   let scanBBLs (ctx: CFGBuildingContext<_, _>) entryPoints =
     ctx.ScanBBLs entryPoints
 
+  /// Scans the blocks of the function from its entry, cutting them first at
+  /// the entries of the functions that it ran on into, as a function that
+  /// starts over has no block cut there.
+  let scanFromEntry (ctx: CFGBuildingContext<_, _>) =
+    if ctx.EntriesCutAt.Count = 0 then ()
+    else ctx.ScanBBLs(Seq.sort ctx.EntriesCutAt) |> ignore
+    ctx.ScanBBLs [ ctx.FunctionAddress ]
+
   let pushAction (ctx: CFGBuildingContext<_, _>) action =
     ctx.ActionQueue.Push(action)
 
@@ -1619,10 +1627,12 @@ module internal CFGRecoveryCommon =
   /// next function came to light, keeps the code past the entry, while the
   /// function ends at the entry and drops what that code jumps to. Built
   /// again, the function calls the next one as its tail where it runs into it.
+  /// The function notes the entry, to cut its blocks there whenever it starts
+  /// over, and cuts them at each entry once.
   let cutsAtNextEntry (ctx: CFGBuildingContext<_, _>) =
     match ctx.ManagerChannel.GetNextFunctionAddress ctx.FunctionAddress with
     | Some entry when runsIntoEntry ctx entry ->
-      Result.isOk (ctx.ScanBBLs [ entry ])
+      Result.isOk (ctx.ScanBBLs [ entry ]) && ctx.EntriesCutAt.Add entry
     | _ ->
       false
 

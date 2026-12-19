@@ -47,7 +47,7 @@ module private CFGRecovery =
       dbglog ctx.ThreadID (nameof InitiateCFG) $"{fnAddr:x}"
 #endif
       let pp = ProgramPoint(fnAddr, 0)
-      match scanBBLs ctx [ fnAddr ] with
+      match scanFromEntry ctx with
       | Ok _ ->
         buildCFG ctx cfgRec rules syscallAnalysis useTCHeuristic queue [| pp |]
       | Error e ->

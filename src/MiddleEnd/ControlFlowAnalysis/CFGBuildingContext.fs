@@ -87,6 +87,8 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
 
   let entriesPastBoundary = HashSet<Addr * int>()
 
+  let entriesCutAt = HashSet<Addr>()
+
   let sharedCode = List<AddrRange>()
 
   let mutable isGuessedEntry = false
@@ -250,6 +252,13 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   /// once for each entry.
   member internal _.EntriesPastBoundary with get() = entriesPastBoundary
 
+  /// Entries of the functions that a block of the function ran on into, as the
+  /// function scanned the block before those functions were known. Finding
+  /// one builds the function again with the block cut there, which keeps
+  /// them, as a scan from within the function parses past each anew once the
+  /// function starts over.
+  member internal _.EntriesCutAt with get() = entriesCutAt
+
   /// Ranges of the blocks of other functions whose code the function shares,
   /// as it jumps into the middle of their code past where the next function
   /// starts, as hand-written code does. The function takes the code there in
@@ -411,6 +420,7 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   member internal this.Reset() =
     this.Vertices.Clear()
     this.CFG <- LowUIRCFG.create this.CFG.ImplementationType
+    bblFactory.Reset()
     cp.State.Reset()
     uva.State.Reset()
     releasedAnalyses <- false

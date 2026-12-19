@@ -53,13 +53,13 @@ type BBLFactory internal(hdl: BinHandle,
   let mutable parsed = Dictionary<Addr, IInstruction>()
 
   /// Inter-instruction (i.e., disassembly level) leaders.
-  let interLeaders = SortedSet<Addr>()
+  let mutable interLeaders = SortedSet<Addr>()
 
   /// Leaders added since the last commit, which are the only ones that can
   /// cut a BBL.
   let newLeaders = List<Addr>()
 
-  let bbls = Dictionary<ProgramPoint, LowUIRBasicBlock>()
+  let mutable bbls = Dictionary<ProgramPoint, LowUIRBasicBlock>()
 
   /// Upper bound on the byte length of every BBL. If a BBL contains an address
   /// A, the BBL must start within this many bytes before A, so commit only
@@ -500,6 +500,17 @@ type BBLFactory internal(hdl: BinHandle,
   member internal _.ReleaseInstructions() =
     parsed <- Dictionary()
     irBuilder.Stream.TrimExcess()
+
+  /// Forgets every BBL and every leader, so that the scans that follow cut no
+  /// BBL where a walk that the function has abandoned found a leader, as when
+  /// it starts over. A swap for empty collections leaves them intact for any
+  /// reader still looking them up. The parsed instructions stay, as the same
+  /// address parses to the same instruction however the BBLs are cut.
+  member internal _.Reset() =
+    interLeaders <- SortedSet()
+    newLeaders.Clear()
+    bbls <- Dictionary()
+    maxBBLLen <- 1UL
 
   /// Scans all directly reachable intra-procedural BBLs from the given
   /// addresses. This function does not handle indirect branches nor call
