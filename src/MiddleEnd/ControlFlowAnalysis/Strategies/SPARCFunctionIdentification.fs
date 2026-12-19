@@ -666,3 +666,8 @@ type SPARCFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       recovered
       |> Array.filter (fun fn -> not fn.IsExternal)
       |> guessNextStarts
+
+  /// Reads the values that the code of a function hands on, which a round
+  /// reads of every function, while its blocks still hold their statements.
+  interface IEagerFunctionIdentifiable with
+    member _.ReadBuilt built = valuesHandedOnBy built |> ignore

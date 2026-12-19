@@ -281,3 +281,8 @@ type M68KFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
         |> Array.filter (fun addr -> isCodePointer addr && showsEntry addr)
       Array.append led (findNextStarts internals |> Array.filter isCodePointer)
       |> Array.distinct
+
+  /// Reads the addresses that the code of a function takes, which a round
+  /// reads of every function, while its blocks still hold their instructions.
+  interface IEagerFunctionIdentifiable with
+    member _.ReadBuilt built = addressesTakenBy built |> ignore
