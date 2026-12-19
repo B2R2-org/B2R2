@@ -335,7 +335,7 @@ type S390FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// recovery has built of it, and where that ends.
   let findResumes internals =
     withNextEntries internals
-    |> Array.fold (fun (reach, starts) (fn: Function, next) ->
+    |> Array.fold (fun (reach, starts) (struct (fn: Function, next)) ->
       let built = findBuiltCode fn
       match tryFindCodeEnd built with
       | Some codeEnd ->
@@ -411,3 +411,8 @@ type S390FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       recovered
       |> Array.filter (fun fn -> not fn.IsExternal)
       |> guessNextStarts
+
+  /// Reads the addresses that the code of a function takes, which a round
+  /// reads of every function, while its blocks still hold their instructions.
+  interface IEagerFunctionIdentifiable with
+    member _.ReadBuilt built = addressesTakenBy built |> ignore

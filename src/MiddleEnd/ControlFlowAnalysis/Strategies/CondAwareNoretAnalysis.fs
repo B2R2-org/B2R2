@@ -265,8 +265,7 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
     | _ -> Terminator.impossible ()
 
   let tryGetValue (state: LowUIRSparseDataFlow.State<_>) v varKind =
-    let defs = state.PerVertexIncomingDefs[v]
-    match Map.tryFind varKind defs with
+    match state.TryGetIncomingDef(v, varKind) with
     | Some defVp -> state.GetAbsValue defVp |> Some
     | None -> None
 
@@ -661,8 +660,8 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
   /// at the start of its block, where no statement defines anything.
   let tryFindOuterDef (state: LowUIRSparseDataFlow.State<_>) pp read =
     let vp = { ProgramPoint = pp; VarKind = VarKind.ofIRExpr read }
-    match state.UseDefMap.TryGetValue vp with
-    | true, defVp ->
+    match state.TryFindReachingDef vp with
+    | Some defVp ->
       match state.StmtOfBBLs.TryGetValue defVp.ProgramPoint with
       | true, (LowUIR.Put(Src = src), v) ->
         let stmts = state.GetStmtInfos v
@@ -670,7 +669,7 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
         Some(stmts, i, src)
       | _ ->
         None
-    | false, _ ->
+    | None ->
       None
 
   /// Checks if the data flow of the given state finds the given expression

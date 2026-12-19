@@ -226,8 +226,8 @@ type M68KFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// entry ends, along with the instruction that it ends with, if the function
   /// has built any there, reading it anew only once the function or the next
   /// entry has changed.
-  let tryFindCodeEnd (fn: Function, next) =
-    readOnceUpTo codeEndByCFG readCodeEnd (fn, next)
+  let tryFindCodeEnd (struct (fn: Function, next)) =
+    readOnceUpTo codeEndByCFG readCodeEnd (struct (fn, next))
     |> Option.map (fun (codeEnd, above) -> fn, codeEnd, above, next)
 
   /// Returns the instruction right above where code resumes past the nops from
@@ -281,3 +281,8 @@ type M68KFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
         |> Array.filter (fun addr -> isCodePointer addr && showsEntry addr)
       Array.append led (findNextStarts internals |> Array.filter isCodePointer)
       |> Array.distinct
+
+  /// Reads the addresses that the code of a function takes, which a round
+  /// reads of every function, while its blocks still hold their instructions.
+  interface IEagerFunctionIdentifiable with
+    member _.ReadBuilt built = addressesTakenBy built |> ignore

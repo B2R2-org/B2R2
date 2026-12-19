@@ -26,6 +26,7 @@ namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
 open System.Collections.Generic
 open System.Runtime.CompilerServices
+open System.Threading
 open B2R2
 open B2R2.FrontEnd
 open B2R2.FrontEnd.BinFile
@@ -149,7 +150,9 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// Where the executable sections start, which no code runs into from above.
   let sectionStarts = findSectionStarts file
 
-  let lu = hdl.NewLiftingUnit()
+  /// The lifting unit of each thread, as the recovery has each function read
+  /// on the thread that builds it.
+  let lu = new ThreadLocal<LiftingUnit>(fun () -> hdl.NewLiftingUnit())
 
   /// Whether the code at each address starts cleanly, as telling it takes
   /// lifting, while rounds of identification ask again.
@@ -161,7 +164,7 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     | true, clean ->
       clean
     | false, _ ->
-      let clean = SH4Code.startsCleanly lu addr
+      let clean = SH4Code.startsCleanly lu.Value addr
       cleanStarts[addr] <- clean
       clean
 
@@ -174,7 +177,8 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     | true, shows ->
       shows
     | false, _ ->
-      let shows = SH4Code.showsEntry lu (sectionStarts.Contains addr) addr
+      let isSectionStart = sectionStarts.Contains addr
+      let shows = SH4Code.showsEntry lu.Value isSectionStart addr
       entryEvidence[addr] <- shows
       shows
 
@@ -244,24 +248,44 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   let findCodeEnd (blocks: ILowUIRBasicBlock[]) =
     blocks
     |> Array.map (fun blk ->
-      let ins = Array.last blk.Instructions
+      let ins = blk.LastInstruction
       ins.Address + uint64 ins.Extent)
     |> Array.max
 
-  /// Returns the data that the code of the given blocks reads where the PC
-  /// gives, as SH4Code tells, by its address, with the most that any of the
-  /// code reads there.
-  let collectReadData (blocks: ILowUIRBasicBlock[]) =
+  /// Reads the data that the code of the given function reads where the PC
+  /// gives, as SH4Code tells: the address and the size of each read, with
+  /// where the block that reads it starts.
+  let readPCRelativeData (fn: Function) =
+    fn.CFG.Vertices
+    |> Array.map (fun v -> v.VData.Internals)
+    |> Array.filter (fun blk -> not blk.IsAbstract)
+    |> Array.collect (fun blk ->
+      blk.Instructions
+      |> Array.choose (fun ins ->
+        SH4Code.tryReadData lu.Value (ins :?> SH4.Instruction))
+      |> Array.map (fun (addr, size) -> struct (blk.Range.Min, addr, size)))
+
+  /// The data that the code of each recovered function reads where the PC
+  /// gives, by its CFG, with the counts of its vertices and edges, as reading
+  /// it takes every instruction of the function.
+  let pcRelativeDataByCFG = ConditionalWeakTable<LowUIRCFG, _>()
+
+  /// Returns the data that the code of the given function reads where the PC
+  /// gives, reading it anew only once the function has changed.
+  let pcRelativeDataOf fn = readOnce pcRelativeDataByCFG readPCRelativeData fn
+
+  /// Returns the data that the code of the given function reads where the PC
+  /// gives, from its entry up to the given next entry, by its address, with
+  /// the most that any of the code reads there.
+  let collectReadData (fn: Function) next =
     let reads = Dictionary<Addr, uint64>()
-    for blk in blocks do
-      for ins in blk.Instructions do
-        match SH4Code.tryReadData lu (ins :?> SH4.Instruction) with
-        | Some(addr, size) ->
-          match reads.TryGetValue addr with
-          | true, known when known >= size -> ()
-          | _ -> reads[addr] <- size
-        | None ->
-          ()
+    for struct (start, addr, size) in pcRelativeDataOf fn do
+      if fn.EntryPoint <= start && start < next then
+        match reads.TryGetValue addr with
+        | true, known when known >= size -> ()
+        | _ -> reads[addr] <- size
+      else
+        ()
     reads
 
   /// Skips the nops and the data of the given reads from the given address
@@ -291,7 +315,7 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     | own ->
       let covered = own |> Array.map _.Range |> AddrRangeUnion.ofArray
       let codeEnd = findCodeEnd own
-      let reads = collectReadData own
+      let reads = collectReadData fn next
       covered.Ranges, Some(codeEnd, reads, skipPool reads next codeEnd)
 
   /// What the code of each recovered function tells up to the next entry, by
@@ -320,7 +344,7 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// function, unlike the code of a case that a table yet to be built reaches,
   /// which often returns a constant right away.
   let returnsAsAccessor (reads: Dictionary<Addr, uint64>) codeEnd start =
-    SH4Code.returnsValueAt lu start
+    SH4Code.returnsValueAt lu.Value start
     && reads.Keys |> Seq.exists (fun addr -> codeEnd <= addr && addr < start)
 
   /// Finds where the function that follows the given one starts, if one does
@@ -330,11 +354,12 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// away only as an accessor does, and no code of the given one, apart from
   /// the data that it reads, may jump there or past it, as the recovery may
   /// have yet to build what jumps there.
-  let tryFindStartPast covered (fn: Function, next) =
-    match readOwnCodeOnce (fn, next) with
+  let tryFindStartPast covered (struct (fn: Function, next)) =
+    match readOwnCodeOnce (struct (fn, next)) with
     | _, None ->
       None
     | _, Some(codeEnd, reads, start) ->
+      let lu = lu.Value
       let isStart =
         start < next
         && isCodePointer start
@@ -364,3 +389,12 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       let internals = recovered |> Array.filter (fun fn -> not fn.IsExternal)
       Array.append (findLoadedEntries internals) (findNextStarts internals)
       |> Array.distinct
+
+  /// Reads the literals that the code of a function loads and the data that it
+  /// reads where the PC gives, which a round reads of every function, while
+  /// its blocks still hold their instructions and statements.
+  interface IEagerFunctionIdentifiable with
+    member _.ReadBuilt built =
+      pcRelativeDataOf built |> ignore
+      if file.IsBaseRelative then ()
+      else readOnce loadedByCFG readLoadedAddresses built |> ignore

@@ -1,0 +1,82 @@
+(*
+  B2R2 - the Next-Generation Reversing Platform
+
+  Copyright (c) SoftSec Lab. @ KAIST, since 2016
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+*)
+
+namespace B2R2.MiddleEnd.Tests
+
+open Microsoft.VisualStudio.TestTools.UnitTesting
+open B2R2
+open B2R2.MiddleEnd.ControlFlowAnalysis
+
+[<TestClass>]
+type FunctionDependenceMapTests() =
+  let none = Array.empty<Addr>
+
+  [<TestMethod>]
+  member _.``Callers keep their order when one stops calling``() =
+    let map = FunctionDependenceMap()
+    for caller in [ 0x10UL; 0x20UL; 0x30UL ] do
+      map.AddDependency(caller, 0x100UL, false)
+    map.RemoveCallEdgesFrom 0x20UL
+    let callers = map.GetConfirmedCallers 0x100UL
+    CollectionAssert.AreEqual([| 0x10UL; 0x30UL |], callers)
+
+  [<TestMethod>]
+  member _.``Removing a function drops the calls from and to it``() =
+    let map = FunctionDependenceMap()
+    map.AddDependency(0x10UL, 0x100UL, false)
+    map.AddDependency(0x100UL, 0x200UL, false)
+    let callers = map.RemoveConfirmed 0x100UL
+    CollectionAssert.AreEqual([| 0x10UL |], callers)
+    CollectionAssert.AreEqual(none, map.GetConfirmedCallers 0x100UL)
+    CollectionAssert.AreEqual(none, map.GetConfirmedCallers 0x200UL)
+
+  [<TestMethod>]
+  member _.``Confirming a function moves its temporary callers``() =
+    let map = FunctionDependenceMap()
+    map.AddDependency(0x10UL, 0x100UL, true)
+    map.AddDependency(0x20UL, 0x100UL, true)
+    let expected = [| 0x10UL; 0x20UL |]
+    CollectionAssert.AreEqual(expected, map.Confirm 0x100UL)
+    CollectionAssert.AreEqual(expected, map.GetConfirmedCallers 0x100UL)
+
+  /// A function that many call, as a routine that reports a failure does,
+  /// loses a caller each time one is built again, which must cost nothing
+  /// like a walk over all of its callers.
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``Dropping the calls to a function that many call is fast``() =
+    let map = FunctionDependenceMap()
+    let callers = [| 1UL .. 200000UL |]
+    for caller in callers do map.AddDependency(caller, 0UL, false)
+    for caller in callers do map.RemoveCallEdgesFrom caller
+    CollectionAssert.AreEqual(none, map.GetConfirmedCallers 0UL)
+
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``Removing a function that many call is fast``() =
+    let map = FunctionDependenceMap()
+    let callers = [| 1UL .. 200000UL |]
+    for caller in callers do map.AddDependency(caller, 0UL, true)
+    CollectionAssert.AreEqual(callers, map.Confirm 0UL)
+    CollectionAssert.AreEqual(callers, map.RemoveConfirmed 0UL)

@@ -760,3 +760,8 @@ type ARM32FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       |> Seq.append (Array.filter evidence.IsLikelyEntry pointers)
       |> Seq.distinct
       |> Seq.toArray
+
+  /// Reads the calls that a function makes, which a round reads of every
+  /// function, while its blocks still hold their statements.
+  interface IEagerFunctionIdentifiable with
+    member _.ReadBuilt built = findCallsOnce built |> ignore

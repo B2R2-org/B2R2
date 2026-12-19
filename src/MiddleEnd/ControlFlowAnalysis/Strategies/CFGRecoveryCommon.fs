@@ -1881,19 +1881,25 @@ module internal CFGRecoveryCommon =
 
   /// Returns the jumps of the function of the given context that call no
   /// function as their tail, each with where a function would start that it
-  /// goes to, reading the function anew only once it has changed.
+  /// goes to, reading the function anew only once it has changed. The counts
+  /// are compared one by one, so that a function that stays the same costs no
+  /// allocation.
   let findUncalledJumps rules (ctx: CFGBuildingContext<_, _>) =
     let cfg = ctx.CFG
-    let stamp = cfg.VertexCount, cfg.EdgeCount, ctx.BlocksPastBoundary.Count
+    let pastCount = ctx.BlocksPastBoundary.Count
     match uncalledByCFG.TryGetValue cfg with
-    | true, (stampOfCache, jumps) when stampOfCache = stamp ->
+    | true, (vertexCount, edgeCount, pastCountOfCache, jumps)
+      when vertexCount = cfg.VertexCount
+           && edgeCount = cfg.EdgeCount
+           && pastCountOfCache = pastCount ->
       jumps
     | _ ->
       let jumps =
         cfg.Vertices
         |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
         |> Array.choose (tryFindUncalledJump rules ctx)
-      uncalledByCFG.AddOrUpdate(cfg, (stamp, jumps))
+      let stamped = cfg.VertexCount, cfg.EdgeCount, pastCount, jumps
+      uncalledByCFG.AddOrUpdate(cfg, stamped)
       jumps
 
   /// Judges the given jump of the function of the given context, which goes
@@ -1902,10 +1908,10 @@ module internal CFGRecoveryCommon =
     (rules: ICFGRecoveryRules<_, _>).JudgeTailCall(ctx, jmp, callee)
 
   /// Checks if the rules take the given jump of the function of the given
-  /// context for one that calls the function of the given entries at the
-  /// given callee as its tail.
-  let callsEntryAsTail ctx rules (entries: HashSet<Addr>) (jmp, callee) =
-    entries.Contains callee && judgeJump ctx rules (jmp, callee) = TailCall
+  /// context for one that calls the function at the given callee as its tail,
+  /// where a builder that has not failed starts.
+  let callsEntryAsTail ctx rules (jmp, callee) =
+    isFuncEntryPoint ctx callee && judgeJump ctx rules (jmp, callee) = TailCall
 
   /// Checks if the rules take the given jump of the function of the given
   /// context for one that may call a function at the given callee as its
@@ -1928,14 +1934,14 @@ module internal CFGRecoveryCommon =
 
   /// Checks if the function that the given builder has built jumps to code
   /// without calling it as its tail, while the rules now take the jump for a
-  /// tail call, to a function of the given entries, or on a guess where
-  /// guesses count. The rules may keep a jump to an entry within its function
-  /// on purpose, as one to a part that a compiler split off the function,
-  /// which building the function again would keep so.
-  let missesTailCall rules guesses entries (builder: ICFGBuildable<_, _>) =
+  /// tail call, to a function, or on a guess where guesses count. The rules
+  /// may keep a jump to an entry within its function on purpose, as one to a
+  /// part that a compiler split off the function, which building the
+  /// function again would keep so.
+  let missesTailCall rules guesses (builder: ICFGBuildable<_, _>) =
     let ctx = builder.Context
     let jumps = findUncalledJumps rules ctx
-    Array.exists (callsEntryAsTail ctx rules entries) jumps
+    Array.exists (callsEntryAsTail ctx rules) jumps
     || (guesses && missesGuessedTailCall rules ctx jumps)
 
   /// Finds the functions that jump to code without calling it as their tail,
@@ -1947,24 +1953,29 @@ module internal CFGRecoveryCommon =
   /// code. Without the call frame information of every function, a function
   /// comes to light only as code calls it, which may be after a jump there
   /// has been built. The manager finds them once every builder is done,
-  /// answering itself what the rules ask it.
+  /// answering itself what the rules ask it, and checks the functions in
+  /// parallel, as each check reads only its own function and what the
+  /// manager answers, which no builder changes then. Each check tells its
+  /// function whatever the other given builders are, as findRevisionInputs
+  /// names what it reads.
   let findFunctionsMissingTailCalls rules guesses builders =
-    let entries =
-      builders
-      |> Array.filter (fun (builder: IFunctionBuilder) ->
-        builder.BuilderState <> Invalid)
-      |> Array.map (fun builder -> builder.EntryPoint)
-      |> HashSet
     let isToRebuild (builder: IFunctionBuilder) =
       match builder with
       | :? ICFGBuildable<'FnCtx, 'GlCtx> as built ->
-        built.BuilderState = Finished
-        && missesTailCall rules guesses entries built
+        built.BuilderState = Finished && missesTailCall rules guesses built
       | _ ->
         false
     builders
-    |> Array.filter isToRebuild
+    |> ParallelArray.filter isToRebuild
     |> Array.map (fun builder -> builder.EntryPoint)
+
+  /// Returns where the jumps go that the function of the given context builds
+  /// without calling a function there, which is what the check of
+  /// findFunctionsMissingTailCalls asks the manager about, besides where the
+  /// next function starts: a function that starts at one of them since may
+  /// be one that a jump calls as its tail.
+  let findRevisionInputs rules ctx =
+    findUncalledJumps rules ctx |> Array.map snd |> Array.distinct
 
   /// Returns the ranges of the blocks of the given function from its entry on.
   let private findOwnRanges (builder: ICFGBuildable<_, _>) =

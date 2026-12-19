@@ -312,6 +312,12 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   /// them are done building, as they share the code of another.
   abstract FindFunctionsSharingCode: IFunctionBuilder[] -> Addr[]
 
+  /// Returns the addresses of the builders that finding whether to build the
+  /// function of the given context again reads, besides its own and where the
+  /// next function starts, or None if it reads more.
+  abstract TryFindRevisionInputs:
+    CFGBuildingContext<'FnCtx, 'GlCtx> -> Addr[] option
+
   /// Returns the target itself.
   default _.ToCalleeAddr(_, target) = target
 
@@ -408,6 +414,9 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   /// Finds none.
   default _.FindFunctionsSharingCode _ = [||]
 
+  /// Reads nothing, as the two above find none.
+  default _.TryFindRevisionInputs _ = Some [||]
+
   interface ICFGRecoveryRules<'FnCtx, 'GlCtx> with
     member this.ToCalleeAddr(ctx, target) = this.ToCalleeAddr(ctx, target)
 
@@ -478,3 +487,5 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
     member this.FindFunctionsSharingCode builders =
       this.FindFunctionsSharingCode builders
+
+    member this.TryFindRevisionInputs ctx = this.TryFindRevisionInputs ctx

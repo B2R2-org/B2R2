@@ -47,6 +47,11 @@ type internal InternalFnCFGBuilder<'FnCtx, 'GlCtx>
 
   let mutable calleeInfo = CalleeInfo.Unknown
 
+  /// The function that the builder has made of what it built since it last
+  /// finished, as each round of identification asks every finished builder
+  /// for its function, while most stay the same from round to round.
+  let mutable finishedFunction: Function | null = null
+
   let managerChannel =
     { new IManagerAccessible<'FnCtx, 'GlCtx> with
         member _.StartBuilding(addr) = manager.Post <| StartBuilding addr
@@ -128,12 +133,12 @@ type internal InternalFnCFGBuilder<'FnCtx, 'GlCtx>
 
   /// Creates a builder of the function at the given entry point, with a fresh
   /// building context whose user context the given strategy creates.
-  new(hdl, exnInfo, instrs, entryPoint, manager, irBlkOptimizer, strategy) =
+  new(hdl, exnInfo, parse, entryPoint, manager, irBlkOptimizer, strategy) =
     let name =
       match BinFileOps.tryResolveName (hdl: BinHandle).File entryPoint with
       | Ok name -> name
       | Error _ -> Addr.toFuncName entryPoint
-    let factory = BBLFactory(hdl, instrs, irBlkOptimizer)
+    let factory = BBLFactory(hdl, (parse: Addr -> _), irBlkOptimizer)
     let strategy = strategy :> ICFGBuildingStrategy<'FnCtx, 'GlCtx>
     let fnCtx = strategy.CreateFunctionContext()
     let prio = strategy.ActionPrioritizer
@@ -180,6 +185,8 @@ type internal InternalFnCFGBuilder<'FnCtx, 'GlCtx>
       assert (state = Verifying)
       state <- Finished
       calleeInfo <- ctx.ToCalleeInfo()
+      finishedFunction <- null
+      ctx.ReleaseRecoveryState()
 
     member _.ReInitialize() =
       assert (state = Finished || state = ForceFinished)
@@ -193,18 +200,16 @@ type internal InternalFnCFGBuilder<'FnCtx, 'GlCtx>
 
     member _.Reset contexts =
       state <- Initialized
+      finishedFunction <- null
       ctx.Reset()
       contexts.ResetFunctionContext ctx.UserContext
 
     member _.ToFunction() =
       assert (state = Finished)
-      let jmptbls = Seq.toArray ctx.JumpTables.Values
-      Function(ctx.FunctionAddress,
-               ctx.FunctionName,
-               ctx.CFG,
-               ctx.NonReturningStatus,
-               ctx.IntraCallTable.Callees,
-               ctx.Callers,
-               jmptbls,
-               false,
-               ctx.References)
+      match finishedFunction with
+      | null ->
+        let fn = Function.OfContext ctx
+        finishedFunction <- fn
+        fn
+      | fn ->
+        fn

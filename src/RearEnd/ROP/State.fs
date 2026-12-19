@@ -184,14 +184,12 @@ module State =
     let value = evalExpr state value
     { state with Mems = updateMems addr value state.Mems }
 
+  (* A system call writes no register here, though it leaves its result in
+     EAX: a gadget with a side effect serves only as the call, which
+     Summary.isSysCall judges by what the gadget writes after it. *)
   let private evalSideEff (state: State) = function
     | SysCall | Interrupt 0x80 ->
-      let nEAX =
-        AST.undef 32<rt> $"EAX{List.length state.SysCall}"
-        |> Value
-      { state with SysCall = state :: state.SysCall
-                   SideEff = true
-                   Regs = updateRegs "EAX" nEAX state.Regs }
+      { state with SysCall = state :: state.SysCall; SideEff = true }
     | _ ->
       { state with SideEff = true }
 

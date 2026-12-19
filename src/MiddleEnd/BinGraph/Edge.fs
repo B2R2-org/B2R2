@@ -29,7 +29,7 @@ exception EdgeNotFoundException
 
 /// Represents an edge of a graph.
 type Edge<'V, 'E when 'V: equality and 'E: equality>
-  internal(fst, snd, label: EdgeLabel<'E> | null) =
+  internal(fst, snd, label: 'E, hasLabel: bool) =
 
   /// Returns the source vertex of the edge.
   member _.First with get(): IVertex<'V> = fst
@@ -40,11 +40,17 @@ type Edge<'V, 'E when 'V: equality and 'E: equality>
   /// Returns the label of the edge. This can raise `DummyDataAccessException`
   /// when the edge has no label.
   member _.Label with get(): 'E =
-    if isNull label then raise DummyDataAccessException else label.Value
+    if hasLabel then label else raise DummyDataAccessException
 
   /// Returns true if the edge has a label. When this is true, `Label` should
   /// not raise `DummyDataAccessException`.
-  member _.HasLabel with get() = not (isNull label)
+  member _.HasLabel with get() = hasLabel
+
+  (* The label is held as it is, not in an object of its own, since a graph
+     holds an edge for every pair it connects, and a label of a CFG is an
+     enumeration that such an object would do nothing but wrap. Copying an
+     edge takes the label along with whether there is one. *)
+  member internal _.RawLabel with get(): 'E = label
 
   (* An edge is the ordered pair of its endpoints and nothing else, and an
      endpoint is the object it is, so the edge of another graph that spans a
@@ -65,12 +71,4 @@ type Edge<'V, 'E when 'V: equality and 'E: equality>
     | :? Edge<'V, 'E> as other -> this.HasEnds(other.First, other.Second)
     | _ -> false
 
-  override _.ToString() = if isNull label then "" else $"{label}"
-
-and internal EdgeLabel<'E when 'E: equality>(value: 'E) =
-  member _.Value = value
-
-  override _.ToString() = $"{value}"
-
-  interface System.IEquatable<EdgeLabel<'E>> with
-    member this.Equals(other: EdgeLabel<'E>) = this.Value = other.Value
+  override _.ToString() = if hasLabel then $"{label}" else ""

@@ -24,6 +24,8 @@
 
 namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
+open System
+open System.Collections.Concurrent
 open B2R2
 open B2R2.ABI
 open B2R2.FrontEnd
@@ -104,15 +106,18 @@ type FunctionSummarizer<'FnCtx, 'GlCtx>() =
     Intel.Register.toRegID register
     |> hdl.RegisterFactory.GetRegVar
 
+  /// Finds the register that an x86 thunk reading the PC loads the return
+  /// address into: mov reg, [esp]; ret. A function too short for it may end
+  /// the bytes of the binary, so that reading as much there fails.
   let tryFindLiveRegFromGetPCThunk (hdl: BinHandle) (addr: Addr) =
-    match hdl.ReadUInt(addr, 4) with
-    | 0xc324048bUL -> Some(toRegExpr hdl Intel.Register.EAX)
-    | 0xc3241c8bUL -> Some(toRegExpr hdl Intel.Register.EBX)
-    | 0xc3240c8bUL -> Some(toRegExpr hdl Intel.Register.ECX)
-    | 0xc324148bUL -> Some(toRegExpr hdl Intel.Register.EDX)
-    | 0xc324348bUL -> Some(toRegExpr hdl Intel.Register.ESI)
-    | 0xc3243c8bUL -> Some(toRegExpr hdl Intel.Register.EDI)
-    | 0xc3242c8bUL -> Some(toRegExpr hdl Intel.Register.EBP)
+    match hdl.TryReadUInt(addr, 4) with
+    | Ok 0xc324048bUL -> Some(toRegExpr hdl Intel.Register.EAX)
+    | Ok 0xc3241c8bUL -> Some(toRegExpr hdl Intel.Register.EBX)
+    | Ok 0xc3240c8bUL -> Some(toRegExpr hdl Intel.Register.ECX)
+    | Ok 0xc324148bUL -> Some(toRegExpr hdl Intel.Register.EDX)
+    | Ok 0xc324348bUL -> Some(toRegExpr hdl Intel.Register.ESI)
+    | Ok 0xc3243c8bUL -> Some(toRegExpr hdl Intel.Register.EDI)
+    | Ok 0xc3242c8bUL -> Some(toRegExpr hdl Intel.Register.EBP)
     | _ -> None
 
   let genFreshStackVarExpr hdl =
@@ -238,6 +243,19 @@ type FunctionSummarizer<'FnCtx, 'GlCtx>() =
   let directCallTOCSaveDefs hdl (callIns: IInstruction) =
     if fst (callIns.DirectBranchTarget()) then tocSaveDefs hdl else [||]
 
+  /// Statements that put a value in a variable, one for each pair of them
+  /// that a summary has put so far.
+  let puts = ConcurrentDictionary<struct (Expr * Expr), Stmt>()
+
+  let newPut =
+    Func<struct (Expr * Expr), Stmt>(fun (struct (d, s)) -> AST.put d s)
+
+  /// Makes the statement that puts the given value in the given variable,
+  /// sharing it among summaries, as every summary of a call puts the same
+  /// values in the registers that its callee may modify, and a big binary
+  /// makes millions of calls.
+  let put (dst, src) = puts.GetOrAdd(struct (dst, src), newPut)
+
   /// Makes the statements of a callee that nothing tells about, called with
   /// the given instruction, which leave unknown every register that the
   /// calling convention lets a callee modify, as an external callee does,
@@ -247,7 +265,6 @@ type FunctionSummarizer<'FnCtx, 'GlCtx>() =
   /// convention says keeps a convention of its own, so its statements only pop
   /// the bytes.
   let unknownCalleeStmts hdl callIns unwindingBytes =
-    let put (dst, src) = AST.put dst src
     if linksByConvention hdl callIns then
       let clobbered = ClobberedRegisters.ofCallingConvention hdl
       [| yield! intReturnValueDef hdl |> Array.map put
@@ -301,7 +318,7 @@ type FunctionSummarizer<'FnCtx, 'GlCtx>() =
     let returnAddress = ReturnAddress.ofCall callInstruction
     let stmts = (* For abstraction, we check which var can be defined. *)
       computeLiveDefs ctx.BinHandle callee calleeInfo
-      |> Array.map (fun (dst, src) -> AST.put dst src)
+      |> Array.map put
     let regType = ctx.BinHandle.ISA.WordSize |> WordSize.toRegType
     let fallThrough = AST.num <| BitVector(returnAddress, regType)
     let jmpToFallThrough = AST.interjmp fallThrough InterJmpKind.Base

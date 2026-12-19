@@ -148,6 +148,7 @@ and private TaskWorker<'FnCtx, 'GlCtx>
         builder.Context.ThreadID <- tid
         try
           let res = builder.Build strategy
+          scheduler.ReadBuilt(builder, res)
           scheduler.PostCommand <| ReportCFGResult(builder.EntryPoint, res)
         with e ->
           scheduler.PostCommand <| ReportCFGException(builder.EntryPoint, e)

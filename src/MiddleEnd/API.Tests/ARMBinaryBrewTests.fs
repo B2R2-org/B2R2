@@ -337,6 +337,28 @@ type ARMBinaryBrewTests() =
           "fee7" (* b.n 0x22 *) ]
     Assert.AreEqual<NonReturningStatus>(NoRet, fns[0x0UL].NoRet)
 
+  (* The identification reads the calls of every function that the recovery
+     builds, which takes the statements of its blocks, so it reads them while
+     the blocks still hold them, and no round lifts them again once the
+     function has let them go. *)
+  [<TestMethod>]
+  member _.``Identification leaves done functions without statements``() =
+    let fns =
+      recoverCode
+        [ "10402de9" (* main: push {r4, lr} *)
+          "000000eb" (* bl f *)
+          "1080bde8" (* pop {r4, pc} *)
+          "010080e2" (* f: add r0, r0, #1 *)
+          "1eff2fe1" (* bx lr *) ]
+    let blocks =
+      fns.Sequence
+      |> Seq.filter (fun fn -> not fn.IsExternal)
+      |> Seq.collect (fun fn -> fn.CFG.Vertices)
+      |> Seq.filter (fun v -> not v.VData.Internals.IsAbstract)
+      |> Seq.toList
+    Assert.AreNotEqual<int>(0, blocks.Length)
+    Assert.AreEqual<bool>(false, blocks |> List.exists _.VData.HoldsStatements)
+
   (* f jumps to x before anything tells that x is a function, so its building
      follows the jump within f. Only once f returns does main call g, which
      calls x and so makes it a function, after which f is built again to call
