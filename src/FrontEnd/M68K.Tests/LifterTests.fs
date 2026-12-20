@@ -32,10 +32,11 @@ open B2R2.FrontEnd.M68K
 open Microsoft.VisualStudio.TestTools.UnitTesting
 
 /// Pins the lifting the CFG recovery leans on: it reads a call to a number as
-/// a call to that address, and a call to anything else as an indirect one.
-/// The encodings come from a GCC build of coreutils ls for the 68020 without
-/// PIE, whose calls are JSR to an absolute address or to one the program
-/// counter displaces.
+/// a call to that address, and a call to anything else as an indirect one,
+/// and it reads where an instruction leaves for from the jump it ends with.
+/// The encodings come from GCC builds of coreutils for the 68020 without PIE,
+/// whose calls are JSR to an absolute address or to one the program counter
+/// displaces.
 [<TestClass>]
 type LifterTests() =
   static let lift addr hex =
@@ -56,6 +57,13 @@ type LifterTests() =
         Some(None, kind)
       | _ ->
         None)
+
+  /// Tells whether the lifted instruction ends with a jump, which leaves no
+  /// way for the flow to run past it but the jump.
+  static let endsInJump addr hex =
+    match Array.last (lift addr hex) with
+    | Jmp _ | CJmp _ | InterJmp _ | InterCJmp _ -> true
+    | _ -> false
 
   [<TestMethod>]
   member _.``[M68K] a call to an address lifts as a call to it``() =
@@ -79,3 +87,11 @@ type LifterTests() =
     let target, kind = jumpOf 0x80002e82UL "4efb0002" (* jmp (2,pc,d0.w) *)
     Assert.AreEqual<uint64 option>(None, target)
     Assert.AreEqual<InterJmpKind>(InterJmpKind.Base, kind)
+
+  [<TestMethod>]
+  member _.``[M68K] a decrement and branch lifts as ending in a jump``() =
+    let branches =
+      [ 0x800022c4UL, "51cafff2" (* dbf d2,0x800022b8 *)
+        0x80001000UL, "f2490000fffc" ] (* fdbf d1, encoded by hand *)
+    for addr, hex in branches do
+      Assert.AreEqual<bool>(true, endsInJump addr hex, hex)
