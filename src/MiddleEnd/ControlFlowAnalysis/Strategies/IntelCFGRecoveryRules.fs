@@ -104,6 +104,20 @@ module private IntelCFGRecoveryRules =
     && followsFlowEnd ctx target
     && IntelCode.startsCleanly ctx.BinHandle ctx.ScanningUnit target
 
+  /// Checks if the jump at jmpAddr, which lies before where the next function
+  /// starts, goes to the given target past there, right past int3 or a ret,
+  /// as followsFlowEnd tells. Compiled code keeps each function in one piece,
+  /// so a jump over a function that the recovery knows leaves its own for a
+  /// function at the target, whatever the code there looks like, unless the
+  /// code above runs on into the target, as hand-written code may enter
+  /// another function past its first instruction. A jump past the next
+  /// function jumps over none: it lies in code that the function took in
+  /// before the next one came to light, which its rebuild leaves out.
+  let jumpsOverFunction (ctx: CFGBuildingContext<_, _>) jmpAddr target =
+    match ctx.ManagerChannel.GetNextFunctionAddress ctx.FunctionAddress with
+    | Some next -> jmpAddr < next && target > next && followsFlowEnd ctx target
+    | None -> false
+
   /// Checks if the conditional jump at jmpAddr may call a function at the
   /// given target as its tail in a PE image: the target lies below the entry
   /// of the function, the jump runs where no frame of the function table
@@ -244,12 +258,13 @@ module private IntelCFGRecoveryRules =
 /// covers calls the code there as its tail, that a near jump of a PE image
 /// past nothing but int3 may call a function there as its tail, as may a jump
 /// out of its function in a PE image to code right past int3 or a ret, or a
-/// conditional jump of leaf code of a PE image to such code, that a
-/// conditional jump of an x86 PE image to the entry of a function below its
-/// own calls it as its tail where the paths to the jump keep the stack
-/// pointer as the function entered, and that a function that jumps to where
-/// a function comes to light only later is built again to call it as its
-/// tail.
+/// conditional jump of leaf code of a PE image to such code, that a jump
+/// over a function that the recovery knows may call one past it as its tail,
+/// that a conditional jump of an x86 PE image to the entry of a function
+/// below its own calls it as its tail where the paths to the jump keep the
+/// stack pointer as the function entered, and that a function that jumps to
+/// where a function comes to light only later is built again to call it as
+/// its tail.
 type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
@@ -260,6 +275,8 @@ type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
     | NotTailCall when jumpsNearPastPadding ctx jmpAddr target ->
       TentativeTailCall
     | NotTailCall when mayCallAsTail ctx target ->
+      TentativeTailCall
+    | NotTailCall when jumpsOverFunction ctx jmpAddr target ->
       TentativeTailCall
     | judgment ->
       judgment

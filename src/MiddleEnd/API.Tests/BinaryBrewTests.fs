@@ -472,6 +472,41 @@ type BinaryBrewTests() =
     ctx.ScanBBLs [| ctx.FunctionAddress |] |> ignore
     Assert.AreEqual<bool>(false, ctx.BBLFactory.Contains(ProgramPoint(cut, 0)))
 
+  /// Checks that a jump over a function that the recovery knows calls the
+  /// code past it as its tail, whatever that code looks like. f jumps to t
+  /// past g, and h, which reaches a frame through RBP as code in the middle
+  /// of a function does, lies between them, so no function that the recovery
+  /// finds past g leads to t. main calls f first, so f takes t in as its own
+  /// before g comes to light, and is built again once g does.
+  [<TestMethod>]
+  member _.``A jump over a known function calls the code past it as tail``() =
+    let code =
+      [ "e80b000000" (* 0x00: main: call f *)
+        "e816000000" (* call g *)
+        "c3" (* ret *)
+        "cccccccccc" (* int3 *)
+        "85ff" (* 0x10: f: test edi,edi *)
+        "e929000000" (* jmp t *)
+        "cccccccccccccccccc" (* int3 *)
+        "b801000000" (* 0x20: g: mov eax,1 *)
+        "c3" (* ret *)
+        "cccccccccccccccccccc" (* int3 *)
+        "8b45fc" (* 0x30: h: mov eax,[rbp-4] *)
+        "c3" (* ret *)
+        "cccccccccccccccccccccccc" (* int3 *)
+        "31c0" (* 0x40: t: xor eax,eax *)
+        "c3" ] (* ret *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let cfg = fns[0x10UL].CFG
+    let jmp =
+      cfg.FindVertexBy(fun v ->
+        not v.VData.Internals.IsAbstract
+        && v.VData.Internals.LastInstruction.Address = 0x12UL)
+    let kinds = cfg.GetSuccEdges jmp |> Array.map _.Label
+    CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x40UL)
+    CollectionAssert.AreEqual([| TailCallEdge |], kinds)
+
   /// Each round of identification asks every finished builder for its
   /// function, which stays the same until the builder finishes again.
   [<TestMethod>]
