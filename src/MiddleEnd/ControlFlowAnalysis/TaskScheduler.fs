@@ -356,6 +356,16 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     done
     if isAllStopped then Ok tuples else Error ErrorCase.ItemNotFound
 
+  /// Checks if the function of the given builder reaches a return in the code
+  /// that it has built so far.
+  let reachesReturn (builder: ICFGBuildable<_, _>) =
+    let ctx = builder.Context
+    LowUIRCFG.findOwnVertices ctx.CFG
+    |> Array.exists (fun v ->
+      let bbl = v.VData.Internals
+      if bbl.IsAbstract then bbl.AbstractContent.ReturningStatus = NotNoRet
+      else ctx.Returns bbl)
+
   /// Forcefully completes the target builder by under-approximating it as a
   /// "non-returning" function.
   let forceFinish (targetBuilder: ICFGBuildable<_, _>) =
@@ -375,6 +385,18 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     dependenceMap.Confirm calleeAddr
     |> Array.filter (not << isFinished)
     |> Array.iter (notifySuccessToCaller calleeAddr calleeInfo)
+
+  /// Forcefully completes the builder of a guess, taking it to return if its
+  /// code reaches a return so far, as reachesReturn tells, where forceFinish
+  /// would take it to return nowhere, and so the jumps that call it as their
+  /// tail to lead nowhere either.
+  let forceFinishGuess (builder: ICFGBuildable<_, _>) =
+    let ctx = builder.Context
+    if ctx.NonReturningStatus = UnknownNoRet && reachesReturn builder then
+      ctx.NonReturningStatus <- NotNoRet
+    else
+      ()
+    forceFinish builder
 
   let checkAndResolveCyclicDependencies () =
     let deps = dependenceMap.GetCyclicDependencies()
@@ -398,10 +420,13 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       |> Seq.iter (fun cycleAddrs ->
         match getAllStoppedCycle cycleAddrs with
         | Ok deps ->
-          (* A guess gives way first, as forcing a function to finish takes
-             for granted what a guess is yet to show. *)
-          match Array.tryFind guessedEntries.Contains cycleAddrs with
-          | Some addr -> refuteEntry addr
+          (* A guess is forced to finish first, rather than given up, as
+             recursion ties a function that a jump calls as its tail to the
+             jump as often as a wrong guess does. Jumps alone call a guess,
+             so its forced status cuts no code of theirs, and it is still a
+             guess, built again once every builder is done. *)
+          match Array.tryFind (fst >> guessedEntries.Contains) deps with
+          | Some(_, guess) -> forceFinishGuess guess
           | None -> strategy.OnCyclicDependency deps |> forceFinish
         | Error _ ->
 #if CFGDEBUG
