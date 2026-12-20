@@ -118,6 +118,15 @@ module internal CFGRecoveryCommon =
     else ctx.ScanBBLs(Seq.sort ctx.EntriesCutAt) |> ignore
     ctx.ScanBBLs [ ctx.FunctionAddress ]
 
+  /// Notes where the next function starts as the function starts to be built
+  /// from scratch, with no block yet, rather than as it goes on after a wait.
+  let noteNextAtStart (ctx: CFGBuildingContext<_, _>) =
+    if ctx.Vertices.Count = 0 then
+      ctx.NextFunctionAtStart <-
+        ctx.ManagerChannel.GetNextFunctionAddress ctx.FunctionAddress
+    else
+      ()
+
   let pushAction (ctx: CFGBuildingContext<_, _>) action =
     ctx.ActionQueue.Push(action)
 
@@ -2078,3 +2087,39 @@ module internal CFGRecoveryCommon =
     |> Array.filter (fun built ->
       built.BuilderState = Finished && sharesNewCode sorted built)
     |> Array.map (fun built -> built.EntryPoint)
+
+  /// Checks if a block that the function of the given context has built lies
+  /// past where the given next function starts, but in code that it shares.
+  let private holdsCodePast (ctx: CFGBuildingContext<_, _>) next =
+    ctx.CFG.Vertices
+    |> Array.exists (fun v ->
+      let bbl = v.VData.Internals
+      not bbl.IsAbstract
+      && bbl.Range.Max >= next
+      && not (isSharedCode ctx bbl.Range))
+
+  /// Checks if the function of the given context holds code past where the
+  /// next function starts, as that function came to light in between after
+  /// the function had started to be built from scratch.
+  let private holdsCodePastNewNext (ctx: CFGBuildingContext<_, _>) =
+    let next = ctx.ManagerChannel.GetNextFunctionAddress ctx.FunctionAddress
+    match ctx.NextFunctionAtStart, next with
+    | None, Some next -> holdsCodePast ctx next
+    | Some atStart, Some next when next < atStart -> holdsCodePast ctx next
+    | _ -> false
+
+  /// Finds the functions that hold code past where the next function starts,
+  /// as they built the code before that function came to light in between,
+  /// whether they had finished by then or not. Built again, each ends where
+  /// that function starts, as it would, had that function come to light
+  /// first, so that what it builds does not depend on which came first.
+  let findFunctionsPastNewNext<'FnCtx, 'GlCtx> (builders: IFunctionBuilder[]) =
+    let isToRebuild (builder: IFunctionBuilder) =
+      match builder with
+      | :? ICFGBuildable<'FnCtx, 'GlCtx> as built ->
+        built.BuilderState = Finished && holdsCodePastNewNext built.Context
+      | _ ->
+        false
+    builders
+    |> ParallelArray.filter isToRebuild
+    |> Array.map (fun builder -> builder.EntryPoint)

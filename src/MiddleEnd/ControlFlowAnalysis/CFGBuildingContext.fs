@@ -91,6 +91,8 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
 
   let sharedCode = List<AddrRange>()
 
+  let mutable nextFunctionAtStart: Addr option = None
+
   let mutable isGuessedEntry = false
 
   let mutable knowsAllEntries = false
@@ -266,6 +268,13 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   /// starts has been given up. The function takes the code there in as its
   /// own from then on, building again, which keeps them.
   member internal _.SharedCode with get() = sharedCode
+
+  /// Where the next function started, if any did, as the function started to
+  /// be built from scratch, which bounds the blocks that it built since, while
+  /// a function that comes to light in between bounds them closer.
+  member internal _.NextFunctionAtStart
+    with get() = nextFunctionAtStart
+     and set v = nextFunctionAtStart <- v
 
   /// Whether the function starts only on the guess that a jump calls it as
   /// its tail, which its own code may refute once built.

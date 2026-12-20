@@ -47,6 +47,7 @@ module private CFGRecovery =
       dbglog ctx.ThreadID (nameof InitiateCFG) $"{fnAddr:x}"
 #endif
       let pp = ProgramPoint(fnAddr, 0)
+      noteNextAtStart ctx
       match scanFromEntry ctx with
       | Ok _ ->
         buildCFG ctx cfgRec rules syscallAnalysis useTCHeuristic queue [| pp |]
@@ -290,21 +291,24 @@ type CFGRecovery<'FnCtx, 'GlCtx
 
   interface ICFGRevisingStrategy<'FnCtx, 'GlCtx> with
     (* Without the heuristic, no jump calls a function, so building a function
-       again would follow the same jumps within it. *)
+       again would follow the same jumps within it, up to where the next
+       function starts. *)
     member _.FindFunctionsToRebuild builders =
       let tryContextOf (builder: IFunctionBuilder) =
         match builder with
         | :? ICFGBuildable<'FnCtx, 'GlCtx> as built -> Some built.Context
         | _ -> None
+      let pastNewNext = findFunctionsPastNewNext<'FnCtx, 'GlCtx> builders
       match Array.tryPick tryContextOf builders with
       | Some ctx when options.UseTailcallHeuristic ->
         let rules = rulesOf ctx
-        Array.append
-          (rules.FindFunctionsMissingTailCalls builders)
-          (rules.FindFunctionsSharingCode builders)
+        Array.concat
+          [ rules.FindFunctionsMissingTailCalls builders
+            rules.FindFunctionsSharingCode builders
+            pastNewNext ]
         |> Array.distinct
       | _ ->
-        [||]
+        pastNewNext
 
   interface ICFGSelectiveRevisingStrategy<'FnCtx, 'GlCtx> with
     member _.TryFindRevisionInputs builder =
