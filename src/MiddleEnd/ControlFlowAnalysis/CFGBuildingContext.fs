@@ -261,8 +261,10 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
 
   /// Ranges of the blocks of other functions whose code the function shares,
   /// as it jumps into the middle of their code past where the next function
-  /// starts, as hand-written code does. The function takes the code there in
-  /// as its own from then on, building again, which keeps them.
+  /// starts, as hand-written code does, and of the veneers past there that it
+  /// jumps to, which branch back into it, where a guess that a function
+  /// starts has been given up. The function takes the code there in as its
+  /// own from then on, building again, which keeps them.
   member internal _.SharedCode with get() = sharedCode
 
   /// Whether the function starts only on the guess that a jump calls it as

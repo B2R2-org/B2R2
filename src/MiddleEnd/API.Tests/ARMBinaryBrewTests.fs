@@ -612,6 +612,30 @@ type ARMBinaryBrewTests() =
     let entries = Seq.toArray fns.Addresses
     CollectionAssert.AreEqual([| 0x0UL; 0x10UL; 0x20UL |], entries)
 
+  (* The same veneer as above, but main calls g first, so g is a function
+     before f is built, and the jump to v is a guess from the start. Once v
+     gives the guess up, f takes v in as its own, past g, as it would, had
+     it been built before g came to light. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A veneer past a known function stays with its function``() =
+    let fns =
+      recoverCode
+        [ "10402de9" (* main: push {r4, lr} *)
+          "050000eb" (* bl g *)
+          "000000eb" (* bl f *)
+          "1080bde8" (* pop {r4, pc} *)
+          "000050e3" (* f: cmp r0, #0 *)
+          "040000ea" (* b v *)
+          "0100a0e3" (* mov r0, #1 *)
+          "1eff2fe1" (* bx lr *)
+          "00009fe5" (* g: ldr r0, [pc, #0] *)
+          "1eff2fe1" (* bx lr *)
+          "34120000" (* .word 0x1234 *)
+          "f9ffffea" (* v: b 0x18 *) ]
+    let entries = Seq.toArray fns.Addresses
+    CollectionAssert.AreEqual([| 0x0UL; 0x10UL; 0x20UL |], entries)
+
   (* Nothing calls g or takes its address, as with dead code that a linker
      keeps. Code of 32-bit ARM keeps each function in one piece, followed by
      the literals that it loads, so g follows the literal of f, and it saves

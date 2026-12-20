@@ -622,13 +622,45 @@ module internal CFGRecoveryCommon =
       connectEdgeIfValid ctx cfgRec queue srcVertex InterCJmpTrueEdge tpp
       MoveOn
 
-  /// Checks if the jump at jmpAddr calls the function at callee as its tail:
-  /// the rules tell so, or they guess so and no guess that a function starts
-  /// there has been refuted.
-  let isTailCall ctx (rules: ICFGRecoveryRules<_, _>) jmpAddr callee =
+  /// Checks if the given instruction branches back into the function of the
+  /// given context on no condition, as a veneer that GNU ld puts past the
+  /// code does, which redirects a branch of the function.
+  let private branchesBackInto ctx (ins: IInstruction) =
+    match ins.DirectBranchTarget() with
+    | true, dst ->
+      not ins.IsCall
+      && not ins.IsCondBranch
+      && dst >= (ctx: CFGBuildingContext<_, _>).FunctionAddress
+      && isWithinFunction ctx ctx.FunctionAddress dst
+    | false, _ ->
+      false
+
+  /// Takes in the block at the given target as the function's own, though it
+  /// lies past where the next function starts, as no function starts there,
+  /// if it branches back into the function. A block that goes on elsewhere
+  /// stays out, as taking in the block alone would leave a dead end.
+  let private keepsCodeAt (ctx: CFGBuildingContext<_, _>) target =
+    match ctx.ScanBBLs [ target ] with
+    | Ok _ ->
+      let bbl = ctx.BBLFactory.Find(ProgramPoint(target, 0)).Internals
+      if isWithinFunction ctx ctx.FunctionAddress bbl.Range.Max
+         || isSharedCode ctx bbl.Range
+         || not (branchesBackInto ctx bbl.LastInstruction) then ()
+      else ctx.SharedCode.Add bbl.Range
+    | Error _ ->
+      ()
+
+  /// Checks if the jump at jmpAddr to the given target calls the function
+  /// there as its tail: the rules tell so, or they guess so and no guess that
+  /// a function starts there has been refuted. Once one has, the code there
+  /// is the function's own, which it takes in even past where the next
+  /// function starts if the code branches right back, as a veneer does.
+  let isTailCall ctx (rules: ICFGRecoveryRules<_, _>) jmpAddr target =
+    let callee = rules.ToCalleeAddr(ctx, target)
     match rules.JudgeTailCall(ctx, jmpAddr, callee) with
     | TailCall -> true
-    | TentativeTailCall -> ctx.ManagerChannel.GuessTailCallee callee
+    | TentativeTailCall when ctx.ManagerChannel.GuessTailCallee callee -> true
+    | TentativeTailCall -> keepsCodeAt ctx target; false
     | NotTailCall -> false
 
   /// Calls the function that the call ending the given vertex enters at target.
@@ -696,7 +728,7 @@ module internal CFGRecoveryCommon =
     let bbl = (srcVertex: IVertex<LowUIRBasicBlock>).VData.Internals
     let jmpAddr = bbl.LastInstruction.Address
     let callee = (rules: ICFGRecoveryRules<_, _>).ToCalleeAddr(ctx, target)
-    if useTCHeuristic && isTailCall ctx rules jmpAddr callee then
+    if useTCHeuristic && isTailCall ctx rules jmpAddr target then
       let callsite = LeafCallSite jmpAddr
       let act = MakeTlCall(callsite, callee, CalleeInfo.Unknown)
       handleCall ctx cfgRec rules srcVertex callsite callee act
@@ -781,7 +813,7 @@ module internal CFGRecoveryCommon =
           let lastInsAddr = srcData.LastInstruction.Address
           if useTailcallHeuristic then
             let callee = rules.ToCalleeAddr(ctx, target)
-            if not <| isTailCall ctx rules lastInsAddr callee then
+            if not <| isTailCall ctx rules lastInsAddr target then
               jmpToDstAddr ctx cfgRec queue srcVertex target InterJmpEdge
             else
               let callSite = LeafCallSite lastInsAddr
