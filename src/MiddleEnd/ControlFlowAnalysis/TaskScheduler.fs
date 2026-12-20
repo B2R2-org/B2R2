@@ -828,15 +828,35 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     | _ ->
       false
 
+  /// Builds the given functions, telling whether there are any.
+  let startBuilding candidates =
+    candidates |> Array.iter (msgbox.Post << StartBuilding)
+    not (Array.isEmpty candidates)
+
+  /// Identifies again once gap analysis is done, if the recovery has built
+  /// anything since the identification stopped, as the code of a gap may lead
+  /// to a function past which only the identification finds one, telling
+  /// whether it found any.
+  let resumeIdentifying () =
+    match identification with
+    | Some identification when not changesSinceIdentification.IsEmpty ->
+      isIdentifying <- true
+      let found = startBuilding (identifyMore identification)
+      isIdentifying <- found
+      found
+    | _ ->
+      false
+
   /// Builds the functions that turn up once every builder is done, or ends the
   /// recovery when none does.
   let buildMoreOrTerminate () =
     match findMoreCandidates () with
     | [||] ->
       if isIdentifying && stopIdentifying () then ()
+      elif not isIdentifying && resumeIdentifying () then ()
       else terminateWorkers ()
     | nextCandidates ->
-      nextCandidates |> Array.iter (msgbox.Post << StartBuilding)
+      startBuilding nextCandidates |> ignore
 
   /// Gives up the guesses that no function calls as its tail any longer, once
   /// every builder is done, as the functions that did were built again since

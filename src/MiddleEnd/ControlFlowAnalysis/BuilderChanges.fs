@@ -59,6 +59,10 @@ type internal BuilderChanges() =
       isComplete <- false
       changes.Clear()
 
+  /// Tells whether nothing has changed since the last round, as far as the
+  /// changes hold all that has.
+  member _.IsEmpty with get() = isComplete && changes.Count = 0
+
   /// Notes that the given builder leaves its state, unless it has done so
   /// since the last round, which keeps whether it was finished then.
   member _.Note(builder: IFunctionBuilder) =
