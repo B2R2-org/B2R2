@@ -363,20 +363,6 @@ type S390FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     |> List.map (fun (_, _, _, start) -> start)
     |> List.toArray
 
-  /// Tells whether the code that the recovery has built for the function ends
-  /// at the given address with a call that returns nowhere in it, as the
-  /// recovery takes the callee never to return there.
-  let endsInCallAt (fn: Function) codeEnd =
-    fn.CFG.Vertices
-    |> Array.exists (fun v ->
-      let bbl = v.VData.Internals
-      not bbl.IsAbstract
-      && bbl.Range.Max + 1UL = codeEnd
-      && bbl.LastInstruction.IsCall
-      && fn.CFG.GetSuccs v
-         |> Array.forall (fun w ->
-           w.VData.Internals.IsAbstract && Array.isEmpty (fn.CFG.GetSuccs w)))
-
   /// Returns where code resumes past each of the given functions, as
   /// findResumes finds, where the code would show a function starting, were
   /// the call that ends the code of the function never to return, as the

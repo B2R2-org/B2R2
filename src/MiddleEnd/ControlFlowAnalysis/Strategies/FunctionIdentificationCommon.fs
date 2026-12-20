@@ -233,3 +233,17 @@ module internal FunctionIdentificationCommon =
   /// own CFG.
   let coverOf (fns: Function[]) =
     fns |> ParallelArray.collect coverRangesOf |> AddrRangeUnion.ofArray
+
+  /// Tells whether the code that the recovery has built for the function ends
+  /// at the given address with a call that returns nowhere in it, as the
+  /// recovery takes the callee never to return there.
+  let endsInCallAt (fn: Function) codeEnd =
+    fn.CFG.Vertices
+    |> Array.exists (fun v ->
+      let bbl = v.VData.Internals
+      not bbl.IsAbstract
+      && bbl.Range.Max + 1UL = codeEnd
+      && bbl.LastInstruction.IsCall
+      && fn.CFG.GetSuccs v
+         |> Array.forall (fun w ->
+           w.VData.Internals.IsAbstract && Array.isEmpty (fn.CFG.GetSuccs w)))
