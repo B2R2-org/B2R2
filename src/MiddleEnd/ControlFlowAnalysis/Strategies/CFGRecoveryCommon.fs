@@ -1805,6 +1805,26 @@ module internal CFGRecoveryCommon =
     | _ ->
       finalizeRecovery ctx cfgRec rules postAnalysis
 
+  /// Checks if a block that the function of the given context has built lies
+  /// past where the given next function starts, outside the code it shares.
+  let holdsCodePast (ctx: CFGBuildingContext<_, _>) next =
+    ctx.CFG.Vertices
+    |> Array.exists (fun v ->
+      let bbl = v.VData.Internals
+      not bbl.IsAbstract
+      && bbl.Range.Max >= next
+      && not (isSharedCode ctx bbl.Range))
+
+  /// Checks if the function of the given context holds code past where the
+  /// next function starts, as that function came to light in between after
+  /// the function had started to be built from scratch.
+  let holdsCodePastNewNext (ctx: CFGBuildingContext<_, _>) =
+    let next = ctx.ManagerChannel.GetNextFunctionAddress ctx.FunctionAddress
+    match ctx.NextFunctionAtStart, next with
+    | None, Some next -> holdsCodePast ctx next
+    | Some atStart, Some next when next < atStart -> holdsCodePast ctx next
+    | _ -> false
+
   /// Refutes the guesses that the built function finds wrong: it calls the code
   /// at an address as its tail on the guess that a function starts there, yet
   /// it reaches the code there otherwise. Telling the manager so, it tells
@@ -1828,9 +1848,15 @@ module internal CFGRecoveryCommon =
     else
       ()
 
+  /// Finishes building the function, or builds it again, as it does when it
+  /// holds code past where a function that came to light in between starts,
+  /// before anything that the code tells, such as which guesses are wrong,
+  /// outlives it.
   let onFinish (ctx: CFGBuildingContext<_, _>) cfgRec rules postAnalysis =
     assert (ctx.JumpTableRecoveryStatus.Count = 0)
     if (rules: ICFGRecoveryRules<_, _>).RequiresRebuild ctx then
+      StopAndReload
+    elif holdsCodePastNewNext ctx then
       StopAndReload
     elif refutesGuesses ctx rules then
       StopAndReload
@@ -2087,26 +2113,6 @@ module internal CFGRecoveryCommon =
     |> Array.filter (fun built ->
       built.BuilderState = Finished && sharesNewCode sorted built)
     |> Array.map (fun built -> built.EntryPoint)
-
-  /// Checks if a block that the function of the given context has built lies
-  /// past where the given next function starts, but in code that it shares.
-  let private holdsCodePast (ctx: CFGBuildingContext<_, _>) next =
-    ctx.CFG.Vertices
-    |> Array.exists (fun v ->
-      let bbl = v.VData.Internals
-      not bbl.IsAbstract
-      && bbl.Range.Max >= next
-      && not (isSharedCode ctx bbl.Range))
-
-  /// Checks if the function of the given context holds code past where the
-  /// next function starts, as that function came to light in between after
-  /// the function had started to be built from scratch.
-  let private holdsCodePastNewNext (ctx: CFGBuildingContext<_, _>) =
-    let next = ctx.ManagerChannel.GetNextFunctionAddress ctx.FunctionAddress
-    match ctx.NextFunctionAtStart, next with
-    | None, Some next -> holdsCodePast ctx next
-    | Some atStart, Some next when next < atStart -> holdsCodePast ctx next
-    | _ -> false
 
   /// Finds the functions that hold code past where the next function starts,
   /// as they built the code before that function came to light in between,

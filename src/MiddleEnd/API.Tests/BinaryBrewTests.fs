@@ -545,6 +545,44 @@ type BinaryBrewTests() =
     CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x40UL)
     CollectionAssert.AreEqual([| TailCallEdge |], kinds)
 
+  /// Checks that code that a function took in before the next function came
+  /// to light refutes no guess. f reaches t through X, past g, before it
+  /// calls g, which only f calls, and jumps to t past g once g comes to
+  /// light. Built again as it finishes, f ends where g starts, and nothing
+  /// else of f leads to t.
+  [<TestMethod>]
+  member _.``Code past a next function found midway refutes no guess``() =
+    let code =
+      [ "e80b000000" (* 0x00: main: call f *)
+        "c3" (* ret *)
+        "cccccccccccccccccccc" (* int3 *)
+        "85ff" (* 0x10: f: test edi,edi *)
+        "740a" (* je 0x1e *)
+        "e817000000" (* call g *)
+        "e932000000" (* 0x19: jmp t *)
+        "e922000000" (* 0x1e: jmp X *)
+        "cccccccccccccccccccccccccc" (* int3 *)
+        "b801000000" (* 0x30: g: mov eax,1 *)
+        "c3" (* ret *)
+        "cccccccccccccccccccc" (* int3 *)
+        "8b45fc" (* 0x40: h: mov eax,[rbp-4] *)
+        "c3" (* ret *)
+        "90" (* nop *)
+        "e906000000" (* 0x45: X: jmp t *)
+        "cccccccccccc" (* int3 *)
+        "31c0" (* 0x50: t: xor eax,eax *)
+        "c3" ] (* ret *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let cfg = fns[0x10UL].CFG
+    let jmp =
+      cfg.FindVertexBy(fun v ->
+        not v.VData.Internals.IsAbstract
+        && v.VData.Internals.LastInstruction.Address = 0x19UL)
+    let kinds = cfg.GetSuccEdges jmp |> Array.map _.Label
+    CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x50UL)
+    CollectionAssert.AreEqual([| TailCallEdge |], kinds)
+
   /// Each round of identification asks every finished builder for its
   /// function, which stays the same until the builder finishes again.
   [<TestMethod>]
