@@ -312,12 +312,15 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// Tells whether the given blocks end their code at the given address with
   /// a ret, as MSVC lays the next function right there, with no padding, when
   /// the code of a function ends aligned with sixteen bytes, or when it aligns
-  /// nothing, as it does when it builds for size, and in the CRT.
-  let returnsAt (own: IVertex<LowUIRBasicBlock>[]) codeEnd =
+  /// nothing, as it does when it builds for size, and in the CRT, or with an
+  /// instruction that runs on to nothing, such as the ud2 that Clang lays
+  /// last in a function for its failed checks, as no code runs on past it
+  /// either.
+  let endsFlowAt (own: IVertex<LowUIRBasicBlock>[]) codeEnd =
     own
     |> Array.exists (fun v ->
       let ins = v.VData.Internals.LastInstruction
-      ins.IsRET && ins.Address + uint64 ins.Length = codeEnd)
+      (ins.IsRET || ins.IsExit) && ins.Address + uint64 ins.Length = codeEnd)
 
   /// Tells whether the given registers hold, as the code of the given vertex
   /// of the given function ends, a pointer that the code reads, as IntelCode
@@ -439,9 +442,11 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// the code where no other frame starts, as code that MSVC does not align
   /// may start right where the frame of the code before it ends, and a ret
   /// that ends the code, past which MSVC pads nothing when the code ends
-  /// aligned or when it aligns nothing. Returns the address with whether
-  /// startsNextAt holds there, which takes more and so waits to be asked, as
-  /// code that another function covers needs no answer.
+  /// aligned or when it aligns nothing, and so does a ud2 that ends the code,
+  /// past which Clang pads nothing when the code ends aligned, as endsFlowAt
+  /// tells. Returns the address with whether startsNextAt holds there, which
+  /// takes more and so waits to be asked, as code that another function
+  /// covers needs no answer.
   let findCandidatePast (fn: Function, next) =
     match findOwnBlocks fn next with
     | [||] ->
@@ -459,7 +464,7 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       let start, padding = skipInt3 next padStart 0
       let endsCode =
         padding > 0 || tablesEnd > codeEnd || frameEnds.Contains codeEnd
-        || returnsAt own codeEnd
+        || endsFlowAt own codeEnd
       let isCandidate =
         endsCode
         && (padding = 0 || start % 4UL = 0UL)

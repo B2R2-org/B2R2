@@ -1108,6 +1108,15 @@ type BinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x10UL fns.Addresses)
 
   [<TestMethod>]
+  member _.``Code right past the ud2 that ends a function starts one``() =
+    (* test eax, eax; je 0x5; ret; ud2; mov eax, 1; ret: Clang lays the trap
+       of a failed check last in its function, and the next function right
+       past it when the trap ends where the next one is to be aligned. *)
+    let code = ByteArray.ofHexString "85c07401c30f0bb801000000c3"
+    let fns = brewX86Uncovered code
+    Assert.AreEqual<bool>(true, Seq.contains 0x7UL fns.Addresses)
+
+  [<TestMethod>]
   member _.``Code past an unresolved jump starts no function``() =
     (* jmp eax; int3 x 14; mov eax, 1; ret: the jump may go there. *)
     let padding = String.replicate 14 "cc"
