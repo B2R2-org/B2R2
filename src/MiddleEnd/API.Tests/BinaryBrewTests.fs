@@ -1013,6 +1013,47 @@ type BinaryBrewTests() =
 
   [<TestMethod>]
   [<Timeout(10000)>]
+  member _.``BinaryBrew analyzes the gaps of a function found to return``() =
+    (* pick and next call each other, so the cycle forces pick, the first of
+       the two, to finish as returning nowhere. Built again, pick returns after
+       all, which its callers learn, and the ud2 past the int3 that its test
+       leads to is still a gap that it analyzes. *)
+    let bytes = readZippedBinary "elf_x64_jmptbl"
+    let table = "b6100000bc100000" (* the cases less 0x20025c *)
+    let code =
+      [ "89f8" (* 0x00: pick: mov eax,edi *)
+        "488d0d53efffff" (* lea rcx,[rip-0x10ad], 0x20025c *)
+        "48630481" (* movsxd rax,[rcx+rax*4] *)
+        "4801c8" (* add rax,rcx *)
+        "ffe0" (* jmp rax *)
+        "b801000000" (* 0x12: mov eax,1 *)
+        "c3" (* ret *)
+        "e823000000" (* 0x18: call next *)
+        "85c0" (* test eax,eax *)
+        "7401" (* je 0x22 *)
+        "c3" (* ret *)
+        "cc" (* 0x22: int3 *)
+        "0f0b" (* 0x23: ud2 *)
+        String.replicate 27 "cc" (* int3 *)
+        "85ff" (* 0x40: next: test edi,edi *)
+        "7407" (* je 0x4b *)
+        "ffcf" (* dec edi *)
+        "e8b5ffffff" (* call pick *)
+        "c3" (* 0x4b: ret *)
+        "cccccccc" ] (* int3 *)
+    (ByteArray.ofHexString(String.replicate 3 table)).CopyTo(bytes, 0x25c)
+    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x300)
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    let pick = fns[0x201300UL]
+    let blocks =
+      pick.CFG.Vertices
+      |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+      |> Array.map (fun v -> v.VData.Internals.BlockAddress)
+    Assert.AreEqual<NonReturningStatus>(NotNoRet, pick.NoRet)
+    CollectionAssert.Contains(blocks, 0x201323UL)
+
+  [<TestMethod>]
+  [<Timeout(10000)>]
   member _.``BinaryBrew reads no RIP displacement as an address``() =
     (* The second case of pick reads mov eax,[rip+0x20133c], which reaches
        0x402662 rather than the code right past the table, and falls through

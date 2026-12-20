@@ -1052,7 +1052,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       <| $"{entryPoint:x}, prev: {prevStatus}"
 #endif
       builder.StartVerifying()
-      if consumeDelayedRequests builder then
+      if consumeDelayedRequests builder || analyzeGaps builder then
         (* Recover the previous status in order to detect the change again. *)
         builder.Context.NonReturningStatus <- prevStatus
       else
