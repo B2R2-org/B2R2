@@ -1401,6 +1401,19 @@ type BinaryBrewTests() =
     Assert.AreEqual<NonReturningStatus * int * bool>(expected,
                                                      summarizeCall fns[0UL] 5UL)
 
+  /// Checks that the evaluation of the paths to a return whose target its
+  /// block cannot tell takes an instruction that the lifter gives as an
+  /// application, here pclmulqdq xmm0, xmm1, 0 ahead of _chkstk, for one that
+  /// leaves its destination unknown.
+  [<TestMethod>]
+  member _.``BinaryBrew goes on past _chkstk past an application``() =
+    let code = ByteArray.ofHexString "b800100000e81600000081c400100000c3"
+    let pclmulqdq = ByteArray.ofHexString "660f3a44c100"
+    let fns = brewX86WithHelper code (Array.append pclmulqdq chkstk)
+    let expected = NotNoRet, 0, true
+    Assert.AreEqual<NonReturningStatus * int * bool>(expected,
+                                                     summarizeCall fns[0UL] 5UL)
+
   [<TestMethod>]
   member _.``BinaryBrew takes the frame that __SEH_prolog4 sets up``() =
     (* push 8; push 0x100; call __SEH_prolog4; ret. The caller goes on in the

@@ -311,6 +311,10 @@ module internal ExitEvaluation =
       readReg state rid
     | TempVar(Index = n) ->
       Map.tryFind n state.Temps |> Option.defaultValue Unknown
+    | BinOp(Op = BinOpType.APP) ->
+      (* An application of an intrinsic, whose name and argument list are no
+         values to evaluate. *)
+      Unknown
     | BinOp(Op = op; Left = l; Right = r) ->
       evalBinOp bits op (eval env state l) (eval env state r)
     | RelOp(Op = op; Left = l; Right = r) ->
