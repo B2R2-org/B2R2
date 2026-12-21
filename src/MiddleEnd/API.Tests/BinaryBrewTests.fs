@@ -511,6 +511,101 @@ type BinaryBrewTests() =
     CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x40UL)
     CollectionAssert.AreEqual([| TailCallEdge |], kinds)
 
+  /// Checks that a jump below the entry of its function with the frame torn
+  /// down calls the code there as its tail. f pops what it pushed and jumps to
+  /// t, which no function is known to start at, so t runs on the stack that f
+  /// was entered with and returns to the caller of f.
+  [<TestMethod>]
+  member _.``A jump below the entry out of its frame is a tail call``() =
+    let code =
+      [ "e81b000000" (* 0x00: main: call f *)
+        "c3" (* ret *)
+        "cccccccccccccccccccc" (* int3 *)
+        "b801000000" (* 0x10: t: mov eax,1 *)
+        "c3" (* ret *)
+        "cccccccccccccccccccc" (* int3 *)
+        "55" (* 0x20: f: push rbp *)
+        "4889e5" (* mov rbp,rsp *)
+        "5d" (* pop rbp *)
+        "e9e6ffffff" ] (* jmp t *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let kinds = edgesFrom fns[0x20UL] 0x25UL
+    CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x10UL)
+    Assert.AreEqual<CFGEdgeKind list>([ TailCallEdge ], kinds)
+
+  /// Checks that a call on the way to a jump below the entry of its function
+  /// leaves the frame to tell: g pops the return address that the call of f
+  /// pushes, as its summary says, so f tears its frame down before it jumps
+  /// to t all the same, and t starts a function.
+  [<TestMethod>]
+  member _.``A jump below the entry past a call is a tail call``() =
+    let code =
+      [ "e81b000000" (* 0x00: main: call f *)
+        "c3" (* ret *)
+        "cccccccccccccccccccc" (* int3 *)
+        "b801000000" (* 0x10: t: mov eax,1 *)
+        "c3" (* ret *)
+        "cccccccccccccccccccc" (* int3 *)
+        "55" (* 0x20: f: push rbp *)
+        "4889e5" (* mov rbp,rsp *)
+        "e807000000" (* call g *)
+        "5d" (* pop rbp *)
+        "e9e1ffffff" (* jmp t *)
+        "cc" (* int3 *)
+        "c3" ] (* 0x30: g: ret *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let kinds = edgesFrom fns[0x20UL] 0x2aUL
+    CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x10UL)
+    Assert.AreEqual<CFGEdgeKind list>([ TailCallEdge ], kinds)
+
+  /// Checks that a function of many blocks leaves the frame to tell at a jump
+  /// below its entry all the same: f runs through 17 conditional jumps, each
+  /// over an increment, before it pops what it pushed and jumps to t, as the
+  /// functions of Chrome that jump to the code below them run through many.
+  [<TestMethod>]
+  member _.``A jump below the entry of many blocks is a tail call``() =
+    let code =
+      [ "e81b000000" (* 0x00: main: call f *)
+        "c3" (* ret *)
+        "cccccccccccccccccccc" (* int3 *)
+        "b801000000" (* 0x10: t: mov eax,1 *)
+        "c3" (* ret *)
+        "cccccccccccccccccccc" (* int3 *)
+        "55" (* 0x20: f: push rbp *)
+        "4889e5" (* mov rbp,rsp *)
+        String.replicate 17 "85ff7402ffc0" (* test edi,edi; je +2; inc eax *)
+        "5d" (* 0x8a: pop rbp *)
+        "e980ffffff" ] (* jmp t *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let kinds = edgesFrom fns[0x20UL] 0x8bUL
+    CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x10UL)
+    Assert.AreEqual<CFGEdgeKind list>([ TailCallEdge ], kinds)
+
+  /// Checks that a jump below the entry of its function within the frame
+  /// stays in the function. f jumps to t with what it pushed still on the
+  /// stack, so t runs as a part of f, as a part that a compiler splits off a
+  /// function does, and pops it.
+  [<TestMethod>]
+  member _.``A jump below the entry within its frame stays in the function``() =
+    let code =
+      [ "e81b000000" (* 0x00: main: call f *)
+        "c3" (* ret *)
+        "cccccccccccccccccccc" (* int3 *)
+        "5d" (* 0x10: t: pop rbp *)
+        "c3" (* ret *)
+        "cccccccccccccccccccccccccccc" (* int3 *)
+        "55" (* 0x20: f: push rbp *)
+        "4889e5" (* mov rbp,rsp *)
+        "e9e7ffffff" ] (* jmp t *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let kinds = edgesFrom fns[0x20UL] 0x24UL
+    CollectionAssert.DoesNotContain(Seq.toArray fns.Addresses, 0x10UL)
+    Assert.AreEqual<CFGEdgeKind list>([ InterJmpEdge ], kinds)
+
   /// Checks that a guess that recursion ties to the function that guessed it
   /// stands: f jumps to t past g, and t calls f back, so each waits for the
   /// other. Forcing t to finish breaks the wait, rather than giving the guess
@@ -1309,8 +1404,9 @@ type BinaryBrewTests() =
   [<TestMethod>]
   member _.``Code past padding starts one once nothing covers it``() =
     (* call 0x20; ret; int3 x 10; mov eax, 1; ret; int3 x 10, and at 0x20
-       mov eax, 1 and either a jump back to 0x10, which takes the code there
-       into its function, or a ret. The function at zero stays the same from
+       either push ebp; mov eax, 1 and a jump back to 0x10 within the frame,
+       which takes the code there into its function, or the same with pop
+       ebp; ret in place of the jump. The function at zero stays the same from
        round to round of identification, while whether code covers 0x10 does
        not. *)
     let padding = String.replicate 10 "cc"
@@ -1318,8 +1414,8 @@ type BinaryBrewTests() =
       let code = "e81b000000c3" + padding + "b801000000c3" + padding + tail
       let hdl = BinHandle.LoadRawImage(ByteArray.ofHexString code, ISA "x86")
       hdl, BinaryBrew(hdl).Functions
-    let hdl, covering = brew "b801000000ebe9"
-    let _, other = brew "b801000000c3"
+    let hdl, covering = brew "55b801000000ebe8"
+    let _, other = brew "55b8010000005dc3"
     let funcId =
       IntelFunctionIdentification(hdl, ExceptionInfo hdl)
       :> IIncrementalFunctionIdentifiable

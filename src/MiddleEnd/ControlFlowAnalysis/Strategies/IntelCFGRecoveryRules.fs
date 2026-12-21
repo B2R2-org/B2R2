@@ -33,6 +33,7 @@ open B2R2.MiddleEnd.BinGraph
 open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.MiddleEnd.ControlFlowAnalysis
 open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies.CFGRecoveryCommon
+open B2R2.MiddleEnd.DataFlow
 
 [<AutoOpen>]
 module private IntelCFGRecoveryRules =
@@ -118,6 +119,59 @@ module private IntelCFGRecoveryRules =
     | Some next -> jmpAddr < next && target > next && followsFlowEnd ctx target
     | None -> false
 
+  /// Checks if the stack pointer points where it pointed as the function of
+  /// the given context entered, on exit from the given vertex, as the data
+  /// flow of the function tells: it joins every path to the vertex, through
+  /// the summaries of the callees on the way, however many blocks the
+  /// function has, so that the verdict hangs on no bound that the function
+  /// outgrows as the recovery builds it. No definition on the way means that
+  /// the stack pointer holds what the function got.
+  let keepsEntryStackPointer (ctx: CFGBuildingContext<_, _>) v =
+    let cp = ctx.CP
+    (cp :> IDataFlowComputable<_, _, _>).Compute ctx.CFG |> ignore
+    match LowUIRAddress.initialValue ctx.BinHandle with
+    | Some(Regular _ as sp, entry) ->
+      match cp.State.TryGetOutgoingDef(v, sp) with
+      | Some def -> cp.State.ReadAddress def = entry
+      | None -> true
+    | _ ->
+      false
+
+  /// Checks if the block of the function of the given context that ends with
+  /// the instruction at the given address leaves the stack pointer where the
+  /// function entered, as keepsEntryStackPointer tells.
+  let keepsEntryStackPointerAt (ctx: CFGBuildingContext<_, _>) insAddr =
+    ctx.CFG.Vertices
+    |> Array.tryFind (fun v ->
+      let bbl = v.VData.Internals
+      not bbl.IsAbstract && bbl.LastInstruction.Address = insAddr)
+    |> Option.exists (keepsEntryStackPointer ctx)
+
+  /// Checks if the jump at jmpAddr of an ELF image enters a part split off its
+  /// function, such as a cold part of GCC, as the frames tell.
+  let entersSplitOffPart (ctx: CFGBuildingContext<_, _>) jmpAddr target =
+    match ctx.BinHandle.File with
+    | :? ELFBinFile as elf -> elf.IsWithinSplitOffPart(jmpAddr, target)
+    | _ -> false
+
+  /// Checks if the jump at jmpAddr, in an image other than a PE one, whose own
+  /// rules judge such jumps, may call a function at the given target below
+  /// the entry of its function as its tail: every path to the jump leaves the
+  /// stack pointer where the function entered, as keepsEntryStackPointerAt
+  /// tells, so that the code there runs on the stack of the caller and returns
+  /// to it, and no code above the target runs on into it, as followsFlowEnd
+  /// tells. A compiler keeps the code of a function past its entry, but for a
+  /// part that it splits off, which runs within the frame of the function and
+  /// which the frames tell, if any, so code below the entry that the jump
+  /// leaves for with the frame torn down is another function, as Chrome jumps
+  /// to one with a jump that pops every register that its function pushed.
+  let leavesFrameForCodeBelow (ctx: CFGBuildingContext<_, _>) jmpAddr target =
+    ctx.BinHandle.File.Format <> FileFormat.PEBinary
+    && target < ctx.FunctionAddress
+    && followsFlowEnd ctx target
+    && not (entersSplitOffPart ctx jmpAddr target)
+    && keepsEntryStackPointerAt ctx jmpAddr
+
   /// Checks if the conditional jump at jmpAddr may call a function at the
   /// given target as its tail in a PE image: the target lies below the entry
   /// of the function, the jump runs where no frame of the function table
@@ -135,21 +189,11 @@ module private IntelCFGRecoveryRules =
     | _ ->
       false
 
-  /// Checks if the block of the function of the given context that ends with
-  /// the instruction at the given address leaves the stack pointer where the
-  /// function entered, as ExitEvaluation tells.
-  let keepsEntryStackPointerAt (ctx: CFGBuildingContext<_, _>) insAddr =
-    ctx.CFG.Vertices
-    |> Array.tryFind (fun v ->
-      let bbl = v.VData.Internals
-      not bbl.IsAbstract && bbl.LastInstruction.Address = insAddr)
-    |> Option.exists (ExitEvaluation.keepsEntryStackPointer ctx)
-
   /// Checks if the conditional jump at jmpAddr of an x86 PE image, which keeps
   /// no function table to tell how deep in its frame the jump runs, leaves for
   /// the entry of another function below the entry of its own with the stack
-  /// pointer where its function entered, as evaluating the paths to the jump
-  /// tells, so that the jump calls the other as its tail, as
+  /// pointer where its function entered, as keepsEntryStackPointerAt tells,
+  /// so that the jump calls the other as its tail, as
   /// get_openbsd_elfcore_note_type of readelf does get_note_type. Only a
   /// target below the entry counts, as no bound keeps the code there out of
   /// the function otherwise, while the next function bounds it above.
@@ -260,7 +304,9 @@ module private IntelCFGRecoveryRules =
 /// out of its function in a PE image to code right past int3 or a ret, or a
 /// conditional jump of leaf code of a PE image to such code, that a jump
 /// over a function that the recovery knows may call one past it as its tail,
-/// that a conditional jump of an x86 PE image to the entry of a function
+/// as may a jump of an image other than a PE one to code below the entry of
+/// its function, right past int3 or a ret, with the frame torn down, that a
+/// conditional jump of an x86 PE image to the entry of a function
 /// below its own calls it as its tail where the paths to the jump keep the
 /// stack pointer as the function entered, and that a function that jumps to
 /// where a function comes to light only later is built again to call it as
@@ -277,6 +323,8 @@ type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
     | NotTailCall when mayCallAsTail ctx target ->
       TentativeTailCall
     | NotTailCall when jumpsOverFunction ctx jmpAddr target ->
+      TentativeTailCall
+    | NotTailCall when leavesFrameForCodeBelow ctx jmpAddr target ->
       TentativeTailCall
     | judgment ->
       judgment

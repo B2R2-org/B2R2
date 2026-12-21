@@ -763,7 +763,8 @@ type State<'Lattice when 'Lattice: equality>
 
   member internal _.ForgetValues v = forgetValues v
 
-  member internal _.ReadAddress vp = spGetAbsValue vp
+  /// Reads where the given definition points in the address domain.
+  member _.ReadAddress vp = spGetAbsValue vp
 
   member internal _.EvalAddressPi(pp, src, peer) =
     let eval e = evaluatePi pp e |> AddressDomain.holdInStackPointer
