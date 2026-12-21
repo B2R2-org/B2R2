@@ -148,14 +148,18 @@ type BinaryBrewTests() =
     |> Array.sort
     |> Array.toList
 
-  /// Brews the given 32-bit x86 code with the identification of Intel code
-  /// that frames leave uncovered.
-  let brewX86Uncovered (code: byte[]) =
-    let hdl = BinHandle.LoadRawImage(code, ISA "x86")
+  /// Brews the given code of the given Intel ISA with the identification of
+  /// Intel code that frames leave uncovered.
+  let brewIntelUncovered (isa: string) (code: byte[]) =
+    let hdl = BinHandle.LoadRawImage(code, ISA isa)
     let funcId =
       IntelFunctionIdentification(hdl, ExceptionInfo hdl)
       :> IFunctionIdentifiable
     BinaryBrew(hdl, funcId, CFGRecovery()).Functions
+
+  /// Brews the given 32-bit x86 code with the identification of Intel code
+  /// that frames leave uncovered.
+  let brewX86Uncovered code = brewIntelUncovered "x86" code
 
   /// Brews the given 32-bit x86 code at address zero, which calls the given
   /// helper laid at 0x20, past int3 padding.
@@ -1282,6 +1286,16 @@ type BinaryBrewTests() =
     let crash = "85c07401c3cc0f0b" + String.replicate 8 "cc"
     let code = ByteArray.ofHexString (crash + "b801000000c3")
     let fns = brewX86Uncovered code
+    Assert.AreEqual<bool>(true, Seq.contains 0x10UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``Code past padding that reads through RDI starts a function``() =
+    (* ret; int3 x 15; mov rax, [rdi]; ret: x64 code built for any OS but
+       Windows passes the first argument in RDI, which a function may read
+       through as it starts, as a method reads its object. *)
+    let padding = String.replicate 15 "cc"
+    let code = ByteArray.ofHexString ("c3" + padding + "488b07c3")
+    let fns = brewIntelUncovered "x64" code
     Assert.AreEqual<bool>(true, Seq.contains 0x10UL fns.Addresses)
 
   [<TestMethod>]

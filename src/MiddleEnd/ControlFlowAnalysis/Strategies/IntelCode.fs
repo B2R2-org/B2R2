@@ -26,6 +26,7 @@ namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
 open System.Collections.Generic
 open B2R2
+open B2R2.ABI
 open B2R2.BinIR
 open B2R2.BinIR.LowUIR
 open B2R2.Collections
@@ -78,16 +79,20 @@ module internal IntelCode =
   /// starts: the stack pointer, the bases of FS and GS, which the system sets
   /// for each thread, for any code to reach the block of its thread, and the
   /// registers that pass arguments, ECX and EDX for fastcall and thiscall on
-  /// x86, and the four of x64.
+  /// x86, and on x64 those that the calling convention of the binary passes
+  /// them in: the four of Windows, or the six of System V, which every other
+  /// OS follows, as a method of an ELF image reads its object through RDI.
   let private entryPointerRegs (hdl: BinHandle) =
-    let regs =
+    let regs, argRegs =
       match hdl.ISA with
       | X64 ->
-        [ Register.RSP; Register.RCX; Register.RDX; Register.R8; Register.R9 ]
+        let args = hdl.Conventions.Calling.IntArgs
+        [ Register.RSP ], args |> Seq.collect ArgLocation.toRegisters
       | _ ->
-        [ Register.ESP; Register.ECX; Register.EDX ]
+        [ Register.ESP; Register.ECX; Register.EDX ], Seq.empty
     Register.FSBase :: Register.GSBase :: regs
-    |> List.map Register.toRegID
+    |> Seq.map Register.toRegID
+    |> Seq.append argRegs
     |> HashSet
 
   /// Collects the address expressions of the loads in the given expression.
