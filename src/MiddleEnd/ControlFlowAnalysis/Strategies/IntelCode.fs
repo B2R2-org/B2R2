@@ -48,6 +48,19 @@ module internal IntelCode =
   let isPadding (ins: IInstruction) =
     ins.IsNop || (ins :?> Instruction).Opcode = Opcode.INT3
 
+  /// Returns where the ud2 at the address ends, if it follows the given
+  /// instruction, an int3, as Chrome crashes on purpose with int3 and then
+  /// ud2, which no code runs on into, as nothing runs on past int3.
+  let tryFindCrashEnd (lu: LiftingUnit) (above: IInstruction) (addr: Addr) =
+    if (above :?> Instruction).Opcode <> Opcode.INT3 then
+      None
+    else
+      match lu.TryParseInstruction addr with
+      | Ok ins when (ins :?> Instruction).Opcode = Opcode.UD2 ->
+        Some(addr + uint64 ins.Length)
+      | _ ->
+        None
+
   /// Tells whether the instruction is the nop of two bytes, xchg ax,ax, that
   /// MSVC starts a function of x64 with when its first instruction heads a
   /// loop, so that a hot patch, which writes over the first two bytes of a

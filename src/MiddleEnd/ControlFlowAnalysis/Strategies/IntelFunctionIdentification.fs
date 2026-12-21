@@ -274,6 +274,21 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       | None ->
         addr
 
+  /// Returns where the crash with which the given blocks end their code at the
+  /// given address ends, past the ud2 that follows the int3 that ends the
+  /// code, as IntelCode.tryFindCrashEnd tells, which the recovery leaves out,
+  /// as nothing runs on past int3, or the given end if the code ends
+  /// otherwise.
+  let skipCrashEnd (own: IVertex<LowUIRBasicBlock>[]) codeEnd =
+    own
+    |> Array.tryPick (fun v ->
+      let ins = v.VData.Internals.LastInstruction
+      if ins.Address + uint64 ins.Length = codeEnd then
+        IntelCode.tryFindCrashEnd lu.Value ins codeEnd
+      else
+        None)
+    |> Option.defaultValue codeEnd
+
   /// The most instructions of the code past a call that never returns that
   /// the search for the padding past the code goes through.
   let maxDeadCodeLength = 16
@@ -444,6 +459,7 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// that ends the code, past which MSVC pads nothing when the code ends
   /// aligned or when it aligns nothing, and so does a ud2 that ends the code,
   /// past which Clang pads nothing when the code ends aligned, as endsFlowAt
+  /// tells, or that follows the int3 that ends the code, as skipCrashEnd
   /// tells. Returns the address with whether startsNextAt holds there, which
   /// takes more and so waits to be asked, as code that another function
   /// covers needs no answer.
@@ -459,12 +475,15 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
           ins.Address + uint64 ins.Length)
         |> Array.max
       let tablesEnd = skipTables fn (findTablesStart fn codeEnd next)
+      let crashEnd = skipCrashEnd own codeEnd
       let padStart =
-        if tablesEnd > codeEnd then tablesEnd else skipDeadCode own codeEnd
+        if tablesEnd > codeEnd then tablesEnd
+        elif crashEnd > codeEnd then crashEnd
+        else skipDeadCode own codeEnd
       let start, padding = skipInt3 next padStart 0
       let endsCode =
-        padding > 0 || tablesEnd > codeEnd || frameEnds.Contains codeEnd
-        || endsFlowAt own codeEnd
+        padding > 0 || tablesEnd > codeEnd || crashEnd > codeEnd
+        || frameEnds.Contains codeEnd || endsFlowAt own codeEnd
       let isCandidate =
         endsCode
         && (padding = 0 || start % 4UL = 0UL)

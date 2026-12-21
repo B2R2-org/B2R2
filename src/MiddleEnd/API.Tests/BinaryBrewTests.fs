@@ -1274,6 +1274,17 @@ type BinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x7UL fns.Addresses)
 
   [<TestMethod>]
+  member _.``Code past the ud2 of an int3 that ends a function starts one``() =
+    (* test eax, eax; je 0x5; ret; int3; ud2; int3 x 8; mov eax, 1; ret:
+       Chrome crashes with int3 and then ud2, which no code runs on into, as
+       nothing runs on past int3, and the next function lies past the padding
+       that follows the ud2. *)
+    let crash = "85c07401c3cc0f0b" + String.replicate 8 "cc"
+    let code = ByteArray.ofHexString (crash + "b801000000c3")
+    let fns = brewX86Uncovered code
+    Assert.AreEqual<bool>(true, Seq.contains 0x10UL fns.Addresses)
+
+  [<TestMethod>]
   member _.``Code past an unresolved jump starts no function``() =
     (* jmp eax; int3 x 14; mov eax, 1; ret: the jump may go there. *)
     let padding = String.replicate 14 "cc"
