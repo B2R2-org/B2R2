@@ -66,12 +66,15 @@ type LowUIRBasicBlock internal(pp, summary, liftedInss, lblMap, replay) =
   let mutable instrs: IInstruction[] | null =
     (liftedInss: LiftedInstruction[]) |> Array.map _.Original
 
-  /// Last instruction of the block, or null if it has none, which the block
-  /// keeps when it releases the others, as the recovery asks every block for
-  /// it and for the range that it ends.
-  let lastIns: IInstruction | null =
-    if Array.isEmpty liftedInss then null
-    else liftedInss[liftedInss.Length - 1].Original
+  (* Range queries need only the last instruction's address and length.
+     Neither field keeps the decoded instruction alive after release. *)
+  let lastAddress =
+    if Array.isEmpty liftedInss then 0UL
+    else liftedInss[liftedInss.Length - 1].Original.Address
+
+  let lastLength =
+    if Array.isEmpty liftedInss then 0u
+    else liftedInss[liftedInss.Length - 1].Original.Length
 
   /// Lifted instructions of the block, or null once it releases them.
   let mutable lifted: LiftedInstruction[] | null = liftedInss
@@ -140,8 +143,7 @@ type LowUIRBasicBlock internal(pp, summary, liftedInss, lblMap, replay) =
     assert (Array.map describe arr = Array.map describe again)
 #endif
 
-  /// Lets go of the instructions of the block, but the last, if the replayer
-  /// of the given replay parses them again.
+  /// Releases the instructions when the replayer can parse them again.
   let releaseInstructions (r: Replay) =
     match Volatile.Read &instrs with
     | null ->
@@ -305,8 +307,7 @@ type LowUIRBasicBlock internal(pp, summary, liftedInss, lblMap, replay) =
 
     member _.Range with get() =
       if Option.isNone summary then
-        let lastIns = nonNull lastIns
-        let lastAddr = lastIns.Address + uint64 lastIns.Length
+        let lastAddr = lastAddress + uint64 lastLength
         AddrRange.create pp.Address (lastAddr - 1UL)
       else
         AddrRange.singleton pp.Address
@@ -325,7 +326,7 @@ type LowUIRBasicBlock internal(pp, summary, liftedInss, lblMap, replay) =
       isSemanticallyNop stmts stmts.Length 0
 
     member _.Terminator with get() =
-      assert ((Option.isNone summary && not (isNull lastIns))
+      assert ((Option.isNone summary && lastLength > 0u)
            || (Option.isSome summary &&
                not <| Array.isEmpty summary.Value.Rundown))
       if Option.isSome summary then
@@ -338,8 +339,16 @@ type LowUIRBasicBlock internal(pp, summary, liftedInss, lblMap, replay) =
     member _.Instructions with get() = Array.copy (getInstrs ())
 
     member _.LastInstruction with get() =
-      assert (not (isNull lastIns))
-      nonNull lastIns
+      match Volatile.Read &instrs with
+      | null ->
+        match Volatile.Read &lifted with
+        | null ->
+          let r = ValueOption.get replay
+          (r.Replayer.Reparse(lastAddress, 1))[0]
+        | arr ->
+          arr[arr.Length - 1].Original
+      | arr ->
+        arr[arr.Length - 1]
 
     member _.Disassemblies with get() =
       getInstrs () |> Array.map (fun ins -> ins.Disasm())

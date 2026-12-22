@@ -161,3 +161,39 @@ type DisasmCFGTests() =
     Assert.AreEqual<int>(3, dcfg.VertexCount)
     let expected = [| 0x1000UL, 0x1002UL; 0x1000UL, 0x2000UL |]
     CollectionAssert.AreEqual(expected, edgeAddrs dcfg)
+
+  [<TestMethod>]
+  member _.``A released block reparses only the requested last instruction``() =
+    let stmts = [| BinIR.LowUIR.AST.ismark 1u; BinIR.LowUIR.AST.iemark 1u |]
+    let reads = ResizeArray<Addr * int>()
+    let rows =
+      [| for addr, len in [ 100UL, 2u; 102UL, 3u ] do
+           { liftedIns addr len with Stmts = stmts; BBLAddr = 100UL } |]
+    let make canReparse =
+      let replay =
+        { new ILiftingReplayable with
+            member _.CanReparse = canReparse
+            member _.Reparse(addr, n) =
+              reads.Add(addr, n)
+              let offset = if addr = 100UL then 0 else 1
+              Array.init n (fun i -> rows[i + offset].Original)
+            member _.Replay(ins, _) = Array.create ins.Length stmts }
+      let labels = System.Collections.Immutable.ImmutableDictionary.Empty
+      let pp = ProgramPoint(100UL, 0)
+      let counters = Array.create 2 { TempVars = 0; Labels = 0 }
+      LowUIRBasicBlock.CreateRegular(rows, pp, labels, replay, counters)
+    let block = make true
+    block.ReleaseStatements()
+    reads.Clear()
+    Assert.AreEqual(104UL, block.Internals.Range.Max)
+    Assert.AreEqual(0, reads.Count)
+    Assert.AreEqual(102UL, block.Internals.LastInstruction.Address)
+    Assert.AreEqual(1, reads.Count)
+    Assert.AreEqual((102UL, 1), reads[0])
+    let lifted = block.Internals.LiftedInstructions
+    reads.Clear()
+    Assert.AreSame(lifted[1].Original, block.Internals.LastInstruction)
+    let fixedBlock = make false
+    fixedBlock.ReleaseStatements()
+    Assert.AreSame(rows[1].Original, fixedBlock.Internals.LastInstruction)
+    Assert.AreEqual(0, reads.Count)
