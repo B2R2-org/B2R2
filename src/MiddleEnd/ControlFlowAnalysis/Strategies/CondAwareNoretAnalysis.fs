@@ -377,9 +377,9 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
       | true, callerLoc -> callerLoc.Value
       | false, _ -> None
 
-  let getLazyIRState g (uva: UntouchedValueAnalysis) =
-    lazy ((uva :> IDataFlowComputable<_, _, _>).Compute g |> ignore
-          uva.State)
+  let getLazyIRState g (uva: Lazy<UntouchedValueAnalysis>) =
+    lazy ((uva.Value :> IDataFlowComputable<_, _, _>).Compute g |> ignore
+          uva.Value.State)
 
   let connectArgumentsInIRCFG ctx (state: LazyIRState) =
     let hdl = (ctx: CFGBuildingContext<_, _>).BinHandle
@@ -725,9 +725,9 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
   /// Finds the argument that a guard on every path to the given vertex finds
   /// zero, reading the statements that the given analysis lifts and the data
   /// flow that it computes into the given state.
-  let tryFindZeroArgument ctx (uva: UntouchedValueAnalysis) state dom v =
+  let tryFindZeroArgument ctx (uva: Lazy<UntouchedValueAnalysis>) state dom v =
     let g = (ctx: CFGBuildingContext<_, _>).CFG
-    let tryGetCond = tryGetCondition uva.State
+    let tryGetCond = tryGetCondition uva.Value.State
     Guard.collectDominating tryGetCond g dom v
     |> List.tryPick (tryGetZeroOnGuard ctx.BinHandle state)
     |> Option.orElseWith (fun () ->
@@ -766,7 +766,7 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
     member _.Unwrap env =
       let ctx = env.Context
       fun () ->
-        let uva = ctx.UVA
+        let uva = lazy ctx.UVA
         let state = getLazyIRState ctx.CFG uva
         let tryGetCallerLoc = connectArgumentsInIRCFG ctx state
         match analyze ctx uva state tryGetCallerLoc with
@@ -782,8 +782,11 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
     member _.Unwrap env =
       let ctx = env.Context
       fun (r: SSACFGWithDominance) ->
-        let uva = UntouchedValueAnalysis(ctx.BinHandle, ctx.CFG.Vertices)
-        uva.State.TracksCallClobbers <- ctx.ForgetsWrittenSlots
+        let uva =
+          lazy
+            let a = UntouchedValueAnalysis(ctx.BinHandle, ctx.CFG.Vertices)
+            a.State.TracksCallClobbers <- ctx.ForgetsWrittenSlots
+            a
         let state = getLazyIRState ctx.CFG uva
         let tryGetCallerLoc = connectArgumentsInSSACFG ctx r.Graph r.Dominance
         match analyze ctx uva state tryGetCallerLoc with

@@ -1740,6 +1740,32 @@ type BinaryBrewTests() =
     Assert.AreNotEqual<int>(0, builders.Length)
     Assert.AreEqual<CalleeInfo list>(expected, actual)
 
+  [<TestMethod>]
+  member _.``Recovery Starts Each Analysis From The Current Graph``() =
+    let bytes = readZippedBinary "elf_x64_iplt"
+    let brew = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64"))
+    let ctx =
+      brew.Builders.Values
+      |> Array.find (fun b ->
+        b.BuilderState = Finished && not b.IsExternal
+        && brew.Builders[b.EntryPoint].Context.CFG.VertexCount > 0)
+      |> fun b -> brew.Builders[b.EntryPoint].Context
+    let vs = ctx.CFG.Vertices
+    let cp = ctx.CP
+    let uva = ctx.UVA
+    ctx.ReleaseRecoveryState()
+    ctx.MarkAnalysisPending vs[0]
+    Assert.AreEqual<int>(0, Seq.length cp.State.PendingVertices)
+    Assert.AreEqual<int>(0, Seq.length uva.State.PendingVertices)
+    Assert.AreSame(cp, ctx.CP)
+    Assert.AreEqual<int>(vs.Length, Seq.length cp.State.PendingVertices)
+    Assert.AreEqual<int>(0, Seq.length uva.State.PendingVertices)
+    cp.State.ClearPendingVertices()
+    ctx.MarkAnalysisPending vs[0]
+    Assert.AreEqual<int>(1, Seq.length cp.State.PendingVertices)
+    Assert.AreSame(uva, ctx.UVA)
+    Assert.AreEqual<int>(vs.Length, Seq.length uva.State.PendingVertices)
+
   /// Intel code keeps every stack slot across calls, so the recovery neither
   /// summarizes what a function writes through the pointers it gets nor lets
   /// a call write the slots whose addresses it hands on.

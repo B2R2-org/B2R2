@@ -39,15 +39,10 @@ open B2R2.MiddleEnd.ControlFlowAnalysis
 /// Contains common functions for CFG recovery strategies.
 module internal CFGRecoveryCommon =
   let inline markVertexAsPendingForAnalysis (ctx: CFGBuildingContext<_, _>) v =
-    ctx.CP.State.MarkVertexAsPending v
-    ctx.UVA.State.MarkVertexAsPending v
+    ctx.MarkAnalysisPending v
 
   let inline markVertexAsRemovalForAnalysis (ctx: CFGBuildingContext<_, _>) v =
-    ctx.CP.State.MarkVertexAsRemoval v
-    ctx.UVA.State.MarkVertexAsRemoval v
-    for succ in ctx.CFG.GetSuccs v do
-      ctx.CP.State.MarkVertexAsPending succ
-      ctx.UVA.State.MarkVertexAsPending succ
+    ctx.MarkAnalysisRemoval v
 
   let prioritizer =
     { new IPrioritizable with
