@@ -719,6 +719,32 @@ type BinaryBrewTests() =
     CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x30UL)
     CollectionAssert.AreEqual([| TailCallEdge |], kinds)
 
+  [<TestMethod>]
+  member _.``Stopped builders release replayable blocks and resume``() =
+    let bytes = readZippedBinary "elf_x64_jmptbl"
+    let brew = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64"))
+    let builder, vertex =
+      brew.Builders.Values
+      |> Array.filter (fun b -> b.BuilderState = Finished && not b.IsExternal)
+      |> Array.pick (fun b ->
+        let builder = brew.Builders[b.EntryPoint]
+        builder.Context.CFG.Vertices
+        |> Array.tryFind (fun v -> not v.VData.Internals.IsAbstract)
+        |> Option.map (fun v -> builder, v))
+    builder.ReInitialize()
+    builder.Authorize()
+    let block = vertex.VData
+    let before = block.IR.Statements.ToArray()
+    let cp = builder.Context.CP
+    Assert.AreEqual<bool>(true, block.HoldsStatements)
+    builder.Stop()
+    Assert.AreEqual<bool>(false, block.HoldsStatements)
+    builder.Authorize()
+    Assert.AreEqual<bool>(true, cp.State.IsVertexPending vertex)
+    CollectionAssert.AreEqual(before, block.IR.Statements.ToArray())
+    builder.StartVerifying()
+    builder.Finalize()
+
   /// Each round of identification asks every finished builder for its
   /// function, which stays the same until the builder finishes again.
   [<TestMethod>]

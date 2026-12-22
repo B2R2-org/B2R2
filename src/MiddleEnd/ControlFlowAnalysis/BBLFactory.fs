@@ -521,6 +521,12 @@ type BBLFactory internal(hdl: BinHandle,
     | _ -> parsed <- Dictionary()
     irBuilder.Stream.TrimExcess()
 
+  /// A suspended scan may still need the parser state behind a cached
+  /// instruction, for example when resuming inside a Thumb IT block.
+  member internal this.ReleaseWhileWaiting() =
+    this.ReleaseStatements()
+    if replayer.CanReparse then this.ReleaseInstructions() else ()
+
   /// Forgets every BBL and every leader, so that the scans that follow cut no
   /// BBL where a walk that the function has abandoned found a leader, as when
   /// it starts over. A swap for empty collections leaves them intact for any
