@@ -71,6 +71,13 @@ type BBLFactory internal(hdl: BinHandle,
   /// needs to look that far back from each new leader.
   let mutable maxBBLLen = 1UL
 
+  let useStream =
+#if EMULATION || HASHCONS
+    false
+#else
+    isNull blkOptimizer
+#endif
+
   let blkOptimizer =
     if isNull blkOptimizer then
       { new IIRBlockOptimizable with
@@ -78,7 +85,7 @@ type BBLFactory internal(hdl: BinHandle,
     else
       blkOptimizer
 
-  /// Lifts instructions again as liftAndFill first lifted them, each from the
+  /// Lifts instructions again as liftBlock first lifted them, each from the
   /// counters that it recorded, so that a BBL can release its statements.
   let replayer =
     { new ILiftingReplayable with
@@ -259,31 +266,6 @@ type BBLFactory internal(hdl: BinHandle,
       false
 #endif
 
-  /// Lifts the given instructions and fills the array in reverse order, as the
-  /// given list is reversed, noting the counters from which each is lifted.
-  let rec liftAndFill bblAddr (arr: LiftedInstruction[]) counters instrs ndx =
-    match instrs with
-    | ins :: tl ->
-      let stream = irBuilder.Stream
-      (counters: LiftingCounters[])[ndx] <-
-        { TempVars = stream.TempVarCount; Labels = stream.LabelCount }
-      (* A lifter may make labels before it marks the start of the instruction,
-         which then carry the address of the instruction lifted before, and a
-         replay lifts no instruction before. *)
-      stream.InstructionAddress <- (ins: IInstruction).Address
-      let stmts =
-        ins.Translate irBuilder
-        |> blkOptimizer.Optimize
-#if DEBUG
-      assert (hasProperISMark stmts)
-      assert (hasProperTerminator ins.Address stmts)
-#endif
-      let liftedIns = { Original = ins; Stmts = stmts; BBLAddr = bblAddr }
-      arr[ndx] <- liftedIns
-      liftAndFill bblAddr arr counters tl (ndx - 1)
-    | [] ->
-      arr
-
   let rec addLeaderHead (intraLeaders: LinkedList<_>) lastLeader idx =
     if isNull (lastLeader: LinkedListNode<_>) then
       intraLeaders.AddFirst((idx, 0)) |> ignore
@@ -294,18 +276,18 @@ type BBLFactory internal(hdl: BinHandle,
     else
       addLeaderHead intraLeaders lastLeader.Previous idx
 
-  let scanIntraLeaders (liftedInss: LiftedInstruction[]) =
+  let scanIntraLeaders (ins: IInstruction[]) (ir: CompactIR) =
     let lblMap = Dictionary<Label, ProgramPoint>()
     let intraLeaders = LinkedList<int * int>() (* instruction ndx, stmt ndx *)
     let mutable hasIntraFlow = false (* has intra control flow(s)? *)
-    for i = 0 to liftedInss.Length - 1 do
-      let liftedIns = liftedInss[i]
+    for i = 0 to ins.Length - 1 do
+      let stmts = ir.GetStatements(i)
       if hasIntraFlow then intraLeaders.AddLast((i, 0)) |> ignore else ()
       hasIntraFlow <- false
-      for j = 0 to liftedIns.Stmts.Length - 1 do
-        match liftedIns.Stmts[j] with
+      for j = 0 to stmts.Length - 1 do
+        match stmts[j] with
         | LMark(Label = label) ->
-          let insAddr = liftedIns.Original.Address
+          let insAddr = ins[i].Address
           lblMap[label] <- ProgramPoint(insAddr, j)
           intraLeaders.AddLast((i, j)) |> ignore
           hasIntraFlow <- true
@@ -319,39 +301,10 @@ type BBLFactory internal(hdl: BinHandle,
           ()
     struct (lblMap, intraLeaders)
 
-  let extractInstrs (liftedInss: LiftedInstruction[]) startNdxs endNdxs =
-    match startNdxs, endNdxs with
-    | (insStartNdx, stmStartNdx), Some(insEndNdx, 0) ->
-      assert (insStartNdx <> insEndNdx)
-      let r = liftedInss[insStartNdx..insEndNdx-1]
-      r[0] <- { r[0] with Stmts = r[0].Stmts[stmStartNdx..] }
-      r
-    | (insStartNdx, stmStartNdx), Some(insEndNdx, stmEndNdx) ->
-      let r = liftedInss[insStartNdx..insEndNdx]
-      let last = r.Length - 1
-      if last = 0 then
-        r[0] <- { r[0] with Stmts = r[0].Stmts[stmStartNdx..(stmEndNdx-1)] }
-      else
-        r[0] <- { r[0] with Stmts = r[0].Stmts[stmStartNdx..] }
-        r[last] <- { r[last] with Stmts = r[last].Stmts[..(stmEndNdx-1)] }
-      r
-    | (insStartNdx, stmStartNdx), None ->
-      let r = liftedInss[insStartNdx..]
-      r[0] <- { r[0] with Stmts = r[0].Stmts[stmStartNdx..] }
-      r
-
-  /// Takes the counters of the instructions that extractInstrs takes.
-  let extractCounters (counters: LiftingCounters[]) startNdxs endNdxs =
-    let insStartNdx = fst startNdxs
-    match endNdxs with
-    | Some(insEndNdx, 0) -> counters[insStartNdx..insEndNdx-1]
-    | Some(insEndNdx, _) -> counters[insStartNdx..insEndNdx]
-    | None -> counters[insStartNdx..]
-
-  let rec extractLabelInfo (lblMap: Dictionary<_, _>) liftedIns insAddr ndx =
-    match liftedIns.Stmts[ndx] with
+  let rec extractLabelInfo (lblMap: Dictionary<_, _>) (ir: CompactIR) i j =
+    match ir.GetStatement(i, j) with
     | IEMark _ ->
-      extractLabelInfo lblMap liftedIns insAddr (ndx - 1)
+      extractLabelInfo lblMap ir i (j - 1)
     | Jmp(Target = JmpDest(Target = label)) ->
       [ KeyValuePair(label, lblMap[label]) ]
     | CJmp(TrueTarget = JmpDest(Target = label1)
@@ -364,11 +317,6 @@ type BBLFactory internal(hdl: BinHandle,
     | _ ->
       []
 
-  let buildLabelMap lblMap liftedIns =
-    let insAddr = liftedIns.Original.Address
-    extractLabelInfo lblMap liftedIns insAddr (liftedIns.Stmts.Length - 1)
-    |> ImmutableDictionary.CreateRange
-
   let addInterInstructionLeader addr =
     if interLeaders.Add addr then newLeaders.Add addr else ()
 
@@ -378,46 +326,82 @@ type BBLFactory internal(hdl: BinHandle,
     else
       ()
 
-  let addIRBBL liftedInss counters lblMap prevInsNdx prevStmtNdx endNdx =
-    let startNdxs = prevInsNdx, prevStmtNdx
-    let instrs = extractInstrs liftedInss startNdxs endNdx
-    let counters = extractCounters counters startNdxs endNdx
-    let ppoint = ProgramPoint(instrs[0].Original.Address, prevStmtNdx)
-    let lastIns = instrs[instrs.Length - 1]
-    let lblMap = buildLabelMap lblMap lastIns
-    let bbl =
-      LowUIRBasicBlock.CreateRegular(instrs, ppoint, lblMap, replayer, counters)
-    if prevStmtNdx = 0 then addInterInstructionLeader ppoint.Address else ()
-    addBBL ppoint bbl
-
-  /// Adds the BBLs that the given intra-instruction leaders end, each through
-  /// the given function, which adds the one between two leaders.
-  let rec gatherIntraBBLs addIRBBLBetween prevInsNdx prevStmtNdx idxs =
-    match idxs with
-    | (insNdx, stmtNdx) as endNdx :: tl ->
-      addIRBBLBetween prevInsNdx prevStmtNdx (Some endNdx)
-      gatherIntraBBLs addIRBBLBetween insNdx stmtNdx tl
-    | [] ->
-      addIRBBLBetween prevInsNdx prevStmtNdx None
-
-  /// Lifts the block at the given leader, which becomes a leader only once it
-  /// is lifted, as a scan skips a leader for the block that it stands for.
-  let liftBlock leaderAddr instrs insCount =
-    assert (insCount <> 0)
-    let arr = Array.zeroCreate insCount
-    let counters = Array.zeroCreate insCount
-    let arr = liftAndFill leaderAddr arr counters instrs (insCount - 1)
-    addInterInstructionLeader leaderAddr
-    let struct (lblMap, intraLeaders) = scanIntraLeaders arr
-    if intraLeaders.Count = 0 then
-      let ppoint = ProgramPoint(leaderAddr, 0)
-      let empty = ImmutableDictionary.Empty
-      let bbl =
-        LowUIRBasicBlock.CreateRegular(arr, ppoint, empty, replayer, counters)
-      addBBL ppoint bbl
+  let finishLift leader
+                 (ins: IInstruction[])
+                 (ir: CompactIR)
+                 (counters: LiftingCounters[]) =
+    let struct (labels, leaders) = scanIntraLeaders ins ir
+    let add pp originals body map counts =
+      let block =
+        LowUIRBasicBlock.FromIR(pp,
+                                originals,
+                                body,
+                                map,
+                                leader,
+                                replayer,
+                                counts)
+      addBBL pp block
+    addInterInstructionLeader leader
+    if leaders.Count = 0 then
+      add (ProgramPoint(leader, 0)) ins ir ImmutableDictionary.Empty counters
     else
-      let addIRBBLBetween = addIRBBL arr counters lblMap
-      gatherIntraBBLs addIRBBLBetween 0 0 (Seq.toList intraLeaders)
+      let mutable first = 0
+      let mutable skip = 0
+      let emit last take =
+        let pp = ProgramPoint(ins[first].Address, skip)
+        let body = ir.Slice(first, skip, last, take)
+        let map =
+          let tail = last - first
+          let pos = body.GetStatements(tail).Length - 1
+          extractLabelInfo labels body tail pos
+          |> ImmutableDictionary.CreateRange
+        if skip = 0 then addInterInstructionLeader pp.Address else ()
+        add pp ins[first..last] body map counters[first..last]
+      for i, j in leaders do
+        if j = 0 then emit (i - 1) (ir.GetStatements(i - 1).Length)
+        else emit i j
+        first <- i
+        skip <- j
+      let last = ins.Length - 1
+      emit last (ir.GetStatements(last).Length)
+
+  (* The parser prepends instructions. Record their boundaries in reverse
+     order and preserve statement order within each instruction. *)
+  let liftBlock leaderAddr (instrs: IInstruction list) insCount =
+    let stream = irBuilder.Stream
+    let buffer =
+      if useStream then stream :> ResizeArray<Stmt>
+      else ResizeArray<Stmt>()
+    let originals = Array.zeroCreate insCount
+    let offsets = Array.zeroCreate (insCount + 1)
+    let counters = Array.zeroCreate insCount
+    let mutable i = insCount - 1
+    try
+      for ins in instrs do
+        originals[i] <- ins
+        counters[i] <-
+          { TempVars = stream.TempVarCount; Labels = stream.LabelCount }
+        stream.InstructionAddress <- ins.Address
+        if useStream then
+          let output = ins.TranslateToList irBuilder
+          if not (obj.ReferenceEquals(output, buffer)) then
+            buffer.AddRange output
+          else
+            ()
+        else
+          buffer.AddRange(blkOptimizer.Optimize(ins.Translate irBuilder))
+        offsets[i] <- buffer.Count
+#if DEBUG
+        let start = offsets[i + 1]
+        let stmts = buffer.GetRange(start, buffer.Count - start).ToArray()
+        assert (hasProperISMark stmts)
+        assert (hasProperTerminator ins.Address stmts)
+#endif
+        i <- i - 1
+      let ir = CompactIRBuilder.FromReverseStream(buffer, offsets)
+      finishLift leaderAddr originals ir counters
+    finally
+      stream.Clear()
 
   let tryLiftBlock (leaderAddr, instrs, insCount) =
     try

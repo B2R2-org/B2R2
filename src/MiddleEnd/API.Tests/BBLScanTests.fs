@@ -151,3 +151,60 @@ type BBLScanTests() =
     Assert.AreEqual(before + 3, parses)
     let bbl = factory.Find(ProgramPoint(0UL, 0))
     Assert.AreEqual(65, bbl.Internals.Instructions.Length)
+
+  [<TestMethod>]
+  member _.``Single AArch64 instruction keeps compact IR across reads``() =
+    let code = ByteArray.ofHexString "c0035fd6"
+    let hdl = BinHandle.LoadRawImage(code, ISA "aarch64")
+    let instrs = InstructionCollection(LinearSweepInstructionCollector hdl)
+    let factory = BBLFactory(hdl, instrs)
+    factory.ScanBBLs [| 0UL |] |> ignore
+    let block = factory.Find(ProgramPoint(0UL, 0))
+    let ir = block.IR
+    Assert.AreEqual(1, ir.InstructionCount)
+    let lifted = block.Internals.LiftedInstructions
+    Assert.AreSame(ir, block.IR)
+    CollectionAssert.AreEqual(lifted[0].Stmts, ir.Statements.ToArray())
+    block.ReleaseStatements()
+    let again = block.IR
+    let actual = again.Statements.ToArray()
+    CollectionAssert.AreEqual(ir.Statements.ToArray(), actual)
+
+  [<TestMethod>]
+  member _.``Compact lifting preserves optimizer output after replay``() =
+    let code = ByteArray.ofHexString "4889d84801c14883e901c3"
+    let hdl = BinHandle.LoadRawImage(code, ISA "x64")
+    let instrs = InstructionCollection(LinearSweepInstructionCollector hdl)
+    let mutable calls = 0
+    let identity =
+      { new BinLifter.IIRBlockOptimizable with
+          member _.Optimize stmts =
+            calls <- calls + 1
+            stmts }
+    let scan (factory: BBLFactory) =
+      match factory.ScanBBLs [| 0UL |] with
+      | Ok _ -> factory.Find(ProgramPoint(0UL, 0))
+      | Error e -> failwith $"Unexpected failure: {e}"
+    let expected = scan (BBLFactory(hdl, instrs, identity))
+    let block = scan (BBLFactory(hdl, instrs))
+    Assert.AreEqual(4, calls)
+    let ir = block.IR
+    Assert.AreEqual(4, ir.InstructionCount)
+    for i = 0 to ir.InstructionCount - 1 do
+      let stmts = expected.Internals.LiftedInstructions[i].Stmts
+      CollectionAssert.AreEqual(stmts, ir.GetStatements(i).ToArray())
+    let rows = expected.GetStatementRows()
+    CollectionAssert.AreEqual(rows, block.GetStatementRows())
+    Assert.AreEqual(expected.Internals.Terminator, block.Internals.Terminator)
+    let before = scan (BBLFactory(hdl, instrs))
+    let left, right = before.Cut 6UL
+    Assert.AreEqual(2, left.IR.InstructionCount)
+    Assert.AreEqual(2, right.IR.InstructionCount)
+    block.ReleaseStatements()
+    Assert.AreEqual<bool>(false, block.HoldsStatements)
+    let replayed = block.IR.Statements.ToArray()
+    CollectionAssert.AreEqual(ir.Statements.ToArray(), replayed)
+    CollectionAssert.AreEqual(rows, block.GetStatementRows())
+    let left, right = block.Cut 6UL
+    Assert.AreEqual(2, left.Internals.LiftedInstructions.Length)
+    Assert.AreEqual(2, right.Internals.LiftedInstructions.Length)

@@ -24,12 +24,17 @@
 
 namespace B2R2.MiddleEnd.ControlFlowGraph
 
+open System
 open System.Collections.Immutable
+open System.Runtime.CompilerServices
 open System.Threading
 open B2R2
 open B2R2.FrontEnd.BinLifter
 open B2R2.BinIR
 open B2R2.BinIR.LowUIR
+
+[<assembly: InternalsVisibleTo("B2R2.MiddleEnd.ControlFlowAnalysis")>]
+do ()
 
 /// Represents what lifting the instructions of a basic block again takes, and
 /// which statements of its first and last instructions the block holds.
@@ -46,94 +51,85 @@ type internal Replay =
     /// Address that the lifted instructions record as that of their block.
     BBLAddr: Addr }
 
-  /// Creates the replay of the block at the given program point that holds
-  /// the given lifted instructions, first lifted from the given counters.
-  static member Of(liftedInss: LiftedInstruction[], pp, replayer, counters) =
-    assert (liftedInss.Length = Array.length counters)
+  static member Create(addr, head, tail, replayer, counters) =
     { Replayer = replayer
       Counters = counters
-      HeadStart = (pp: ProgramPoint).Position
-      TailLength = liftedInss[liftedInss.Length - 1].Stmts.Length
-      BBLAddr = liftedInss[0].BBLAddr }
+      HeadStart = head
+      TailLength = tail
+      BBLAddr = addr }
+
+type private BlockIR =
+  | Held of CompactIR
+  | Released
 
 /// Represents a basic block of an IR-level CFG.
-type LowUIRBasicBlock internal(pp, summary, liftedInss, lblMap, replay) =
+type LowUIRBasicBlock
+  private(pp: ProgramPoint,
+          summary,
+          originals: IInstruction[],
+          body,
+          lblMap,
+          replay: Replay voption) =
   /// Dominating jump table.
   let mutable domJT = None
 
   /// Instructions of the block, or null once it releases them along with
   /// their statements, which it does when its replayer parses them again.
-  let mutable instrs: IInstruction[] | null =
-    (liftedInss: LiftedInstruction[]) |> Array.map _.Original
+  let mutable instrs: IInstruction[] | null = originals
 
   (* Range queries need only the last instruction's address and length.
      Neither field keeps the decoded instruction alive after release. *)
   let lastAddress =
-    if Array.isEmpty liftedInss then 0UL
-    else liftedInss[liftedInss.Length - 1].Original.Address
+    if Array.isEmpty originals then 0UL
+    else originals[originals.Length - 1].Address
 
   let lastLength =
-    if Array.isEmpty liftedInss then 0u
-    else liftedInss[liftedInss.Length - 1].Original.Length
+    if Array.isEmpty originals then 0u
+    else originals[originals.Length - 1].Length
 
-  /// Lifted instructions of the block, or null once it releases them.
-  let mutable lifted: LiftedInstruction[] | null = liftedInss
+  let mutable lifted = Held body
 
   /// Terminator of the block, which it keeps once it releases the statements,
   /// as the recovery asks every block of every function for it.
   let mutable terminator: Stmt | null = null
 
-  /// Gets the instructions of the block: those that it holds, or else those of
-  /// its lifted instructions, or else those that parsing them again gives,
-  /// which it does not keep, as a block that has released its instructions
-  /// holds them again only along with their statements.
   let getInstrs () =
     match Volatile.Read &instrs with
     | null ->
-      match Volatile.Read &lifted with
-      | null ->
-        let r = ValueOption.get replay
-        let count = r.Counters.Length
-        r.Replayer.Reparse((pp: ProgramPoint).Address, count)
-      | liftedInss ->
-        liftedInss |> Array.map _.Original
+      let r = ValueOption.get replay
+      r.Replayer.Reparse(pp.Address, r.Counters.Length)
     | arr ->
       arr
 
-  /// Lifts the instructions of the block again and takes the statements that
-  /// the block holds of each.
-  let replayStatements (r: Replay) =
-    let instrs = getInstrs ()
-    let stmts = r.Replayer.Replay(instrs, r.Counters)
-    let last = stmts.Length - 1
-    stmts
-    |> Array.mapi (fun i (s: Stmt[]) ->
-      let lo = if i = 0 then r.HeadStart else 0
-      let count = if i = last then r.TailLength else s.Length - lo
-      let s = if lo = 0 && count = s.Length then s else Array.sub s lo count
-      { Original = instrs[i]; Stmts = s; BBLAddr = r.BBLAddr })
+  let replayStatements (r: Replay) instructions =
+    let rows = r.Replayer.Replay(instructions, r.Counters)
+    let last = rows.Length - 1
+    let sliced =
+      rows
+      |> Array.mapi (fun i stmts ->
+        let lo = if i = 0 then r.HeadStart else 0
+        let count = if i = last then r.TailLength else stmts.Length - lo
+        if lo = 0 && count = stmts.Length then stmts
+        else Array.sub stmts lo count)
+    CompactIR.OfArrays sliced
 
-  /// Gets the lifted instructions of the block, lifting them again if the
-  /// block has released them.
-  let materialize () =
+  let getIR () =
     match Volatile.Read &lifted with
-    | null ->
-      let arr = replayStatements (ValueOption.get replay)
-      Volatile.Write(&lifted, arr)
-      arr
-    | arr ->
-      arr
+    | Released ->
+      let instructions = getInstrs ()
+      let ir = replayStatements (ValueOption.get replay) instructions
+      Volatile.Write(&instrs, instructions)
+      Volatile.Write(&lifted, Held ir)
+      ir
+    | Held ir ->
+      ir
 
 #if DEBUG
-  /// Checks that lifting the instructions again gives the statements that the
-  /// block holds, which releasing them counts on.
-  let assertReplayable () =
-    match Volatile.Read &lifted with
-    | null ->
-      ()
-    | arr ->
-      let again = replayStatements (ValueOption.get replay)
-      assert (Array.map _.Stmts arr = Array.map _.Stmts again)
+  let assertReplayable (ir: CompactIR) =
+    let again = replayStatements (ValueOption.get replay) (getInstrs ())
+    assert (ir.InstructionCount = again.InstructionCount)
+    for i = 0 to ir.InstructionCount - 1 do
+      assert (ir.GetStatements(i).ToArray() = again.GetStatements(i).ToArray())
 
   /// Checks that parsing the given instructions of the block again gives the
   /// same instructions, which releasing them counts on.
@@ -156,24 +152,6 @@ type LowUIRBasicBlock internal(pp, summary, liftedInss, lblMap, replay) =
     | _ ->
       ()
 
-  /// Splits the counters of the instructions of the block as the given
-  /// predicate splits its lifted instructions.
-  let partitionCounters isBefore liftedInss =
-    match replay with
-    | ValueSome r ->
-      let fstPairs, sndPairs =
-        Array.zip liftedInss r.Counters |> Array.partition (fst >> isBefore)
-      Array.map snd fstPairs, Array.map snd sndPairs
-    | ValueNone ->
-      [||], [||]
-
-  /// Creates a block of the given lifted instructions, which can release
-  /// their statements as this block can, from the given counters.
-  let createLike liftedInss pp lblMap counters =
-    let replayOf (r: Replay) = Replay.Of(liftedInss, pp, r.Replayer, counters)
-    let newReplay = ValueOption.map replayOf replay
-    LowUIRBasicBlock(pp, None, liftedInss, lblMap, newReplay)
-
   let isTerminatingStmt stmt =
     match stmt with
     | Jmp _ | CJmp _ | InterJmp _ | InterCJmp _
@@ -184,31 +162,43 @@ type LowUIRBasicBlock internal(pp, summary, liftedInss, lblMap, replay) =
     | SideEffect(Effect = Interrupt _) -> true
     | _ -> false
 
-  /// Picks the terminator out of the given last statements of a block: the
-  /// one that ends its flow, or the last one if none or several do.
-  let pickTerminator (stmts: Stmt[]) =
-    stmts
-    |> Array.filter isTerminatingStmt
-    |> Array.tryExactlyOne
-    |> Option.defaultValue stmts[stmts.Length - 1]
+  let pickTerminator (stmts: ReadOnlySpan<Stmt>) =
+    let mutable found = -1
+    let mutable i = 0
+    while i < stmts.Length && found <> -2 do
+      if isTerminatingStmt stmts[i] then
+        found <- if found < 0 then i else -2
+      else
+        ()
+      i <- i + 1
+    if found >= 0 then stmts[found] else stmts[stmts.Length - 1]
 
-  /// Finds the terminator among the statements of the last of the given
-  /// lifted instructions.
-  let terminatorOf (liftedInss: LiftedInstruction[]) =
-    let stmts = liftedInss[liftedInss.Length - 1].Stmts
-    pickTerminator stmts[stmts.Length - 2..]
+  let tailTerminator (stmts: ReadOnlySpan<Stmt>) =
+    pickTerminator (stmts.Slice(max 0 (stmts.Length - 2)))
 
-  let rec isSemanticallyNop (stmts: Stmt[]) len idx =
-    if idx < len then
-      match stmts[idx] with
-      | ISMark _ | IEMark _ ->
-        isSemanticallyNop stmts len (idx + 1)
-      | Put(Dst = d; Src = s) when d = s ->
-        isSemanticallyNop stmts len (idx + 1)
-      | _ ->
-        false
-    else
-      true
+  let terminatorOf ir =
+    match ir with
+    | Released -> nonNull terminator
+    | Held ir -> tailTerminator (ir.GetStatements(ir.InstructionCount - 1))
+
+  let isSemanticallyNop (stmts: ReadOnlySpan<Stmt>) =
+    let mutable nop = true
+    let mutable i = 0
+    while nop && i < stmts.Length do
+      match stmts[i] with
+      | ISMark _ | IEMark _ -> ()
+      | Put(Dst = d; Src = s) when d = s -> ()
+      | _ -> nop <- false
+      i <- i + 1
+    nop
+
+  internal new(pp, summary, arr: LiftedInstruction[], lblMap, replay) =
+    let originals = arr |> Array.map _.Original
+    let ir = CompactIR.OfArrays(Array.map _.Stmts arr)
+    LowUIRBasicBlock(pp, summary, originals, ir, lblMap, replay)
+
+  /// Returns the compact snapshot, restoring released statements if needed.
+  member _.IR = getIR ()
 
   /// Returns the `ILowUIRBasicBlock` interface to access the internal
   /// representation of the basic block.
@@ -231,7 +221,21 @@ type LowUIRBasicBlock internal(pp, summary, liftedInss, lblMap, replay) =
   /// Tells whether the block holds the statements of its instructions now. A
   /// block that has released them lifts its instructions again once they are
   /// asked for.
-  member _.HoldsStatements with get() = not (isNull (Volatile.Read &lifted))
+  member _.HoldsStatements =
+    match Volatile.Read &lifted with
+    | Held _ -> true
+    | Released -> false
+
+  static member internal FromIR(pp: ProgramPoint,
+                                originals,
+                                ir: CompactIR,
+                                labels,
+                                addr,
+                                replayer,
+                                counters) =
+    let tail = ir.GetStatements(ir.InstructionCount - 1).Length
+    let replay = Replay.Create(addr, pp.Position, tail, replayer, counters)
+    LowUIRBasicBlock(pp, None, originals, ir, labels, ValueSome replay)
 
   /// Creates a regular basic block out of the given lifted instructions.
   static member CreateRegular(liftedInss, pp) =
@@ -247,13 +251,36 @@ type LowUIRBasicBlock internal(pp, summary, liftedInss, lblMap, replay) =
   /// given replayer lifts them again from the given counters, from which each
   /// instruction was first lifted.
   static member CreateRegular(liftedInss, pp, lblMap, replayer, counters) =
-    let replay = Replay.Of(liftedInss, pp, replayer, counters)
+    let arr: LiftedInstruction[] = liftedInss
+    let tail = arr[arr.Length - 1].Stmts.Length
+    let replay =
+      Replay.Create(arr[0].BBLAddr,
+                    (pp: ProgramPoint).Position,
+                    tail,
+                    replayer,
+                    counters)
     LowUIRBasicBlock(pp, None, liftedInss, lblMap, ValueSome replay)
 
   /// Creates an abstract basic block located at the given program point.
   static member CreateAbstract(pp, summary) =
     let empty = ImmutableDictionary.Empty
     LowUIRBasicBlock(pp, Some summary, [||], empty, ValueNone)
+
+  member _.IterStatements(action) = (getIR ()).Iter action
+
+  /// Pairs statements with their program points without expanding the IR.
+  member _.GetStatementRows() =
+    let ir = getIR ()
+    let instructions = getInstrs ()
+    let rows = Array.zeroCreate ir.StatementCount
+    let mutable pos = 0
+    for i = 0 to ir.InstructionCount - 1 do
+      let addr = instructions[i].Address
+      let stmts = ir.GetStatements(i)
+      for j = 0 to stmts.Length - 1 do
+        rows[pos] <- stmts[j], ProgramPoint(addr, pp.Position + j)
+        pos <- pos + 1
+    rows
 
   /// Releases the statements of the instructions of the block, which lifting
   /// the instructions again gives back once they are asked for, all but the
@@ -263,14 +290,14 @@ type LowUIRBasicBlock internal(pp, summary, liftedInss, lblMap, replay) =
     match replay with
     | ValueSome r ->
       match Volatile.Read &lifted with
-      | null ->
+      | Released ->
         ()
-      | arr ->
+      | Held ir as snapshot ->
 #if DEBUG
-        assertReplayable ()
+        assertReplayable ir
 #endif
-        terminator <- terminatorOf arr
-        Volatile.Write(&lifted, null)
+        terminator <- terminatorOf snapshot
+        Volatile.Write(&lifted, Released)
       releaseInstructions r
     | ValueNone ->
       ()
@@ -282,21 +309,34 @@ type LowUIRBasicBlock internal(pp, summary, liftedInss, lblMap, replay) =
   member this.Cut(cutPoint: Addr) =
     if Option.isNone summary then
       assert ((this :> IAddressable).Range.IsIncluding cutPoint)
-      let isBefore (ins: LiftedInstruction) = ins.Original.Address < cutPoint
-      let liftedInss = materialize ()
-      let fstInstrs, sndInstrs = Array.partition isBefore liftedInss
-      let sndInstrs =
-        sndInstrs |> Array.map (fun ins -> { ins with BBLAddr = cutPoint })
-      let cutPPoint = ProgramPoint(cutPoint, 0)
-      (* Labels always come from the terminator of the last instruction, and
-         that instruction always lands in the latter block, so the whole map
-         belongs to the latter block and the former one needs no label. *)
-      assert (lblMap.Values |> Seq.forall (fun p -> p.Address >= cutPoint))
-      let fstCounters, sndCounters = partitionCounters isBefore liftedInss
-      let empty = ImmutableDictionary.Empty
-      let fstBBL = createLike fstInstrs pp empty fstCounters
-      let sndBBL = createLike sndInstrs cutPPoint lblMap sndCounters
-      fstBBL, sndBBL
+      let ir = getIR ()
+      let ins = getInstrs ()
+      let split = Array.findIndex (fun (i: IInstruction) ->
+        i.Address >= cutPoint) ins
+      let counters =
+        match replay with
+        | ValueSome r -> r.Counters
+        | ValueNone -> Array.empty
+      let part (point: ProgramPoint) first last labels =
+        let take = ir.GetStatements(last).Length
+        let slice = ir.Slice(first, 0, last, take)
+        let originals = ins[first..last]
+        match replay with
+        | ValueSome r ->
+          let addr = if first = 0 then r.BBLAddr else cutPoint
+          LowUIRBasicBlock.FromIR(point,
+                                  originals,
+                                  slice,
+                                  labels,
+                                  addr,
+                                  r.Replayer,
+                                  counters[first..last])
+        | ValueNone ->
+          LowUIRBasicBlock(point, None, originals, slice, labels, ValueNone)
+      (* Only the latter block contains the original terminator. *)
+      let left = part pp 0 (split - 1) ImmutableDictionary.Empty
+      let right = part (ProgramPoint(cutPoint, 0)) split (ins.Length - 1) lblMap
+      left, right
     else
       raise AbstractBlockAccessException
 
@@ -318,35 +358,37 @@ type LowUIRBasicBlock internal(pp, summary, liftedInss, lblMap, replay) =
       if Option.isNone summary then raise AbstractBlockAccessException
       else summary.Value
 
-    member _.LiftedInstructions with get() = materialize ()
+    member _.LiftedInstructions with get() =
+      let ir = getIR ()
+      let addr =
+        match replay with
+        | ValueSome r -> r.BBLAddr
+        | ValueNone -> pp.Address
+      getInstrs ()
+      |> Array.mapi (fun i ins ->
+        { Original = ins
+          Stmts = ir.GetStatements(i).ToArray()
+          BBLAddr = addr })
 
     member _.StartsWithNop with get() =
-      let liftedInss = materialize ()
-      let stmts = liftedInss[0].Stmts
-      isSemanticallyNop stmts stmts.Length 0
+      isSemanticallyNop ((getIR ()).GetStatements(0))
 
     member _.Terminator with get() =
       assert ((Option.isNone summary && lastLength > 0u)
            || (Option.isSome summary &&
                not <| Array.isEmpty summary.Value.Rundown))
       if Option.isSome summary then
-        pickTerminator summary.Value.Rundown
+        pickTerminator (ReadOnlySpan(summary.Value.Rundown))
       else
-        match Volatile.Read &lifted with
-        | null -> nonNull terminator
-        | liftedInss -> terminatorOf liftedInss
+        terminatorOf (Volatile.Read &lifted)
 
     member _.Instructions with get() = Array.copy (getInstrs ())
 
     member _.LastInstruction with get() =
       match Volatile.Read &instrs with
       | null ->
-        match Volatile.Read &lifted with
-        | null ->
-          let r = ValueOption.get replay
-          (r.Replayer.Reparse(lastAddress, 1))[0]
-        | arr ->
-          arr[arr.Length - 1].Original
+        let r = ValueOption.get replay
+        (r.Replayer.Reparse(lastAddress, 1))[0]
       | arr ->
         arr[arr.Length - 1]
 
@@ -364,8 +406,7 @@ type LowUIRBasicBlock internal(pp, summary, liftedInss, lblMap, replay) =
 
     member _.Visualize() =
       if Option.isNone summary then
-        materialize ()
-        |> Array.collect (fun liftedIns -> liftedIns.Stmts)
+        (getIR ()).Statements.ToArray()
         |> Array.map (fun stmt ->
           [| { AsmWordKind = AsmWordKind.String
                AsmWordValue = PrettyPrinter.ToString stmt } |])

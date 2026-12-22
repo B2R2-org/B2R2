@@ -40,9 +40,16 @@ type CompactIR internal(statements: Stmt[], offsets: int[]) =
   /// Borrows the statements of the whole block without copying.
   member _.Statements = ReadOnlySpan<Stmt>(statements)
 
+  /// Flattens the instruction arrays returned by a replay or a legacy caller.
+  static member internal OfArrays(rows: Stmt[][]) =
+    let offsets = Array.zeroCreate (rows.Length + 1)
+    for i = 0 to rows.Length - 1 do
+      offsets[i + 1] <- offsets[i] + rows[i].Length
+    CompactIR(Array.concat rows, offsets)
+
   /// Borrows the statements of a single instruction.
   member this.GetStatements(index: int) =
-    if uint index >= uint this.InstructionCount then
+    if index < 0 || index >= this.InstructionCount then
       invalidArg (nameof index) "Instruction index outside the block."
     else
       ()
@@ -60,12 +67,35 @@ type CompactIR internal(statements: Stmt[], offsets: int[]) =
   /// Accumulates a value in instruction order.
   member _.Fold(folder, initial) = Array.fold folder initial statements
 
+  /// Copies a contiguous range, trimming the first and last instructions.
+  member internal _.Slice(first, skip, last, take) =
+    let start = offsets[first] + skip
+    let finish = offsets[last] + take
+    let copy = Array.zeroCreate (last - first + 2)
+    for i = first + 1 to last do copy[i - first] <- offsets[i] - start
+    copy[copy.Length - 1] <- finish - start
+    CompactIR(statements[start..finish - 1], copy)
+
 /// Builds a snapshot in forward order. Each Build owns its arrays, so the
 /// builder can continue appending without changing previous snapshots.
 and CompactIRBuilder() =
   let statements = ResizeArray<Stmt>()
 
   let starts = ResizeArray<int>()
+
+  /// Takes ownership of the reverse instruction boundaries recorded by
+  /// the lifter. Each instruction retains its original statement order.
+  static member internal FromReverseStream(stream: ResizeArray<Stmt>,
+                                          offsets: int[]) =
+    let count = offsets.Length - 1
+    let stmts = Array.zeroCreate stream.Count
+    for i = 0 to count - 1 do
+      let start = offsets[i + 1]
+      let length = offsets[i] - start
+      offsets[i] <- stream.Count - offsets[i]
+      stream.CopyTo(start, stmts, offsets[i], length)
+    offsets[count] <- stream.Count
+    CompactIR(stmts, offsets)
 
   /// Starts the next instruction, which may contribute no statements.
   member _.BeginInstruction() = starts.Add statements.Count
