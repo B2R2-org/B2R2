@@ -208,3 +208,21 @@ type BBLScanTests() =
     let left, right = block.Cut 6UL
     Assert.AreEqual(2, left.Internals.LiftedInstructions.Length)
     Assert.AreEqual(2, right.Internals.LiftedInstructions.Length)
+
+  [<TestMethod>]
+  member _.``Scan Preserves Blocks Across Growth And Reset``() =
+    let bytes = Array.create 128 0xc3uy
+    let hdl = BinHandle.LoadRawImage(bytes, isa)
+    let instrs = InstructionCollection(LinearSweepInstructionCollector hdl)
+    let factory = BBLFactory(hdl, instrs)
+    let entries = [| 0UL .. 127UL |]
+    factory.ScanBBLs entries |> ignore
+    factory.ScanBBLs entries |> ignore
+    Assert.AreEqual<int>(entries.Length, factory.Count)
+    for addr in entries do
+      let pp = ProgramPoint(addr, 0)
+      Assert.AreEqual<ProgramPoint>(pp, factory.Find(pp).Internals.PPoint)
+      Assert.AreEqual<bool>(false, factory.Contains(ProgramPoint(addr, 1)))
+    factory.Reset()
+    Assert.AreEqual<int>(0, factory.Count)
+    Assert.AreEqual<bool>(false, factory.Contains(ProgramPoint(0UL, 0)))

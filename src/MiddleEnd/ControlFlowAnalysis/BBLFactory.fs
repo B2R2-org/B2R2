@@ -64,7 +64,7 @@ type BBLFactory internal(hdl: BinHandle,
   /// cut a BBL.
   let newLeaders = List<Addr>()
 
-  let mutable bbls = Dictionary<ProgramPoint, LowUIRBasicBlock>()
+  let mutable bbls = CompactBlockIndex()
 
   /// Upper bound on the byte length of every BBL. If a BBL contains an address
   /// A, the BBL must start within this many bytes before A, so commit only
@@ -480,8 +480,8 @@ type BBLFactory internal(hdl: BinHandle,
       | Some nextAddr ->
         let nextPPoint = ProgramPoint(nextAddr, 0)
         let fst, snd = currentBBL.Cut nextAddr
-        bbls[currPPoint] <- fst
-        bbls[nextPPoint] <- snd
+        bbls.Replace(currPPoint, fst)
+        bbls.Replace(nextPPoint, snd)
         candidates.Add nextAddr |> ignore
         dividedEdges.Add((currPPoint, nextPPoint))
       | None ->
@@ -529,7 +529,7 @@ type BBLFactory internal(hdl: BinHandle,
   member internal _.Reset() =
     interLeaders <- SortedSet()
     newLeaders.Clear()
-    bbls <- Dictionary()
+    bbls <- CompactBlockIndex()
     maxBBLLen <- 1UL
 
   /// Scans all directly reachable intra-procedural BBLs from the given
@@ -602,10 +602,10 @@ type BBLFactory internal(hdl: BinHandle,
 #if DEBUG
   /// Dumps all BBLs in the factory for debugging purposes.
   member _.DumpBBLs() =
-    bbls
-    |> Seq.iter (fun kv ->
-      printsn $"# {kv.Key}"
-      kv.Value.Internals.LiftedInstructions
+    bbls.Values
+    |> Seq.iter (fun b ->
+      printsn $"# {b.Internals.PPoint}"
+      b.Internals.LiftedInstructions
       |> Array.iter (fun lifted ->
         lifted.Stmts
         |> Array.iter (fun stmt ->

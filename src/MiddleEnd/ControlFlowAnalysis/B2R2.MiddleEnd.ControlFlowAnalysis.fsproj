@@ -12,6 +12,7 @@
     <Compile Include="CFGActionQueue.fs" />
     <Compile Include="CFGResult.fs" />
     <Compile Include="CFGRecoveryFailure.fs" />
+    <Compile Include="CompactBlockIndex.fs" />
     <Compile Include="BBLFactory.fs" />
     <Compile Include="IResettable.fs" />
     <Compile Include="IContextProvidable.fs" />
