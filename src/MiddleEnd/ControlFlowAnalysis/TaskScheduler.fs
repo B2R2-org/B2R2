@@ -1304,6 +1304,10 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   member _.ReadBuilt(builder: ICFGBuildable<_, _>, result) =
     match eagerIdentification, result with
     | Some eager, (MoveOn | MoveOnButReloadCallers _) when isIdentifying ->
+      (* A resumed builder may still have released blocks. Eager readers
+         expect their statements even if no analysis needed them again. *)
+      for v in builder.Context.CFG.Vertices do
+        if not v.VData.HoldsStatements then v.VData.IR |> ignore else ()
       eager.ReadBuilt(Function.OfContext builder.Context)
     | _ ->
       ()

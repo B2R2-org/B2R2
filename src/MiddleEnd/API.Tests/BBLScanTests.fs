@@ -268,3 +268,29 @@ type BBLScanTests() =
     check false [| counter 1 1; counter 1 0 |]
     check false [| counter 16 0; counter 0 0 |]
     check false [| counter 0 0; counter 1 0 |]
+
+  [<TestMethod>]
+  member _.``Waiting blocks report register writes without lifting again``() =
+    let code = ByteArray.ofHexString "4889d84801c14883e901c3"
+    let hdl = BinHandle.LoadRawImage(code, ISA "x64")
+    let instrs = InstructionCollection(LinearSweepInstructionCollector hdl)
+    let factory = BBLFactory(hdl, instrs)
+    factory.ScanBBLs [| 0UL |] |> ignore
+    let block = factory.Find(ProgramPoint(0UL, 0))
+    let expected = System.Collections.Generic.HashSet<RegisterID>()
+    block.IterStatements(function
+      | Put(Dst = Var(RegisterID = rid)) -> expected.Add rid |> ignore
+      | _ -> ())
+    Assert.AreEqual<bool>(true, expected.Count > 0)
+    let check () =
+      let actual = System.Collections.Generic.HashSet<RegisterID>()
+      block.CollectWrittenRegisters actual
+      Assert.AreEqual<bool>(true, expected.SetEquals actual)
+    check ()
+    factory.ReleaseWhileWaiting()
+    factory.ReleaseWhileWaiting()
+    check ()
+    Assert.AreEqual<bool>(false, block.HoldsStatements)
+    block.ReleaseStatements()
+    check ()
+    Assert.AreEqual<bool>(true, block.HoldsStatements)

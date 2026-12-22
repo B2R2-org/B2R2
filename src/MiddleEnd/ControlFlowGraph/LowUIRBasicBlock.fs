@@ -25,6 +25,7 @@
 namespace B2R2.MiddleEnd.ControlFlowGraph
 
 open System
+open System.Collections.Generic
 open System.Collections.Immutable
 open System.Runtime.CompilerServices
 open System.Threading
@@ -106,12 +107,13 @@ type internal Replay =
 
 type private BlockIR =
   | Held of CompactIR
+  | Waiting of RegisterID[]
   | Released
 
 /// Represents a basic block of an IR-level CFG.
 type LowUIRBasicBlock
   private(pp: ProgramPoint,
-          summary,
+          summary: FunctionSummary<Stmt> option,
           originals: IInstruction[],
           body,
           lblMap,
@@ -161,7 +163,7 @@ type LowUIRBasicBlock
 
   let getIR () =
     match Volatile.Read &lifted with
-    | Released ->
+    | Waiting _ | Released ->
       let instructions = getInstrs ()
       let ir = replayStatements (ValueOption.get replay) instructions
       Volatile.Write(&instrs, instructions)
@@ -224,7 +226,7 @@ type LowUIRBasicBlock
 
   let terminatorOf ir =
     match ir with
-    | Released -> nonNull terminator
+    | Waiting _ | Released -> nonNull terminator
     | Held ir -> tailTerminator (ir.GetStatements(ir.InstructionCount - 1))
 
   let isSemanticallyNop (stmts: ReadOnlySpan<Stmt>) =
@@ -237,6 +239,39 @@ type LowUIRBasicBlock
       | _ -> nop <- false
       i <- i + 1
     nop
+
+  let collectWrites (written: HashSet<RegisterID>) stmt =
+    match stmt with
+    | Put(Dst = Var(RegisterID = rid)) -> written.Add rid |> ignore
+    | _ -> ()
+
+  (* Only a suspended builder needs the summary. Reuse the same scratch
+     set across its blocks and drop the summary when recovery finishes. *)
+  let release (scratch: HashSet<RegisterID> | null) =
+    match replay with
+    | ValueNone ->
+      ()
+    | ValueSome r ->
+      match Volatile.Read &lifted with
+      | Held ir as snapshot ->
+#if DEBUG
+        assertReplayable ir
+#endif
+        terminator <- terminatorOf snapshot
+        let next =
+          match scratch with
+          | null ->
+            Released
+          | written ->
+            written.Clear()
+            ir.Iter(collectWrites written)
+            Waiting(Seq.toArray written)
+        Volatile.Write(&lifted, next)
+      | Waiting _ when isNull scratch ->
+        Volatile.Write(&lifted, Released)
+      | _ ->
+        ()
+      releaseInstructions r
 
   internal new(pp, summary, arr: LiftedInstruction[], lblMap, replay) =
     let originals = arr |> Array.map _.Original
@@ -270,7 +305,7 @@ type LowUIRBasicBlock
   member _.HoldsStatements =
     match Volatile.Read &lifted with
     | Held _ -> true
-    | Released -> false
+    | Waiting _ | Released -> false
 
   static member internal FromIR(pp: ProgramPoint,
                                 originals,
@@ -337,25 +372,22 @@ type LowUIRBasicBlock
         pos <- pos + 1
     rows
 
-  /// Releases the statements of the instructions of the block, which lifting
-  /// the instructions again gives back once they are asked for, all but the
-  /// terminator, which the block keeps. A block that cannot lift them again,
-  /// such as an abstract one, keeps them.
-  member _.ReleaseStatements() =
-    match replay with
-    | ValueSome r ->
+  /// Collects the explicit register destinations, including those of
+  /// an abstract block's summary. Alias handling belongs to the caller.
+  member internal _.CollectWrittenRegisters(written: HashSet<RegisterID>) =
+    match summary with
+    | Some contents ->
+      Array.iter (collectWrites written) contents.Rundown
+    | None ->
       match Volatile.Read &lifted with
-      | Released ->
-        ()
-      | Held ir as snapshot ->
-#if DEBUG
-        assertReplayable ir
-#endif
-        terminator <- terminatorOf snapshot
-        Volatile.Write(&lifted, Released)
-      releaseInstructions r
-    | ValueNone ->
-      ()
+      | Waiting regs -> written.UnionWith regs
+      | _ -> (getIR ()).Iter(collectWrites written)
+
+  member internal _.ReleaseWhileWaiting(scratch: HashSet<RegisterID>) =
+    release scratch
+
+  /// Drops the body and any temporary write summary, keeping the terminator.
+  member _.ReleaseStatements() = release null
 
   /// Cuts the basic block at the given address and returns the two new basic
   /// blocks. This function does not modify the original basic block. We

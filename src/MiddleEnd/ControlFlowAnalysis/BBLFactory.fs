@@ -521,7 +521,8 @@ type BBLFactory internal(hdl: BinHandle,
   /// A suspended scan may still need the parser state behind a cached
   /// instruction, for example when resuming inside a Thumb IT block.
   member internal this.ReleaseWhileWaiting() =
-    this.ReleaseStatements()
+    let scratch = HashSet<RegisterID>()
+    for bbl in bbls.Values do bbl.ReleaseWhileWaiting scratch
     if replayer.CanReparse then this.ReleaseInstructions() else ()
 
   /// Forgets every BBL and every leader, so that the scans that follow cut no
