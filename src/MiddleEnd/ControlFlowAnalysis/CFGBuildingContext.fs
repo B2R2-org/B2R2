@@ -42,11 +42,17 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
 
   let mutable cfg = LowUIRCFG.create Mutable
 
-  let cp =
-    let provider = RegisterInitialValueProvider.createForFunction hdl entryPoint
-    ConstantPropagation((hdl: BinHandle), cfg.Vertices, provider, entryPoint)
+  (* An inactive analysis has no facts to invalidate. Seed each one from
+     the current graph on first access, including after a release. Keep
+     existing instances for strategies holding references to them. *)
+  let mutable cp: ConstantPropagation option = None
+  let mutable uva: UntouchedValueAnalysis option = None
+  let mutable cpActive = false
+  let mutable uvaActive = false
+  let mutable tracksCalls = true
 
-  let uva = UntouchedValueAnalysis(hdl, cfg.Vertices)
+  let activate (state: LowUIRSparseDataFlow.State<_>) =
+    for v in cfg.Vertices do state.MarkVertexAsPending v
 
   let mutable noretStatus = UnknownNoRet
 
@@ -72,7 +78,11 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
 
   let entriesPastBoundary = HashSet<Addr * int>()
 
+  let entriesCutAt = HashSet<Addr>()
+
   let sharedCode = List<AddrRange>()
+
+  let mutable nextFunctionAtStart: Addr option = None
 
   let mutable isGuessedEntry = false
 
@@ -155,11 +165,37 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
 
   /// Constant propagation analyzer that is used to incrementally update
   /// the dataflow state of the CFG as we recover it.
-  member _.CP with get() = cp
+  member _.CP
+    with get() =
+      match cp with
+      | Some analysis ->
+        if not cpActive then activate analysis.State else ()
+        cpActive <- true
+        analysis
+      | None ->
+        let provider =
+          RegisterInitialValueProvider.createForFunction hdl entryPoint
+        let analysis =
+          ConstantPropagation(hdl, cfg.Vertices, provider, entryPoint)
+        analysis.State.TracksCallClobbers <- tracksCalls
+        cp <- Some analysis
+        cpActive <- true
+        analysis
 
-  /// Untouched value analysis that the non-returning analysis uses to
-  /// incrementally update the dataflow state of the CFG as we recover it.
-  member internal _.UVA with get() = uva
+  /// Untouched value analysis used by the non-returning analysis.
+  member internal _.UVA
+    with get() =
+      match uva with
+      | Some analysis ->
+        if not uvaActive then activate analysis.State else ()
+        uvaActive <- true
+        analysis
+      | None ->
+        let analysis = UntouchedValueAnalysis(hdl, cfg.Vertices)
+        analysis.State.TracksCallClobbers <- tracksCalls
+        uva <- Some analysis
+        uvaActive <- true
+        analysis
 
   /// The basic block factory.
   member _.BBLFactory with get(): BBLFactory = bblFactory
@@ -229,11 +265,27 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   /// once for each entry.
   member internal _.EntriesPastBoundary with get() = entriesPastBoundary
 
+  /// Entries of the functions that a block of the function ran on into, as the
+  /// function scanned the block before those functions were known. Finding
+  /// one builds the function again with the block cut there, which keeps
+  /// them, as a scan from within the function parses past each anew once the
+  /// function starts over.
+  member internal _.EntriesCutAt with get() = entriesCutAt
+
   /// Ranges of the blocks of other functions whose code the function shares,
   /// as it jumps into the middle of their code past where the next function
-  /// starts, as hand-written code does. The function takes the code there in
-  /// as its own from then on, building again, which keeps them.
+  /// starts, as hand-written code does, and of the veneers past there that it
+  /// jumps to, which branch back into it, where a guess that a function
+  /// starts has been given up. The function takes the code there in as its
+  /// own from then on, building again, which keeps them.
   member internal _.SharedCode with get() = sharedCode
+
+  /// Where the next function started, if any did, as the function started to
+  /// be built from scratch, which bounds the blocks that it built since, while
+  /// a function that comes to light in between bounds them closer.
+  member internal _.NextFunctionAtStart
+    with get() = nextFunctionAtStart
+     and set v = nextFunctionAtStart <- v
 
   /// Whether the function starts only on the guess that a jump calls it as
   /// its tail, which its own code may refute once built.
@@ -303,10 +355,11 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   /// stack slots that its callee may write through the pointers that it gets,
   /// as the summary of the callee tells. The rules of the architecture decide.
   member internal _.ForgetsWrittenSlots
-    with get() = cp.State.TracksCallClobbers
+    with get() = tracksCalls
      and set v =
-       cp.State.TracksCallClobbers <- v
-       uva.State.TracksCallClobbers <- v
+       tracksCalls <- v
+       cp |> Option.iter (fun a -> a.State.TracksCallClobbers <- v)
+       uva |> Option.iter (fun a -> a.State.TracksCallClobbers <- v)
 
   /// Tells whether the recovery summarizes what this function writes through
   /// the pointers that it gets, for the callers that forget the stack slots
@@ -325,7 +378,7 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     (* The closure takes copies, so that it holds on to no part of this
        context, such as its constant propagation, once the recovery ends. *)
     let hdl, entryPoint, cfg = hdl, entryPoint, cfg
-    let tracks = cp.State.TracksCallClobbers
+    let tracks = tracksCalls
     lazy (AddressReference.collect hdl entryPoint tracks cfg)
 
   /// Tells whether the load of a jump table entry in this function may fold a
@@ -386,12 +439,27 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
       IsExternal = false
       PointerWrites = this.PointerWrites }
 
+  member internal _.MarkAnalysisPending v =
+    if cpActive then cp.Value.State.MarkVertexAsPending v else ()
+    if uvaActive then uva.Value.State.MarkVertexAsPending v else ()
+
+  member internal this.MarkAnalysisRemoval v =
+    if cpActive then cp.Value.State.MarkVertexAsRemoval v else ()
+    if uvaActive then uva.Value.State.MarkVertexAsRemoval v else ()
+    if cpActive || uvaActive then
+      for succ in cfg.GetSuccs v do this.MarkAnalysisPending succ
+    else
+      ()
+
   /// Resets the context to its initial state.
   member internal this.Reset() =
     this.Vertices.Clear()
     this.CFG <- LowUIRCFG.create this.CFG.ImplementationType
-    this.CP.State.Reset()
-    this.UVA.State.Reset()
+    bblFactory.Reset()
+    cp |> Option.iter (fun a -> a.State.Reset())
+    uva |> Option.iter (fun a -> a.State.Reset())
+    cpActive <- false
+    uvaActive <- false
     (* N.B. We should keep the value of `NonReturningStatus` (i.e., leave the
        below line commented out) because we should be able to compare the
        difference before/after rebuilding the CFG. *)
@@ -413,6 +481,20 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     this.BlocksPastBoundary.Clear()
     this.UnwindingBytes <- 0
     this.ExitDefs <- [||]
+
+  /// Releases what the recovery of this function needs only while it is in
+  /// progress, the statements of its BBLs, the instructions that its scans
+  /// parsed, and the states of its analyses, which come back once they are
+  /// asked for. A recovery of a big binary otherwise holds those of every
+  /// function at once.
+  member internal _.ReleaseRecoveryState() =
+    cp |> Option.iter (fun a -> a.State.Release())
+    uva |> Option.iter (fun a -> a.State.Release())
+    cpActive <- false
+    uvaActive <- false
+    bblFactory.ReleaseStatements()
+    bblFactory.ReleaseInstructions()
+    for v in cfg.Vertices do v.VData.ReleaseStatements()
 
   /// Scans basic blocks starting from the given entry points. By discovering
   /// new basic blocks, existing blocks can be divided into multiple blocks, in

@@ -28,20 +28,82 @@ open System.Collections.Generic
 open B2R2
 open B2R2.MiddleEnd.BinGraph
 
+/// Represents a call graph that keeps the callers and the callees of each
+/// function in the order that their calls were added, and drops a call in
+/// constant time however many callers its callee has. A function that reports
+/// a failure may have hundreds of thousands, each of which drops its call
+/// whenever it is built again.
+type private OrderedCallGraph() =
+  let callers = Dictionary<Addr, LinkedList<Addr>>()
+
+  let callees = Dictionary<Addr, LinkedList<Addr>>()
+
+  /// The nodes of each call in the list of the callees of its caller and in
+  /// the list of the callers of its callee.
+  let calls =
+    Dictionary<struct (Addr * Addr),
+               struct (LinkedListNode<Addr> * LinkedListNode<Addr>)>()
+
+  let listOf (lists: Dictionary<Addr, LinkedList<Addr>>) addr =
+    match lists.TryGetValue addr with
+    | true, list ->
+      list
+    | false, _ ->
+      let list = LinkedList<Addr>()
+      lists[addr] <- list
+      list
+
+  let toArray (lists: Dictionary<Addr, LinkedList<Addr>>) addr =
+    match lists.TryGetValue addr with
+    | true, list -> Seq.toArray list
+    | false, _ -> [||]
+
+  /// Adds the call from the given caller to the given callee, unless there is
+  /// one already.
+  member _.AddCall(caller, callee) =
+    let key = struct (caller, callee)
+    if calls.ContainsKey key then
+      ()
+    else
+      let calleeNode = (listOf callees caller).AddLast(callee: Addr)
+      let callerNode = (listOf callers callee).AddLast(caller: Addr)
+      calls[key] <- struct (calleeNode, callerNode)
+
+  /// Removes the call from the given caller to the given callee, if any.
+  member _.RemoveCall(caller, callee) =
+    let key = struct (caller, callee)
+    match calls.TryGetValue key with
+    | true, struct (calleeNode, callerNode) ->
+      callees[caller].Remove calleeNode
+      callers[callee].Remove callerNode
+      calls.Remove key |> ignore
+    | false, _ ->
+      ()
+
+  /// Gets the callers of the given function in the order of their calls.
+  member _.GetCallers callee = toArray callers callee
+
+  /// Gets the callees of the given function in the order of its calls.
+  member _.GetCallees caller = toArray callees caller
+
+  /// Removes the given function along with its calls in both directions.
+  member this.RemoveFunction addr =
+    for caller in this.GetCallers addr do this.RemoveCall(caller, addr)
+    for callee in this.GetCallees addr do this.RemoveCall(addr, callee)
+    callers.Remove addr |> ignore
+    callees.Remove addr |> ignore
+
 /// Represents a map from a function (callee) to its caller functions. This is
 /// not thread-safe, and thus should be used only by TaskManager.
 type internal FunctionDependenceMap() =
   /// A temporary call graph that only contains unconfirmed edges.
-  let tg = MutableDiGraph<Addr, unit>() :> IMutableDiGraph<Addr, unit>
+  let tg: IMutableDiGraph<Addr, unit> = GraphFactory.create Mutable
 
   /// Vertices in the temporary graph.
   let tgVertices = Dictionary<Addr, IVertex<Addr>>()
 
   /// A regular inter-procedural call graph.
-  let cg = MutableDiGraph<Addr, uint>() :> IMutableDiGraph<Addr, uint>
-
-  /// Vertices in the call graph.
-  let cgVertices = Dictionary<Addr, IVertex<Addr>>()
+  let cg = OrderedCallGraph()
 
   let getTGVertex addr =
     match tgVertices.TryGetValue addr with
@@ -50,15 +112,6 @@ type internal FunctionDependenceMap() =
     | false, _ ->
       let v = tg.AddVertex addr
       tgVertices[addr] <- v
-      v
-
-  let getCGVertex addr =
-    match cgVertices.TryGetValue addr with
-    | true, v ->
-      v
-    | false, _ ->
-      let v = cg.AddVertex addr
-      cgVertices[addr] <- v
       v
 
   let addTGDependency (caller: IVertex<Addr>) (callee: IVertex<Addr>) =
@@ -71,15 +124,14 @@ type internal FunctionDependenceMap() =
 #endif
       tg.AddEdge(caller, callee)
 
-  let addCGDependency (caller: IVertex<Addr>) (callee: IVertex<Addr>) =
+  let addCGDependency (caller: Addr) callee =
     if caller = callee then
       () (* skip recursive call *)
     else
 #if CFGDEBUG
-      dbglog ManagerTid "AddCGDependency"
-      <| $"{caller.VData:x} -> {callee.VData:x}"
+      dbglog ManagerTid "AddCGDependency" $"{caller:x} -> {callee:x}"
 #endif
-      cg.AddEdge(caller, callee)
+      cg.AddCall(caller, callee)
 
   let removeTGVertex (v: IVertex<Addr>) =
 #if CFGDEBUG
@@ -88,12 +140,11 @@ type internal FunctionDependenceMap() =
     tgVertices.Remove v.VData |> ignore
     tg.RemoveVertex v
 
-  let removeCGVertex (v: IVertex<Addr>) =
+  let removeCGVertex (addr: Addr) =
 #if CFGDEBUG
-    dbglog ManagerTid "RemoveCGVertex" $"{v.VData:x}"
+    dbglog ManagerTid "RemoveCGVertex" $"{addr:x}"
 #endif
-    cgVertices.Remove v.VData |> ignore
-    cg.RemoveVertex v
+    cg.RemoveFunction addr
 
   let filterOutNonRecursiveCallers calleeAddr callers =
     callers
@@ -105,7 +156,7 @@ type internal FunctionDependenceMap() =
   /// call graph.
   member _.AddDependency(caller, callee, isTemp) =
     if isTemp then addTGDependency (getTGVertex caller) (getTGVertex callee)
-    else addCGDependency (getCGVertex caller) (getCGVertex callee)
+    else addCGDependency caller callee
 
   /// Removes a function from the temporary graph and returns the immediate
   /// callers' addresses of the function excluding the recursive calls.
@@ -118,28 +169,21 @@ type internal FunctionDependenceMap() =
   /// Removes a function from the call graph and returns the immediate callers'
   /// addresses of the function excluding the recursive calls.
   member _.RemoveConfirmed callee =
-    let calleeV = getCGVertex callee
-    let preds = cg.GetPreds calleeV
-    removeCGVertex calleeV
-    preds |> filterOutNonRecursiveCallers callee
+    let callers = cg.GetCallers callee
+    removeCGVertex callee
+    callers |> Array.filter (fun caller -> caller <> callee)
 
   /// Confirms the temporary dependencies by shifting the dependencies to the
   /// call graph. This function returns the confirmed callers.
   member this.Confirm callee =
-    let calleeV = getCGVertex callee
     let callers = this.RemoveTemporary callee
-    callers
-    |> Array.iter (fun caller ->
-      let callerV = getCGVertex caller
-      addCGDependency callerV calleeV)
+    callers |> Array.iter (fun caller -> addCGDependency caller callee)
     callers
 
   /// Gets the immediate **confirmed** caller functions of the given callee from
   /// the call graph, but excluding the recursive calls.
   member _.GetConfirmedCallers(callee: Addr) =
-    let calleeV = getCGVertex callee
-    let preds = cg.GetPreds calleeV
-    preds |> filterOutNonRecursiveCallers callee
+    cg.GetCallers callee |> Array.filter (fun caller -> caller <> callee)
 
   /// Returns an array of sets of mutually recursive nodes in the temporary
   /// dependence graph.
@@ -158,8 +202,7 @@ type internal FunctionDependenceMap() =
   /// temporary and regular call graphs.
   member _.RemoveCallEdgesFrom entryAddr =
     let tgV = getTGVertex entryAddr
-    let cgV = getCGVertex entryAddr
     tg.GetSuccs tgV
     |> Array.iter (fun succV -> tg.RemoveEdge(tgV, succV))
-    cg.GetSuccs cgV
-    |> Array.iter (fun succV -> cg.RemoveEdge(cgV, succV))
+    cg.GetCallees entryAddr
+    |> Array.iter (fun callee -> cg.RemoveCall(entryAddr, callee))

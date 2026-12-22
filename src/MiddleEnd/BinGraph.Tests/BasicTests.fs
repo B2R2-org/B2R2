@@ -36,12 +36,6 @@ type BasicTests() =
 
   let inc acc (edge: Edge<_, _>) = acc + edge.Label
 
-  (* Copying is the mutable implementation's own operation rather than one of
-     the graph protocols, so a test of it reaches past the interface the
-     examples are built against. *)
-  let cloneOf (g: IMutableDiGraph<int, int>) =
-    (g :?> MutableDiGraph<int, int>).Clone() :> IMutableDiGraph<int, int>
-
   static member GraphTypes = [| [| box Persistent |]; [| box Mutable |] |]
 
   [<TestMethod>]
@@ -375,7 +369,7 @@ type BasicTests() =
        that spans them, whatever label either of the two carries. *)
     let g1, vmap1 = digraph1 t
     let e1 = g1.FindEdge(vmap1[1], vmap1[2])
-    let named = Edge<int, int>(vmap1[1], vmap1[2], null)
+    let named = Edge<int, int>(vmap1[1], vmap1[2], 0, false)
     Assert.AreNotSame(e1, named)
     Assert.AreEqual<Edge<int, int>>(e1, named)
     let dict = Dictionary<Edge<int, int>, int>()
@@ -456,9 +450,10 @@ type BasicTests() =
 
   [<TestMethod>]
   member _.``Clone Preservation Test``() =
-    let g1, vmap = digraph1 Mutable
+    let graph = CompactDiGraph<int, int>()
+    let g1, vmap = populateDigraph1 graph
     g1.SetRoots [| vmap[1]; vmap[4] |]
-    let g2 = cloneOf g1
+    let g2 = graph.Clone() :> IMutableDiGraph<_, _>
     let vertexIDs (g: IDiGraph<_, _>) =
       g.Vertices |> Array.map (fun v -> v.ID, v.VData) |> Array.sort
     let rootIDs (g: IDiGraph<_, _>) =
@@ -477,11 +472,12 @@ type BasicTests() =
 
   [<TestMethod>]
   member _.``Clone Dummy Test``() =
-    let g = emptyDigraph Mutable
+    let graph = CompactDiGraph<int, int>()
+    let g = graph :> IMutableDiGraph<_, _>
     let v1 = g.AddVertex 1
     let v2 = g.AddVertex()
     g.AddEdge(v1, v2)
-    let g2 = cloneOf g
+    let g2 = graph.Clone() :> IMutableDiGraph<_, _>
     let v1 = g2.FindVertexBy(fun v -> v.HasData)
     let v2 = g2.FindVertexBy(fun v -> not v.HasData)
     Assert.AreEqual<int>(1, v1.VData)
@@ -489,14 +485,15 @@ type BasicTests() =
 
   [<TestMethod>]
   member _.``Clone Adjacency Order Test``() =
-    let g, vmap = digraph1 Mutable
+    let graph = CompactDiGraph<int, int>()
+    let g, vmap = populateDigraph1 graph
     (* Re-adding an edge moves it to the end of the adjacency lists of its
        endpoints, and a clone has to follow that order, too. *)
     g.RemoveEdge(vmap[2], vmap[3])
     g.AddEdge(vmap[2], vmap[3], 2)
     g.RemoveEdge(vmap[3], vmap[5])
     g.AddEdge(vmap[3], vmap[5], 5)
-    let g2 = cloneOf g
+    let g2 = graph.Clone() :> IMutableDiGraph<_, _>
     let succIDs (g: IDiGraph<_, _>) v =
       g.GetSuccs v |> Array.map (fun s -> s.ID)
     let predIDs (g: IDiGraph<_, _>) v =
@@ -530,6 +527,19 @@ type BasicTests() =
 
   [<TestMethod>]
   [<DynamicData(nameof BasicTests.GraphTypes)>]
+  member _.``Removal Adjacency Order Test``(t) =
+    let g, vmap = digraph1 t
+    (* Removing an edge or a vertex leaves the other edges of each vertex in
+       the order that they came in, which is what a traversal follows. *)
+    let dataOf (vs: IVertex<int>[]) = vs |> Array.map _.VData
+    g.RemoveEdge(vmap[2], vmap[4])
+    CollectionAssert.AreEqual([| 3; 6 |], dataOf (g.GetSuccs vmap[2]))
+    g.RemoveVertex vmap[3]
+    CollectionAssert.AreEqual([| 6 |], dataOf (g.GetSuccs vmap[2]))
+    CollectionAssert.AreEqual([| 4 |], dataOf (g.GetPreds vmap[5]))
+
+  [<TestMethod>]
+  [<DynamicData(nameof BasicTests.GraphTypes)>]
   member _.``Reverse Dummy Test``(t) =
     let g = emptyDigraph t
     let v1 = g.AddVertex 1
@@ -548,3 +558,134 @@ type BasicTests() =
   member _.``Vertex Lookup Failure Message Test``() =
     let e = VertexNotFoundException "No vertex holds 42."
     Assert.AreEqual<string>("No vertex holds 42.", e.Message)
+
+  [<TestMethod>]
+  member _.``Compact adjacency keeps order across growth and removal``() =
+    let graph = CompactDiGraph<int, int>()
+    let g = graph :> IMutableDiGraph<int, int>
+    let a, b, c, d = g.AddVertex 1, g.AddVertex 2, g.AddVertex 3, g.AddVertex 4
+    g.AddEdge(a, b, 1)
+    let ab = g.FindEdge(a, b)
+    g.AddEdge(a, a, 2)
+    g.AddEdge(a, c, 3)
+    g.AddEdge(d, c, 4)
+    g.RemoveEdge(a, a)
+    g.RemoveEdge(a, c)
+    Assert.AreSame(ab, (g.GetSuccEdges a)[0])
+    g.AddEdge(a, c, 5)
+    g.AddEdge(a, d, 6)
+    g.RemoveVertex b
+    let copy = graph.Clone() :> IMutableDiGraph<int, int>
+    let labels (edges: Edge<int, int>[]) = edges |> Array.map (_.Label)
+    for graph in [ g; copy ] do
+      let src = graph.FindVertexByData 1
+      let dst = graph.FindVertexByData 3
+      CollectionAssert.AreEqual([| 5; 6 |], labels (graph.GetSuccEdges src))
+      CollectionAssert.AreEqual([| 4; 5 |], labels (graph.GetPredEdges dst))
+    g.RemoveVertex c
+    CollectionAssert.AreEqual([| 6 |], labels (g.GetSuccEdges a))
+    Assert.AreEqual<int>(3, copy.EdgeCount)
+
+  [<TestMethod>]
+  member _.``Edge IDs survive sparse lookup and slot reuse``() =
+    let g = CompactDiGraph<int, string>()
+    let m = g :> IMutableDiGraph<_, _>
+    let a = m.AddVertex(1, 0)
+    let b = m.AddVertex(2, 1000000)
+    m.AddEdge(a, b, "first")
+    let outgoing = m.GetSuccEdges a
+    Assert.AreEqual("first", outgoing[0].Label)
+    Assert.AreSame(b, outgoing[0].Second)
+    let e = m.FindEdge(a, b)
+    Assert.AreSame(e, m.GetPredEdges(b)[0])
+    m.RemoveVertex b
+    let c = m.AddVertex(3, 1000000)
+    m.AddEdge(a, c, "second")
+    Assert.AreEqual(false, m.HasEdge(a, b))
+    Assert.AreSame(b, e.Second)
+    Assert.AreEqual("first", e.Label)
+    Assert.AreEqual("second", m.FindEdge(a, c).Label)
+    Assert.AreSame(c, m.GetSuccs(a)[0])
+
+  [<TestMethod>]
+  member _.``Displaced vertex IDs survive slot collisions and reuse``() =
+    let graph = CompactDiGraph<int, int>()
+    let g = graph :> IMutableDiGraph<_, _>
+    let vs = Array.init 5 g.AddVertex
+    g.RemoveVertex vs[1]
+    g.RemoveVertex vs[3]
+    let sixth = g.AddVertex 6
+    let fourth = g.AddVertex(44, 4)
+    let second = g.AddVertex(22, 2)
+    g.AddEdge(sixth, fourth, 1)
+    g.AddEdge(sixth, second, 2)
+    Assert.AreSame(sixth, graph.FindVertexByID 6)
+    Assert.AreSame(fourth, graph.FindVertexByID 4)
+    Assert.AreSame(second, graph.FindVertexByID 2)
+    Assert.AreEqual(false, g.Contains vs[3])
+    let ids () = g.Vertices |> Array.map (_.ID)
+    CollectionAssert.AreEqual([| 1; 4; 3; 6; 5; 2 |], ids ())
+    g.RemoveVertex sixth
+    g.RemoveVertex second
+    Assert.AreEqual(false, graph.HasVertexByID 6)
+    Assert.AreEqual(0, g.EdgeCount)
+    Assert.AreEqual(4, g.VertexCount)
+    let sparse = g.AddVertex(7, System.Int32.MinValue)
+    let direct = g.AddVertex(6, 6)
+    Assert.AreSame(sparse, graph.FindVertexByID System.Int32.MinValue)
+    Assert.AreSame(direct, graph.FindVertexByID 6)
+    let expected = [| 1; 4; 3; 6; 5; System.Int32.MinValue |]
+    CollectionAssert.AreEqual(expected, ids ())
+    let copy = graph.Clone() :> IMutableDiGraph<_, _>
+    CollectionAssert.AreEqual(ids (), copy.Vertices |> Array.map (_.ID))
+
+  [<TestMethod>]
+  member _.``Present default data and labels survive copying``() =
+    let graph = CompactDiGraph<int option, int option>()
+    let g = graph :> IMutableDiGraph<_, _>
+    let a = g.AddVertex None
+    let b = g.AddVertex()
+    g.AddEdge(a, b, None)
+    g.AddEdge(b, a)
+    let copy = graph.Clone()
+    let view = copy :> IMutableDiGraph<_, _>
+    let src = copy.FindVertexByID a.ID
+    let dst = copy.FindVertexByID b.ID
+    Assert.AreEqual(true, src.HasData)
+    Assert.AreEqual(None, src.VData)
+    Assert.AreEqual(false, dst.HasData)
+    Assert.AreEqual(true, view.FindEdge(src, dst).HasLabel)
+    Assert.AreEqual(None, view.FindEdge(src, dst).Label)
+    Assert.AreEqual(false, view.FindEdge(dst, src).HasLabel)
+
+  [<TestMethod>]
+  member _.``A compact edge can itself be the label of another edge``() =
+    let graph = CompactDiGraph<int, obj>()
+    let g = graph :> IMutableDiGraph<_, _>
+    let a, b = g.AddVertex 1, g.AddVertex 2
+    g.AddEdge(a, b, box "label")
+    let edge = g.FindEdge(a, b)
+    g.AddEdge(b, a, edge)
+    let copy = graph.Clone() :> IMutableDiGraph<_, _>
+    let x, y = copy.FindVertexByData 1, copy.FindVertexByData 2
+    Assert.AreSame(box edge, copy.FindEdge(y, x).Label)
+    Assert.AreSame(y, copy.FindEdge(y, x).First)
+    Assert.AreSame(x, copy.FindEdge(y, x).Second)
+
+  [<TestMethod>]
+  member _.``A compact clone remaps unobserved edges across holes``() =
+    let graph = CompactDiGraph<int, string>()
+    let g = graph :> IMutableDiGraph<_, _>
+    let a, b, c = g.AddVertex 1, g.AddVertex 2, g.AddVertex 3
+    g.AddEdge(a, b, "first")
+    g.AddEdge(a, c, "second")
+    g.AddEdge(a, a, "loop")
+    g.RemoveEdge(a, b)
+    let copy = graph.Clone() :> IMutableDiGraph<_, _>
+    g.RemoveVertex a
+    let x = copy.FindVertexByData 1
+    let y = copy.FindVertexByData 3
+    CollectionAssert.AreEqual([| y; x |], copy.GetSuccs x)
+    Assert.AreSame(copy.FindEdge(x, y), (copy.GetPredEdges y)[0])
+    Assert.AreEqual<string>("loop", copy.FindEdge(x, x).Label)
+    Assert.AreEqual<int>(0, g.EdgeCount)

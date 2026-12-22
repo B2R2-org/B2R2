@@ -121,3 +121,5 @@ type internal M68KCFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
   override this.FindFunctionsMissingTailCalls builders =
     findFunctionsMissingTailCalls this false builders
+
+  override this.TryFindRevisionInputs ctx = Some(findRevisionInputs this ctx)

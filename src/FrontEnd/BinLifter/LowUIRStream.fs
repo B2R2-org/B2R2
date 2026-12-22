@@ -41,9 +41,24 @@ type LowUIRStream(capacity) =
   let mutable insAddress = 0UL
 
   /// <summary>
-  /// Create a new LowUIRStream.
+  /// Creates a new LowUIRStream, which takes room for statements only once it
+  /// gets them, and only as much as an instruction needs, since a unit that
+  /// only parses holds a stream it never fills.
   /// </summary>
-  new() = LowUIRStream 241
+  new() = LowUIRStream 0
+
+  /// Gets how many temporary variables this stream has made so far.
+  member _.TempVarCount with get() = tempVarCount
+
+  /// Gets how many labels this stream has made so far.
+  member _.LabelCount with get() = labelCount
+
+  /// Gets or sets the address of the instruction being lifted, which every
+  /// label made from then on carries. A lifter sets it as it marks the start
+  /// of an instruction, but it may make labels before it does.
+  member _.InstructionAddress
+    with get() = insAddress
+     and set v = insAddress <- v
 
   /// <summary>
   ///   Create a new temporary variable of RegType (rt).
@@ -58,6 +73,13 @@ type LowUIRStream(capacity) =
   member _.NewLabel name =
     labelCount <- labelCount + 1
     AST.label name labelCount insAddress
+
+  /// Sets back the counters of temporary variables and labels to the given
+  /// numbers, so that lifting an instruction again names its temporaries and
+  /// labels as the lifting that started from the same numbers did.
+  member _.RewindCounters(tempVars, labels) =
+    tempVarCount <- tempVars
+    labelCount <- labels
 
   /// <summary>
   ///   Append a new IR statement to the builder and set the instruction

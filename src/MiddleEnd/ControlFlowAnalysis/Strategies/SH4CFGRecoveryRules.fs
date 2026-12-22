@@ -304,3 +304,7 @@ type internal SH4CFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
   override _.FindFunctionsSharingCode builders =
     findFunctionsSharingCode<'FnCtx, 'GlCtx> builders
+
+  /// Names nothing, as finding the functions that share code reads every
+  /// function.
+  override _.TryFindRevisionInputs _ = None

@@ -59,6 +59,25 @@ type JmpTableRecoveryNotebookTests() =
   let folded = table 0x2010UL 0x400128UL None
 
   [<TestMethod>]
+  member _.``Distinct jumps in different functions keep the first owner``() =
+    let a = table 0x1010UL 0x400000UL None
+    let b = table 0x2010UL 0x400000UL None
+    let check owner first waiter second =
+      let notes = JmpTableRecoveryNotebook()
+      notes.Register(owner, first) |> ignore
+      for _ in 1 .. 2 do
+        match notes.Register(waiter, second) with
+        | RegistrationSucceeded -> ()
+        | result -> Assert.Fail $"{result}"
+      match notes.Register(waiter, first) with
+      | SharedByFunctions addr -> Assert.AreEqual<Addr>(owner, addr)
+      | result -> Assert.Fail $"{result}"
+      let waiting = notes.GiveUp(a.TableAddress, owner)
+      CollectionAssert.AreEqual([| waiter |], waiting)
+    check 0x1000UL a 0x2000UL b
+    check 0x2000UL b 0x1000UL a
+
+  [<TestMethod>]
   member _.``Notebook moves a table that starts within a registered one``() =
     let notes = JmpTableRecoveryNotebook()
     notes.Register(0x1000UL, holder) |> ignore

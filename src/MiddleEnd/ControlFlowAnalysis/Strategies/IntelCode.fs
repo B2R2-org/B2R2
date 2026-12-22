@@ -26,6 +26,7 @@ namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
 open System.Collections.Generic
 open B2R2
+open B2R2.ABI
 open B2R2.BinIR
 open B2R2.BinIR.LowUIR
 open B2R2.Collections
@@ -48,6 +49,19 @@ module internal IntelCode =
   let isPadding (ins: IInstruction) =
     ins.IsNop || (ins :?> Instruction).Opcode = Opcode.INT3
 
+  /// Returns where the ud2 at the address ends, if it follows the given
+  /// instruction, an int3, as Chrome crashes on purpose with int3 and then
+  /// ud2, which no code runs on into, as nothing runs on past int3.
+  let tryFindCrashEnd (lu: LiftingUnit) (above: IInstruction) (addr: Addr) =
+    if (above :?> Instruction).Opcode <> Opcode.INT3 then
+      None
+    else
+      match lu.TryParseInstruction addr with
+      | Ok ins when (ins :?> Instruction).Opcode = Opcode.UD2 ->
+        Some(addr + uint64 ins.Length)
+      | _ ->
+        None
+
   /// Tells whether the instruction is the nop of two bytes, xchg ax,ax, that
   /// MSVC starts a function of x64 with when its first instruction heads a
   /// loop, so that a hot patch, which writes over the first two bytes of a
@@ -65,16 +79,20 @@ module internal IntelCode =
   /// starts: the stack pointer, the bases of FS and GS, which the system sets
   /// for each thread, for any code to reach the block of its thread, and the
   /// registers that pass arguments, ECX and EDX for fastcall and thiscall on
-  /// x86, and the four of x64.
+  /// x86, and on x64 those that the calling convention of the binary passes
+  /// them in: the four of Windows, or the six of System V, which every other
+  /// OS follows, as a method of an ELF image reads its object through RDI.
   let private entryPointerRegs (hdl: BinHandle) =
-    let regs =
+    let regs, argRegs =
       match hdl.ISA with
       | X64 ->
-        [ Register.RSP; Register.RCX; Register.RDX; Register.R8; Register.R9 ]
+        let args = hdl.Conventions.Calling.IntArgs
+        [ Register.RSP ], args |> Seq.collect ArgLocation.toRegisters
       | _ ->
-        [ Register.ESP; Register.ECX; Register.EDX ]
+        [ Register.ESP; Register.ECX; Register.EDX ], Seq.empty
     Register.FSBase :: Register.GSBase :: regs
-    |> List.map Register.toRegID
+    |> Seq.map Register.toRegID
+    |> Seq.append argRegs
     |> HashSet
 
   /// Collects the address expressions of the loads in the given expression.

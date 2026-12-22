@@ -46,19 +46,33 @@ type internal AddrRangeUnion =
 /// Provides functions for AddrRangeUnion.
 [<RequireQualifiedAccess>]
 module internal AddrRangeUnion =
-  /// Returns what the given ranges cover together.
+  /// Merges the given ranges, in the order of where they start, those that
+  /// overlap or touch into one, in place, from the front of the array on,
+  /// returning how many remain there.
+  let private mergeSorted (sorted: AddrRange[]) =
+    let mutable count = 0
+    for i = 0 to sorted.Length - 1 do
+      let range = sorted[i]
+      if count > 0 && range.Min <= sorted[count - 1].Max + 1UL then
+        let last = sorted[count - 1]
+        sorted[count - 1] <- AddrRange.create last.Min (max last.Max range.Max)
+      else
+        sorted[count] <- range
+        count <- count + 1
+    count
+
+  /// Orders ranges by where they start.
+  let private byStart =
+    { new IComparer<AddrRange> with
+        member _.Compare(a, b) = compare a.Min b.Min }
+
+  /// Returns what the given ranges cover together, sorting and merging them
+  /// within one copy of the array, as identification merges all the recovered
+  /// code every round.
   let ofArray (ranges: AddrRange[]) =
-    let merged =
-      ranges
-      |> Array.sortBy (fun range -> range.Min)
-      |> Array.fold (fun (merged: AddrRange list) range ->
-        match merged with
-        | last :: rest when range.Min <= last.Max + 1UL ->
-          AddrRange.create last.Min (max last.Max range.Max) :: rest
-        | _ ->
-          range :: merged) []
-      |> List.rev
-      |> List.toArray
+    let sorted = Array.copy ranges
+    System.Array.Sort(sorted, byStart)
+    let merged = Array.sub sorted 0 (mergeSorted sorted)
     { Starts = merged |> Array.map (fun range -> range.Min); Ranges = merged }
 
   /// Returns the index of the merged range that covers the address, or -1.

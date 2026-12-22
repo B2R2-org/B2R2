@@ -14,6 +14,7 @@
     <Compile Include="OptimizerTests.fs" />
     <Compile Include="LiftingDSLTests.fs" />
     <Compile Include="AssignDSLTests.fs" />
+    <Compile Include="LowUIRStreamTests.fs" />
   </ItemGroup>
 
   <ItemGroup>

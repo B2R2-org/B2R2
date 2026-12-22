@@ -311,6 +311,10 @@ module internal ExitEvaluation =
       readReg state rid
     | TempVar(Index = n) ->
       Map.tryFind n state.Temps |> Option.defaultValue Unknown
+    | BinOp(Op = BinOpType.APP) ->
+      (* An application of an intrinsic, whose name and argument list are no
+         values to evaluate. *)
+      Unknown
     | BinOp(Op = op; Left = l; Right = r) ->
       evalBinOp bits op (eval env state l) (eval env state r)
     | RelOp(Op = op; Left = l; Right = r) ->
@@ -516,16 +520,6 @@ module internal ExitEvaluation =
   let returnsToCaller ctx v =
     not (hasUndecidableReturnTarget ctx v)
     || (tryEvaluate ctx [ v ] |> Option.exists _.Returns)
-
-  /// Checks if every path from the entry of the function of the given context
-  /// to the end of the given vertex leaves the stack pointer where it was as
-  /// the function was entered, so that the return address that the caller
-  /// pushed is still on top of the stack.
-  let keepsEntryStackPointer (ctx: CFGBuildingContext<_, _>) v =
-    let sp = ctx.BinHandle.RegisterFactory.StackPointer.Value
-    match tryEvaluate ctx [ v ] with
-    | Some st -> st.StackPointer = entryOf (EntryReg sp)
-    | None -> false
 
   /// Gets the vertices that return to the caller, through a return
   /// instruction, unless a gap analysis made them.

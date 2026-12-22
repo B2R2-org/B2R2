@@ -549,6 +549,32 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Array.contains TailCallEdge kinds)
 
   [<TestMethod>]
+  member _.``A function found later within another ends the other there``() =
+    (* The function at 0x401020 branches on a condition to the code at
+       0x401027, which only the function at 0x401030 calls, and the
+       identification finds that one only past the code of the first, which
+       has taken the code for its own by then. The first ends where the
+       function at 0x401027 starts, as it would, had the call come first. *)
+    let fns =
+      [ "85c9" (* 0x401020: test ecx,ecx *)
+        "7503" (* jne 0x401027 *)
+        "33c0" (* xor eax,eax *)
+        "c3" (* ret *)
+        "8d4101" (* 0x401027: lea eax,[ecx+1] *)
+        "c3" (* ret *)
+        "cccccccccc" (* int3 *)
+        "e8f2ffffff" (* 0x401030: call 0x401027 *)
+        "40" (* inc eax *)
+        "c3" ] (* ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    let starts =
+      fns[0x401020UL].CFG.Vertices
+      |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+      |> Array.map _.VData.Internals.PPoint.Address
+    Assert.AreEqual<bool>(true, Seq.contains 0x401027UL fns.Addresses)
+    Assert.AreEqual<bool>(false, Array.contains 0x401027UL starts)
+
+  [<TestMethod>]
   member _.``A jump over a function found later is a tail call``() =
     (* As __security_check_cookie of MSVC jumps to __report_gsfailure past
        __raise_securityfailure, the function at 0x401020 jumps to the code at

@@ -102,7 +102,8 @@ module internal AddressReference =
   /// Collects the constant addresses that the instructions of the given CFG
   /// of the function at the given entry point read or write, sorted by the
   /// address of the instruction, along a constant propagation that computes
-  /// the whole CFG afresh.
+  /// the whole CFG afresh. The propagation lifts the statements that the BBLs
+  /// of a done function released, which they release again afterwards.
   let collect hdl entryPoint tracksCallClobbers (cfg: LowUIRCFG) =
     let provider = RegisterInitialValueProvider.createForFunction hdl entryPoint
     let cp = ConstantPropagation(hdl, cfg.Vertices, provider, entryPoint)
@@ -115,6 +116,7 @@ module internal AddressReference =
         ()
       else
         for stmt, pp in state.GetStmtInfos v do noteStmt acc state stmt pp
+    for v in cfg.Vertices do v.VData.ReleaseStatements()
     Seq.toArray acc |> Array.sort
 
 // vim: set tw=80 sts=2 sw=2:

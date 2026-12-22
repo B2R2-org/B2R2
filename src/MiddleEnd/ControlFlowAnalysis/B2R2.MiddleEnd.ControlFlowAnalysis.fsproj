@@ -6,11 +6,14 @@
 
   <ItemGroup>
     <Compile Include="CFGDebug.fs" />
+    <Compile Include="ParallelArray.fs" />
     <Compile Include="JmpTableInfo.fs" />
     <Compile Include="CFGAction.fs" />
     <Compile Include="CFGActionQueue.fs" />
     <Compile Include="CFGResult.fs" />
     <Compile Include="CFGRecoveryFailure.fs" />
+    <Compile Include="CompactBlockIndex.fs" />
+    <Compile Include="LeaderSet.fs" />
     <Compile Include="BBLFactory.fs" />
     <Compile Include="IResettable.fs" />
     <Compile Include="IContextProvidable.fs" />
@@ -38,6 +41,8 @@
     <Compile Include="TaskWorkerCommand.fs" />
     <Compile Include="TaskWorkerCommandStream.fs" />
     <Compile Include="JumpTableCoordinator.fs" />
+    <Compile Include="BuilderChanges.fs" />
+    <Compile Include="RevisionWatchers.fs" />
     <Compile Include="TaskScheduler.fs" />
     <Compile Include="TaskManager.fs" />
     <Compile Include="Strategies\DummyContext.fs" />

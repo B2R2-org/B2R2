@@ -70,21 +70,10 @@ module private CalleeClobberHelper =
         ()
     visited
 
-  let collectWrittenRegs (written: HashSet<RegisterID>) stmts =
-    for stmt in stmts do
-      match stmt with
-      | Put(Dst = Var(RegisterID = rid)) -> written.Add rid |> ignore
-      | _ -> ()
-
   let collectRegsWrittenIn (vertices: HashSet<_>) =
     let written = HashSet<RegisterID>()
     for v in vertices do
-      let internals = (v: IVertex<LowUIRBasicBlock>).VData.Internals
-      if internals.IsAbstract then
-        collectWrittenRegs written internals.AbstractContent.Rundown
-      else
-        for li in internals.LiftedInstructions do
-          collectWrittenRegs written li.Stmts
+      (v: IVertex<LowUIRBasicBlock>).VData.CollectWrittenRegisters written
     written
 
   /// Collects the registers of the variables that make up the given register

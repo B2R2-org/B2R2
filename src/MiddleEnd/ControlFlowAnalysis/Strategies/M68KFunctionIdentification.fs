@@ -49,7 +49,10 @@ open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies.FunctionIdentificationCommon
 /// function jumps past the next function or before its own entry, as it calls
 /// another as its tail, which the identification finds in what the recovery
 /// builds, along with where code resumes past a recovered function, as GCC
-/// keeps each function in one piece, one after another.
+/// keeps each function in one piece, one after another. Where the function
+/// ends with a call that the recovery takes never to return, a function
+/// starts there only on a guess, as the recovery may yet find the callee to
+/// return, which runs the caller on into the code there.
 type M68KFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   let metadata = FunctionIdentification(hdl, exnInfo) :> IFunctionIdentifiable
 
@@ -226,8 +229,8 @@ type M68KFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// entry ends, along with the instruction that it ends with, if the function
   /// has built any there, reading it anew only once the function or the next
   /// entry has changed.
-  let tryFindCodeEnd (fn: Function, next) =
-    readOnceUpTo codeEndByCFG readCodeEnd (fn, next)
+  let tryFindCodeEnd (struct (fn: Function, next)) =
+    readOnceUpTo codeEndByCFG readCodeEnd (struct (fn, next))
     |> Option.map (fun (codeEnd, above) -> fn, codeEnd, above, next)
 
   /// Returns the instruction right above where code resumes past the nops from
@@ -268,6 +271,32 @@ type M68KFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     |> Array.choose tryFindCodeEnd
     |> Array.choose (tryFindStartPast covered)
 
+  /// Guesses where the function that follows the given one starts, where code
+  /// resumes past the code that the given one has built, as tryFindStartPast
+  /// finds, if the given one ends with a call that the recovery takes never to
+  /// return: the code there has to start a function on its own, as it has to
+  /// past a jump, and no code of the given one may branch there. The recovery
+  /// may yet find the callee to return, which runs the given one on into the
+  /// code there.
+  let tryGuessStartPast covered (fn: Function, codeEnd, _, next) =
+    let start = skipNops codeEnd
+    let isGuess =
+      start < next
+      && not (AddrRangeUnion.containsAddr start covered)
+      && endsInCallAt fn codeEnd
+      && M68KCode.showsEntryPastFlowEnd lu start
+      && not (M68KCode.jumpsInto lu fn.EntryPoint start codeEnd start)
+    if isGuess then Some start else None
+
+  /// Guesses where the functions that follow the given ones start past a call
+  /// that never returns, as GCC lays nothing past a call that it knows never
+  /// returns, such as one of error with a status other than zero.
+  let guessNextStarts internals =
+    let covered = coverOf internals
+    withNextEntries internals
+    |> Array.choose tryFindCodeEnd
+    |> Array.choose (tryGuessStartPast covered)
+
   interface IIncrementalFunctionIdentifiable with
     member _.Identify() =
       Array.append (metadata.Identify()) (findLikelyEntries ())
@@ -281,3 +310,15 @@ type M68KFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
         |> Array.filter (fun addr -> isCodePointer addr && showsEntry addr)
       Array.append led (findNextStarts internals |> Array.filter isCodePointer)
       |> Array.distinct
+
+  /// Reads the addresses that the code of a function takes, which a round
+  /// reads of every function, while its blocks still hold their instructions.
+  interface IEagerFunctionIdentifiable with
+    member _.ReadBuilt built = addressesTakenBy built |> ignore
+
+  interface IGuessingFunctionIdentifiable with
+    member _.GuessMore recovered =
+      recovered
+      |> Array.filter (fun fn -> not fn.IsExternal)
+      |> guessNextStarts
+      |> Array.filter isCodePointer

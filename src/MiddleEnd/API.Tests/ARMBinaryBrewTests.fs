@@ -337,6 +337,28 @@ type ARMBinaryBrewTests() =
           "fee7" (* b.n 0x22 *) ]
     Assert.AreEqual<NonReturningStatus>(NoRet, fns[0x0UL].NoRet)
 
+  (* The identification reads the calls of every function that the recovery
+     builds, which takes the statements of its blocks, so it reads them while
+     the blocks still hold them, and no round lifts them again once the
+     function has let them go. *)
+  [<TestMethod>]
+  member _.``Identification leaves done functions without statements``() =
+    let fns =
+      recoverCode
+        [ "10402de9" (* main: push {r4, lr} *)
+          "000000eb" (* bl f *)
+          "1080bde8" (* pop {r4, pc} *)
+          "010080e2" (* f: add r0, r0, #1 *)
+          "1eff2fe1" (* bx lr *) ]
+    let blocks =
+      fns.Sequence
+      |> Seq.filter (fun fn -> not fn.IsExternal)
+      |> Seq.collect (fun fn -> fn.CFG.Vertices)
+      |> Seq.filter (fun v -> not v.VData.Internals.IsAbstract)
+      |> Seq.toList
+    Assert.AreNotEqual<int>(0, blocks.Length)
+    Assert.AreEqual<bool>(false, blocks |> List.exists _.VData.HoldsStatements)
+
   (* f jumps to x before anything tells that x is a function, so its building
      follows the jump within f. Only once f returns does main call g, which
      calls x and so makes it a function, after which f is built again to call
@@ -458,6 +480,7 @@ type ARMBinaryBrewTests() =
      function before f is built, and f calls it as its tail rather than lose
      the code of g past its entry. *)
   [<TestMethod>]
+  [<Timeout(10000)>]
   member _.``Code that runs into another function calls it as its tail``() =
     let fns =
       recoverCode
@@ -577,6 +600,30 @@ type ARMBinaryBrewTests() =
         [ "10402de9" (* main: push {r4, lr} *)
           "010000eb" (* bl f *)
           "040000eb" (* bl g *)
+          "1080bde8" (* pop {r4, pc} *)
+          "000050e3" (* f: cmp r0, #0 *)
+          "040000ea" (* b v *)
+          "0100a0e3" (* mov r0, #1 *)
+          "1eff2fe1" (* bx lr *)
+          "00009fe5" (* g: ldr r0, [pc, #0] *)
+          "1eff2fe1" (* bx lr *)
+          "34120000" (* .word 0x1234 *)
+          "f9ffffea" (* v: b 0x18 *) ]
+    let entries = Seq.toArray fns.Addresses
+    CollectionAssert.AreEqual([| 0x0UL; 0x10UL; 0x20UL |], entries)
+
+  (* The same veneer as above, but main calls g first, so g is a function
+     before f is built, and the jump to v is a guess from the start. Once v
+     gives the guess up, f takes v in as its own, past g, as it would, had
+     it been built before g came to light. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A veneer past a known function stays with its function``() =
+    let fns =
+      recoverCode
+        [ "10402de9" (* main: push {r4, lr} *)
+          "050000eb" (* bl g *)
+          "000000eb" (* bl f *)
           "1080bde8" (* pop {r4, pc} *)
           "000050e3" (* f: cmp r0, #0 *)
           "040000ea" (* b v *)

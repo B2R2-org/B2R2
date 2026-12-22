@@ -335,7 +335,7 @@ type S390FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// recovery has built of it, and where that ends.
   let findResumes internals =
     withNextEntries internals
-    |> Array.fold (fun (reach, starts) (fn: Function, next) ->
+    |> Array.fold (fun (reach, starts) (struct (fn: Function, next)) ->
       let built = findBuiltCode fn
       match tryFindCodeEnd built with
       | Some codeEnd ->
@@ -362,20 +362,6 @@ type S390FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       && not (jumpsAhead fn.EntryPoint built start))
     |> List.map (fun (_, _, _, start) -> start)
     |> List.toArray
-
-  /// Tells whether the code that the recovery has built for the function ends
-  /// at the given address with a call that returns nowhere in it, as the
-  /// recovery takes the callee never to return there.
-  let endsInCallAt (fn: Function) codeEnd =
-    fn.CFG.Vertices
-    |> Array.exists (fun v ->
-      let bbl = v.VData.Internals
-      not bbl.IsAbstract
-      && bbl.Range.Max + 1UL = codeEnd
-      && bbl.LastInstruction.IsCall
-      && fn.CFG.GetSuccs v
-         |> Array.forall (fun w ->
-           w.VData.Internals.IsAbstract && Array.isEmpty (fn.CFG.GetSuccs w)))
 
   /// Returns where code resumes past each of the given functions, as
   /// findResumes finds, where the code would show a function starting, were
@@ -411,3 +397,8 @@ type S390FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       recovered
       |> Array.filter (fun fn -> not fn.IsExternal)
       |> guessNextStarts
+
+  /// Reads the addresses that the code of a function takes, which a round
+  /// reads of every function, while its blocks still hold their instructions.
+  interface IEagerFunctionIdentifiable with
+    member _.ReadBuilt built = addressesTakenBy built |> ignore

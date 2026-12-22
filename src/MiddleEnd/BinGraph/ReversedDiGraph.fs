@@ -58,8 +58,7 @@ type internal ReversedDiGraph<'V, 'E when 'V: equality and 'E: equality>
       else GraphUtils.raiseVertexNotFoundByID r.ID
 
   let reverse (v: IVertex<'V>) (e: Edge<'V, 'E>) =
-    if e.HasLabel then Edge(v, e.First, EdgeLabel e.Label)
-    else Edge(v, e.First, null)
+    Edge(v, e.First, e.RawLabel, e.HasLabel)
 
   (* An edge of a transpose is a pair of its own, so it is an object of its
      own, and one is made only once a caller asks for any of them. Both

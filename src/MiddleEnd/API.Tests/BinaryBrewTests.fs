@@ -148,14 +148,18 @@ type BinaryBrewTests() =
     |> Array.sort
     |> Array.toList
 
-  /// Brews the given 32-bit x86 code with the identification of Intel code
-  /// that frames leave uncovered.
-  let brewX86Uncovered (code: byte[]) =
-    let hdl = BinHandle.LoadRawImage(code, ISA "x86")
+  /// Brews the given code of the given Intel ISA with the identification of
+  /// Intel code that frames leave uncovered.
+  let brewIntelUncovered (isa: string) (code: byte[]) =
+    let hdl = BinHandle.LoadRawImage(code, ISA isa)
     let funcId =
       IntelFunctionIdentification(hdl, ExceptionInfo hdl)
       :> IFunctionIdentifiable
     BinaryBrew(hdl, funcId, CFGRecovery()).Functions
+
+  /// Brews the given 32-bit x86 code with the identification of Intel code
+  /// that frames leave uncovered.
+  let brewX86Uncovered code = brewIntelUncovered "x86" code
 
   /// Brews the given 32-bit x86 code at address zero, which calls the given
   /// helper laid at 0x20, past int3 padding.
@@ -243,6 +247,26 @@ type BinaryBrewTests() =
           else
             asked.Value <- true
             addrs }
+
+  /// Wraps the default strategy so that it notes how many builders there are
+  /// each time it is asked for the functions to build once every builder is
+  /// done.
+  let notingStrategy (counts: ConcurrentQueue<int>) =
+    let inner = CFGRecovery() :> ICFGBuildingStrategy<_, _>
+    { new ICFGBuildingStrategy<DummyContext, DummyContext> with
+        member _.CreateFunctionContext() = inner.CreateFunctionContext()
+        member _.ResetFunctionContext ctx = inner.ResetFunctionContext ctx
+        member _.CreateGlobalContext() = inner.CreateGlobalContext()
+        member _.ActionPrioritizer = inner.ActionPrioritizer
+        member _.RecoveryTargets = inner.RecoveryTargets
+        member _.OnAction(ctx, queue, action) =
+          inner.OnAction(ctx, queue, action)
+        member _.OnCreate ctx = inner.OnCreate ctx
+        member _.OnFinish ctx = inner.OnFinish ctx
+        member _.OnCyclicDependency deps = inner.OnCyclicDependency deps
+        member _.FindCandidatesForPostProcessing builders =
+          counts.Enqueue builders.Length
+          inner.FindCandidatesForPostProcessing builders }
 
   /// Wraps the default strategy so that every action first runs the given
   /// hook, which lets a test make the recovery fail on purpose.
@@ -374,6 +398,374 @@ type BinaryBrewTests() =
     let expected = 6, [ 0x201312UL; 0x201319UL; 0x201322UL; 0x20132aUL ]
     let actual = jmptbl.NumEntries, jumpTargets fn jmptbl
     Assert.AreEqual<int * Addr list>(expected, actual)
+
+  /// Checks that a function lets go of the statements of its blocks once it
+  /// is done, as a recovery of a big binary otherwise holds those of every
+  /// function at once, and that its blocks give them back when asked.
+  [<TestMethod>]
+  member _.``BinaryBrew releases the statements of done functions``() =
+    let blocks =
+      (recoverFunctions "elf_x64_jmptbl").Sequence
+      |> Seq.filter (fun fn -> not fn.IsExternal)
+      |> Seq.collect (fun fn -> fn.CFG.Vertices)
+      |> Seq.map _.VData
+      |> Seq.filter (fun blk -> not blk.Internals.IsAbstract)
+      |> Seq.toList
+    Assert.AreNotEqual<int>(0, blocks.Length)
+    Assert.AreEqual<bool>(false, blocks |> List.exists _.HoldsStatements)
+    for blk in blocks do
+      Assert.AreNotEqual<int>(0, blk.Internals.LiftedInstructions.Length)
+    Assert.AreEqual<bool>(true, blocks |> List.forall _.HoldsStatements)
+
+  /// The recovery parses only what it reaches, so it sweeps no binary, which
+  /// the collection of instructions does once someone asks for it.
+  [<TestMethod>]
+  member _.``BinaryBrew recovers functions without sweeping the binary``() =
+    let bytes = readZippedBinary "elf_x64_jmptbl"
+    let brew = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64"))
+    let fn = brew.Functions.Sequence |> Seq.find (fun fn -> not fn.IsExternal)
+    Assert.AreEqual<bool>(false, brew.Builders.HasInstructionCollection)
+    let ins = brew.Instructions.TryFind fn.EntryPoint
+    Assert.AreEqual<bool>(true, Result.isOk ins)
+    Assert.AreEqual<bool>(true, brew.Builders.HasInstructionCollection)
+
+  [<TestMethod>]
+  member _.``BinaryBrew forgets what done functions parsed``() =
+    let bytes = readZippedBinary "elf_x64_jmptbl"
+    let brew = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64"))
+    let factories =
+      brew.Builders.Values
+      |> Array.choose (function
+        | :? ICFGBuildable<DummyContext, DummyContext> as builder
+          when builder.BuilderState = Finished -> Some builder.Context
+        | _ -> None)
+      |> Array.map _.BBLFactory
+    Assert.AreNotEqual<int>(0, factories.Length)
+    for factory in factories do
+      Assert.AreNotEqual<int>(0, factory.Count)
+      Assert.AreEqual<int>(0, factory.ParsedInstructionCount)
+
+  /// Checks that a builder that starts over forgets where a walk that it has
+  /// abandoned cut its blocks, such as a walk into an entry that a jump table
+  /// no longer has, so that what it builds anew does not depend on when it had
+  /// to start over.
+  [<TestMethod>]
+  member _.``A reset builder forgets where abandoned walks cut blocks``() =
+    let bytes = readZippedBinary "elf_x64_jmptbl"
+    let hdl = BinHandle.LoadFileBytes(bytes, ISA "x64")
+    let brew = BinaryBrew hdl
+    let firstLengthOf (ctx: CFGBuildingContext<DummyContext, DummyContext>) =
+      let entry = ProgramPoint(ctx.FunctionAddress, 0)
+      match ctx.BBLFactory.TryFind entry with
+      | Ok blk when blk.Internals.Instructions.Length > 1 ->
+        Some(ctx, blk.Internals.Instructions[0].Length)
+      | _ ->
+        None
+    let ctx, length =
+      brew.Builders.Values
+      |> Array.pick (function
+        | :? ICFGBuildable<DummyContext, DummyContext> as builder
+          when builder.BuilderState = Finished && not builder.IsExternal ->
+          firstLengthOf builder.Context
+        | _ ->
+          None)
+    let cut = ctx.FunctionAddress + uint64 length
+    ctx.ScanBBLs [| cut |] |> ignore
+    Assert.AreEqual<bool>(true, ctx.BBLFactory.Contains(ProgramPoint(cut, 0)))
+    ctx.Reset()
+    ctx.ScanBBLs [| ctx.FunctionAddress |] |> ignore
+    Assert.AreEqual<bool>(false, ctx.BBLFactory.Contains(ProgramPoint(cut, 0)))
+
+  /// Checks that a jump over a function that the recovery knows calls the
+  /// code past it as its tail, whatever that code looks like. f jumps to t
+  /// past g, and h, which reaches a frame through RBP as code in the middle
+  /// of a function does, lies between them, so no function that the recovery
+  /// finds past g leads to t. main calls f first, so f takes t in as its own
+  /// before g comes to light, and is built again once g does.
+  [<TestMethod>]
+  member _.``A jump over a known function calls the code past it as tail``() =
+    let code =
+      [ "e80b000000" (* 0x00: main: call f *)
+        "e816000000" (* call g *)
+        "c3" (* ret *)
+        "cccccccccc" (* int3 *)
+        "85ff" (* 0x10: f: test edi,edi *)
+        "e929000000" (* jmp t *)
+        "cccccccccccccccccc" (* int3 *)
+        "b801000000" (* 0x20: g: mov eax,1 *)
+        "c3" (* ret *)
+        "cccccccccccccccccccc" (* int3 *)
+        "8b45fc" (* 0x30: h: mov eax,[rbp-4] *)
+        "c3" (* ret *)
+        "cccccccccccccccccccccccc" (* int3 *)
+        "31c0" (* 0x40: t: xor eax,eax *)
+        "c3" ] (* ret *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let cfg = fns[0x10UL].CFG
+    let jmp =
+      cfg.FindVertexBy(fun v ->
+        not v.VData.Internals.IsAbstract
+        && v.VData.Internals.LastInstruction.Address = 0x12UL)
+    let kinds = cfg.GetSuccEdges jmp |> Array.map _.Label
+    CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x40UL)
+    CollectionAssert.AreEqual([| TailCallEdge |], kinds)
+
+  /// Checks that a jump below the entry of its function with the frame torn
+  /// down calls the code there as its tail. f pops what it pushed and jumps to
+  /// t, which no function is known to start at, so t runs on the stack that f
+  /// was entered with and returns to the caller of f.
+  [<TestMethod>]
+  member _.``A jump below the entry out of its frame is a tail call``() =
+    let code =
+      [ "e81b000000" (* 0x00: main: call f *)
+        "c3" (* ret *)
+        "cccccccccccccccccccc" (* int3 *)
+        "b801000000" (* 0x10: t: mov eax,1 *)
+        "c3" (* ret *)
+        "cccccccccccccccccccc" (* int3 *)
+        "55" (* 0x20: f: push rbp *)
+        "4889e5" (* mov rbp,rsp *)
+        "5d" (* pop rbp *)
+        "e9e6ffffff" ] (* jmp t *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let kinds = edgesFrom fns[0x20UL] 0x25UL
+    CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x10UL)
+    Assert.AreEqual<CFGEdgeKind list>([ TailCallEdge ], kinds)
+
+  /// Checks that a call on the way to a jump below the entry of its function
+  /// leaves the frame to tell: g pops the return address that the call of f
+  /// pushes, as its summary says, so f tears its frame down before it jumps
+  /// to t all the same, and t starts a function.
+  [<TestMethod>]
+  member _.``A jump below the entry past a call is a tail call``() =
+    let code =
+      [ "e81b000000" (* 0x00: main: call f *)
+        "c3" (* ret *)
+        "cccccccccccccccccccc" (* int3 *)
+        "b801000000" (* 0x10: t: mov eax,1 *)
+        "c3" (* ret *)
+        "cccccccccccccccccccc" (* int3 *)
+        "55" (* 0x20: f: push rbp *)
+        "4889e5" (* mov rbp,rsp *)
+        "e807000000" (* call g *)
+        "5d" (* pop rbp *)
+        "e9e1ffffff" (* jmp t *)
+        "cc" (* int3 *)
+        "c3" ] (* 0x30: g: ret *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let kinds = edgesFrom fns[0x20UL] 0x2aUL
+    CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x10UL)
+    Assert.AreEqual<CFGEdgeKind list>([ TailCallEdge ], kinds)
+
+  /// Checks that a function of many blocks leaves the frame to tell at a jump
+  /// below its entry all the same: f runs through 17 conditional jumps, each
+  /// over an increment, before it pops what it pushed and jumps to t, as the
+  /// functions of Chrome that jump to the code below them run through many.
+  [<TestMethod>]
+  member _.``A jump below the entry of many blocks is a tail call``() =
+    let code =
+      [ "e81b000000" (* 0x00: main: call f *)
+        "c3" (* ret *)
+        "cccccccccccccccccccc" (* int3 *)
+        "b801000000" (* 0x10: t: mov eax,1 *)
+        "c3" (* ret *)
+        "cccccccccccccccccccc" (* int3 *)
+        "55" (* 0x20: f: push rbp *)
+        "4889e5" (* mov rbp,rsp *)
+        String.replicate 17 "85ff7402ffc0" (* test edi,edi; je +2; inc eax *)
+        "5d" (* 0x8a: pop rbp *)
+        "e980ffffff" ] (* jmp t *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let kinds = edgesFrom fns[0x20UL] 0x8bUL
+    CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x10UL)
+    Assert.AreEqual<CFGEdgeKind list>([ TailCallEdge ], kinds)
+
+  /// Checks that a jump below the entry of its function within the frame
+  /// stays in the function. f jumps to t with what it pushed still on the
+  /// stack, so t runs as a part of f, as a part that a compiler splits off a
+  /// function does, and pops it.
+  [<TestMethod>]
+  member _.``A jump below the entry within its frame stays in the function``() =
+    let code =
+      [ "e81b000000" (* 0x00: main: call f *)
+        "c3" (* ret *)
+        "cccccccccccccccccccc" (* int3 *)
+        "5d" (* 0x10: t: pop rbp *)
+        "c3" (* ret *)
+        "cccccccccccccccccccccccccccc" (* int3 *)
+        "55" (* 0x20: f: push rbp *)
+        "4889e5" (* mov rbp,rsp *)
+        "e9e7ffffff" ] (* jmp t *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let kinds = edgesFrom fns[0x20UL] 0x24UL
+    CollectionAssert.DoesNotContain(Seq.toArray fns.Addresses, 0x10UL)
+    Assert.AreEqual<CFGEdgeKind list>([ InterJmpEdge ], kinds)
+
+  /// Checks that a guess that recursion ties to the function that guessed it
+  /// stands: f jumps to t past g, and t calls f back, so each waits for the
+  /// other. Forcing t to finish breaks the wait, rather than giving the guess
+  /// up, and t, built again once every builder is done, starts a function.
+  [<TestMethod>]
+  member _.``A guess in a cycle of calls stands as a function``() =
+    let code =
+      [ "e80b000000" (* 0x00: main: call f *)
+        "e816000000" (* call g *)
+        "c3" (* ret *)
+        "cccccccccc" (* int3 *)
+        "85ff" (* 0x10: f: test edi,edi *)
+        "7405" (* je 0x19 *)
+        "e927000000" (* jmp t *)
+        "c3" (* 0x19: ret *)
+        "cccccccccccc" (* int3 *)
+        "b801000000" (* 0x20: g: mov eax,1 *)
+        "c3" (* ret *)
+        "cccccccccccccccccccc" (* int3 *)
+        "8b45fc" (* 0x30: h: mov eax,[rbp-4] *)
+        "c3" (* ret *)
+        "cccccccccccccccccccccccc" (* int3 *)
+        "85ff" (* 0x40: t: test edi,edi *)
+        "7407" (* je 0x4b *)
+        "ffcf" (* dec edi *)
+        "e8c5ffffff" (* call f *)
+        "c3" ] (* 0x4b: ret *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let cfg = fns[0x10UL].CFG
+    let jmp =
+      cfg.FindVertexBy(fun v ->
+        not v.VData.Internals.IsAbstract
+        && v.VData.Internals.LastInstruction.Address = 0x14UL)
+    let kinds = cfg.GetSuccEdges jmp |> Array.map _.Label
+    CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x40UL)
+    CollectionAssert.AreEqual([| TailCallEdge |], kinds)
+
+  /// Checks that code that a function took in before the next function came
+  /// to light refutes no guess. f reaches t through X, past g, before it
+  /// calls g, which only f calls, and jumps to t past g once g comes to
+  /// light. Built again as it finishes, f ends where g starts, and nothing
+  /// else of f leads to t.
+  [<TestMethod>]
+  member _.``Code past a next function found midway refutes no guess``() =
+    let code =
+      [ "e80b000000" (* 0x00: main: call f *)
+        "c3" (* ret *)
+        "cccccccccccccccccccc" (* int3 *)
+        "85ff" (* 0x10: f: test edi,edi *)
+        "740a" (* je 0x1e *)
+        "e817000000" (* call g *)
+        "e932000000" (* 0x19: jmp t *)
+        "e922000000" (* 0x1e: jmp X *)
+        "cccccccccccccccccccccccccc" (* int3 *)
+        "b801000000" (* 0x30: g: mov eax,1 *)
+        "c3" (* ret *)
+        "cccccccccccccccccccc" (* int3 *)
+        "8b45fc" (* 0x40: h: mov eax,[rbp-4] *)
+        "c3" (* ret *)
+        "90" (* nop *)
+        "e906000000" (* 0x45: X: jmp t *)
+        "cccccccccccc" (* int3 *)
+        "31c0" (* 0x50: t: xor eax,eax *)
+        "c3" ] (* ret *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let cfg = fns[0x10UL].CFG
+    let jmp =
+      cfg.FindVertexBy(fun v ->
+        not v.VData.Internals.IsAbstract
+        && v.VData.Internals.LastInstruction.Address = 0x19UL)
+    let kinds = cfg.GetSuccEdges jmp |> Array.map _.Label
+    CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x50UL)
+    CollectionAssert.AreEqual([| TailCallEdge |], kinds)
+
+  /// Checks that code below its entry that a function took in before a
+  /// function there came to light refutes no guess. f reaches t through g
+  /// before it calls g, which only f calls, and jumps to t once g, calling t
+  /// as its tail over h, has made t a guess. Built again as it finishes, f
+  /// calls g as its tail, and nothing else of f leads to t.
+  [<TestMethod>]
+  member _.``Code below the entry taken in early refutes no guess``() =
+    let code =
+      [ "e81b000000" (* 0x00: main: call h *)
+        "e836000000" (* call f *)
+        "c3" (* ret *)
+        "cccccccccc" (* int3 *)
+        "85f6" (* 0x10: g: test esi,esi *)
+        "e919000000" (* jmp t *)
+        "cccccccccccccccccc" (* int3 *)
+        "b801000000" (* 0x20: h: mov eax,1 *)
+        "c3" (* ret *)
+        "cccccccccccccccccccc" (* int3 *)
+        "31c0" (* 0x30: t: xor eax,eax *)
+        "c3" (* ret *)
+        "cccccccccccccccccccccccccc" (* int3 *)
+        "85ff" (* 0x40: f: test edi,edi *)
+        "740a" (* je 0x4e *)
+        "e8c7ffffff" (* call g *)
+        "e9e2ffffff" (* 0x49: jmp t *)
+        "e9bdffffff" ] (* 0x4e: jmp g *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let cfg = fns[0x40UL].CFG
+    let jmp =
+      cfg.FindVertexBy(fun v ->
+        not v.VData.Internals.IsAbstract
+        && v.VData.Internals.LastInstruction.Address = 0x49UL)
+    let kinds = cfg.GetSuccEdges jmp |> Array.map _.Label
+    CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x30UL)
+    CollectionAssert.AreEqual([| TailCallEdge |], kinds)
+
+  [<TestMethod>]
+  member _.``Stopped builders release replayable blocks and resume``() =
+    let bytes = readZippedBinary "elf_x64_jmptbl"
+    let brew = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64"))
+    let builder, vertex =
+      brew.Builders.Values
+      |> Array.filter (fun b -> b.BuilderState = Finished && not b.IsExternal)
+      |> Array.pick (fun b ->
+        let builder = brew.Builders[b.EntryPoint]
+        builder.Context.CFG.Vertices
+        |> Array.tryFind (fun v -> not v.VData.Internals.IsAbstract)
+        |> Option.map (fun v -> builder, v))
+    builder.ReInitialize()
+    builder.Authorize()
+    let block = vertex.VData
+    let before = block.IR.Statements.ToArray()
+    let cp = builder.Context.CP
+    Assert.AreEqual<bool>(true, block.HoldsStatements)
+    builder.Stop()
+    Assert.AreEqual<bool>(false, block.HoldsStatements)
+    builder.Authorize()
+    Assert.AreEqual<bool>(true, cp.State.IsVertexPending vertex)
+    CollectionAssert.AreEqual(before, block.IR.Statements.ToArray())
+    builder.StartVerifying()
+    builder.Finalize()
+
+  /// Each round of identification asks every finished builder for its
+  /// function, which stays the same until the builder finishes again.
+  [<TestMethod>]
+  member _.``A finished builder makes its function once per finish``() =
+    let bytes = readZippedBinary "elf_x64_jmptbl"
+    let brew = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64"))
+    let isFinishedInternal (builder: ICFGBuildable<_, _>) =
+      builder.BuilderState = Finished && not builder.IsExternal
+    let builder =
+      brew.Builders.Values
+      |> Array.pick (function
+        | :? ICFGBuildable<DummyContext, DummyContext> as builder
+          when isFinishedInternal builder -> Some builder
+        | _ -> None)
+    let fn = builder.ToFunction()
+    Assert.AreSame(fn, builder.ToFunction())
+    builder.ReInitialize()
+    builder.Authorize()
+    builder.StartVerifying()
+    builder.Finalize()
+    Assert.AreNotSame(fn, builder.ToFunction())
 
   [<TestMethod>]
   [<Timeout(10000)>]
@@ -577,7 +969,9 @@ type BinaryBrewTests() =
     (* The second switch of gap lies in dead code, which only a gap analysis
        recovers. A gap may hold a function that the identification is yet to
        find in what has been built, so the analysis waits until it finds no
-       more, and then recovers the switch all the same. *)
+       more, and then recovers the switch all the same. The code of a gap may
+       in turn lead to a function past which only the identification finds
+       one, so the identification goes through what the gaps have built. *)
     let bytes = readZippedBinary "elf_x86_gapjmptbl"
     let hdl = BinHandle.LoadFileBytes(bytes, ISA "x64")
     let found =
@@ -597,9 +991,44 @@ type BinaryBrewTests() =
     let dead = [ 0x40117cUL; 0x401182UL; 0x401186UL; 0x40118cUL ]
     let beforeGaps = [ 0x40012cUL, 4, live ]
     let expected = [ 0x40012cUL, 4, live; 0x400118UL, 4, dead ]
-    Assert.AreEqual<int>(1, seen.Count)
+    Assert.AreEqual<int>(2, seen.Count)
     Assert.AreEqual<(Addr * int * Addr list) list>(beforeGaps, seen[0])
+    Assert.AreEqual<(Addr * int * Addr list) list>(expected, seen[1])
     Assert.AreEqual<(Addr * int * Addr list) list>(expected, jumpTablesOf fn)
+
+  /// Checks that an identification that reads each function as soon as the
+  /// recovery has built it reads every function that the recovery builds
+  /// while it identifies, before the function lets go of the statements of
+  /// its blocks.
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``An eager identification reads functions before they let go``() =
+    let bytes = readZippedBinary "elf_x64_jmptbl"
+    let hdl = BinHandle.LoadFileBytes(bytes, ISA "x64")
+    let found =
+      FunctionIdentification(hdl, ExceptionInfo hdl) :> IFunctionIdentifiable
+    let holding = ConcurrentDictionary<Addr, bool>()
+    let holdsStatements (fn: Function) =
+      fn.CFG.Vertices
+      |> Array.forall (fun v ->
+        v.VData.Internals.IsAbstract || v.VData.HoldsStatements)
+    let identification =
+      { new IEagerFunctionIdentifiable with
+          member _.Identify() = found.Identify()
+          member _.IdentifyMore _ = [||]
+          member _.ReadBuilt fn = holding[fn.EntryPoint] <- holdsStatements fn }
+    let strategy = CFGRecovery(hdl.ISA, CFGRecoveryOptions.Default)
+    let entries =
+      BinaryBrew(hdl, identification, strategy).Functions.Sequence
+      |> Seq.filter (fun fn -> not fn.IsExternal)
+      |> Seq.map _.EntryPoint
+      |> Seq.toList
+    let wasReadHolding addr =
+      match holding.TryGetValue addr with
+      | true, holds -> holds
+      | false, _ -> false
+    Assert.AreNotEqual<int>(0, entries.Length)
+    Assert.AreEqual<bool>(true, entries |> List.forall wasReadHolding)
 
   [<TestMethod>]
   [<Timeout(10000)>]
@@ -706,6 +1135,47 @@ type BinaryBrewTests() =
        Read from the table, its first byte is part of an instruction. *)
     let blocks = blocksOfPickWithTable "b80b000000c3" "31c0c3cc"
     Assert.AreEqual<bool>(true, List.contains 0x20133cUL blocks)
+
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``BinaryBrew analyzes the gaps of a function found to return``() =
+    (* pick and next call each other, so the cycle forces pick, the first of
+       the two, to finish as returning nowhere. Built again, pick returns after
+       all, which its callers learn, and the ud2 past the int3 that its test
+       leads to is still a gap that it analyzes. *)
+    let bytes = readZippedBinary "elf_x64_jmptbl"
+    let table = "b6100000bc100000" (* the cases less 0x20025c *)
+    let code =
+      [ "89f8" (* 0x00: pick: mov eax,edi *)
+        "488d0d53efffff" (* lea rcx,[rip-0x10ad], 0x20025c *)
+        "48630481" (* movsxd rax,[rcx+rax*4] *)
+        "4801c8" (* add rax,rcx *)
+        "ffe0" (* jmp rax *)
+        "b801000000" (* 0x12: mov eax,1 *)
+        "c3" (* ret *)
+        "e823000000" (* 0x18: call next *)
+        "85c0" (* test eax,eax *)
+        "7401" (* je 0x22 *)
+        "c3" (* ret *)
+        "cc" (* 0x22: int3 *)
+        "0f0b" (* 0x23: ud2 *)
+        String.replicate 27 "cc" (* int3 *)
+        "85ff" (* 0x40: next: test edi,edi *)
+        "7407" (* je 0x4b *)
+        "ffcf" (* dec edi *)
+        "e8b5ffffff" (* call pick *)
+        "c3" (* 0x4b: ret *)
+        "cccccccc" ] (* int3 *)
+    (ByteArray.ofHexString(String.replicate 3 table)).CopyTo(bytes, 0x25c)
+    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x300)
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    let pick = fns[0x201300UL]
+    let blocks =
+      pick.CFG.Vertices
+      |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+      |> Array.map (fun v -> v.VData.Internals.BlockAddress)
+    Assert.AreEqual<NonReturningStatus>(NotNoRet, pick.NoRet)
+    CollectionAssert.Contains(blocks, 0x201323UL)
 
   [<TestMethod>]
   [<Timeout(10000)>]
@@ -894,6 +1364,16 @@ type BinaryBrewTests() =
     Assert.AreEqual<CFGEdgeKind list>([ InterJmpEdge ], edgesFrom fns[0UL] 0UL)
 
   [<TestMethod>]
+  member _.``BinaryBrew calls a function shorter than a PC thunk``() =
+    (* call 0x20; ret; int3 x 26; ret. The callee ends the image, too short to
+       read as a thunk that reads the PC, mov reg, [esp]; ret. *)
+    let padding = String.replicate 26 "cc"
+    let code = ByteArray.ofHexString ("e81b000000c3" + padding + "c3")
+    let fns = BinaryBrew(BinHandle.LoadRawImage(code, ISA "x86")).Functions
+    let addrs = fns.Addresses |> Seq.sort |> Seq.toArray
+    CollectionAssert.AreEqual([| 0x0UL; 0x20UL |], addrs)
+
+  [<TestMethod>]
   member _.``BinaryBrew goes on past no breakpoint``() =
     (* MSVC lays int3 right past a call that never returns, and the data of a
        jump table may follow, which no code reaches. *)
@@ -910,12 +1390,121 @@ type BinaryBrewTests() =
     Assert.AreEqual<bool>(true, Seq.contains 0x10UL fns.Addresses)
 
   [<TestMethod>]
+  member _.``Code right past the ud2 that ends a function starts one``() =
+    (* test eax, eax; je 0x5; ret; ud2; mov eax, 1; ret: Clang lays the trap
+       of a failed check last in its function, and the next function right
+       past it when the trap ends where the next one is to be aligned. *)
+    let code = ByteArray.ofHexString "85c07401c30f0bb801000000c3"
+    let fns = brewX86Uncovered code
+    Assert.AreEqual<bool>(true, Seq.contains 0x7UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``Code past the ud2 of an int3 that ends a function starts one``() =
+    (* test eax, eax; je 0x5; ret; int3; ud2; int3 x 8; mov eax, 1; ret:
+       Chrome crashes with int3 and then ud2, which no code runs on into, as
+       nothing runs on past int3, and the next function lies past the padding
+       that follows the ud2. *)
+    let crash = "85c07401c3cc0f0b" + String.replicate 8 "cc"
+    let code = ByteArray.ofHexString (crash + "b801000000c3")
+    let fns = brewX86Uncovered code
+    Assert.AreEqual<bool>(true, Seq.contains 0x10UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``Code past padding that reads through RDI starts a function``() =
+    (* ret; int3 x 15; mov rax, [rdi]; ret: x64 code built for any OS but
+       Windows passes the first argument in RDI, which a function may read
+       through as it starts, as a method reads its object. *)
+    let padding = String.replicate 15 "cc"
+    let code = ByteArray.ofHexString ("c3" + padding + "488b07c3")
+    let fns = brewIntelUncovered "x64" code
+    Assert.AreEqual<bool>(true, Seq.contains 0x10UL fns.Addresses)
+
+  [<TestMethod>]
   member _.``Code past an unresolved jump starts no function``() =
     (* jmp eax; int3 x 14; mov eax, 1; ret: the jump may go there. *)
     let padding = String.replicate 14 "cc"
     let code = ByteArray.ofHexString ("ffe0" + padding + "b801000000c3")
     let fns = brewX86Uncovered code
     Assert.AreEqual<bool>(false, Seq.contains 0x10UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``Code past padding starts one once nothing covers it``() =
+    (* call 0x20; ret; int3 x 10; mov eax, 1; ret; int3 x 10, and at 0x20
+       either push ebp; mov eax, 1 and a jump back to 0x10 within the frame,
+       which takes the code there into its function, or the same with pop
+       ebp; ret in place of the jump. The function at zero stays the same from
+       round to round of identification, while whether code covers 0x10 does
+       not. *)
+    let padding = String.replicate 10 "cc"
+    let brew tail =
+      let code = "e81b000000c3" + padding + "b801000000c3" + padding + tail
+      let hdl = BinHandle.LoadRawImage(ByteArray.ofHexString code, ISA "x86")
+      hdl, BinaryBrew(hdl).Functions
+    let hdl, covering = brew "55b801000000ebe8"
+    let _, other = brew "55b8010000005dc3"
+    let funcId =
+      IntelFunctionIdentification(hdl, ExceptionInfo hdl)
+      :> IIncrementalFunctionIdentifiable
+    let identifyWith (fns: FunctionCollection) =
+      funcId.IdentifyMore [| covering[0UL]; fns[0x20UL] |]
+    CollectionAssert.AreEqual(Array.empty<Addr>, identifyWith covering)
+    CollectionAssert.AreEqual([| 0x10UL |], identifyWith other)
+
+  [<TestMethod>]
+  member _.``Code past padding starts a chain of functions round by round``() =
+    (* ret; int3 x 15, and at 0x10, 0x20 and 0x30 mov eax, n; ret, each but
+       the last followed by int3 x 10. Each function comes to light only in
+       the round after the one before it is built. *)
+    let padding = String.replicate 10 "cc"
+    let code =
+      "c3" + String.replicate 15 "cc" + "b801000000c3" + padding
+      + "b802000000c3" + padding + "b803000000c3"
+      |> ByteArray.ofHexString
+    let fns = brewX86Uncovered code
+    let expected = [| 0x0UL; 0x10UL; 0x20UL; 0x30UL |]
+    CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
+
+  [<TestMethod>]
+  member _.``The strategy is asked to post-process once rounds find none``() =
+    (* The chain above: the strategy is asked for the functions to build once
+       every builder is done only after the identification finds no more, by
+       when each of the four functions has a builder, rather than in every
+       round, as asking hands it every builder. *)
+    let padding = String.replicate 10 "cc"
+    let code =
+      "c3" + String.replicate 15 "cc" + "b801000000c3" + padding
+      + "b802000000c3" + padding + "b803000000c3"
+      |> ByteArray.ofHexString
+    let hdl = BinHandle.LoadRawImage(code, ISA "x86")
+    let funcId =
+      IntelFunctionIdentification(hdl, ExceptionInfo hdl)
+      :> IFunctionIdentifiable
+    let counts = ConcurrentQueue<int>()
+    BinaryBrew(hdl, funcId, notingStrategy counts) |> ignore
+    CollectionAssert.AreEqual([| 4 |], counts.ToArray())
+
+  [<TestMethod>]
+  member _.``A round of the new functions finds what a round of all finds``() =
+    (* ret; int3 x 15; mov eax, 1; ret; int3 x 10; mov eax, 2; ret. A round
+       that goes through the function at 0x10 alone, once one has gone
+       through the one at zero, finds where the next function starts, as one
+       that goes through both does. *)
+    let padding = String.replicate 10 "cc"
+    let code =
+      "c3" + String.replicate 15 "cc" + "b801000000c3" + padding
+      + "b802000000c3"
+      |> ByteArray.ofHexString
+    let hdl = BinHandle.LoadRawImage(code, ISA "x86")
+    let newFuncId () = IntelFunctionIdentification(hdl, ExceptionInfo hdl)
+    let funcId = newFuncId () :> IFunctionIdentifiable
+    let fns = BinaryBrew(hdl, funcId, CFGRecovery()).Functions
+    let cumulative = newFuncId () :> ICumulativeFunctionIdentifiable
+    cumulative.IdentifyMore [| fns[0UL] |] |> ignore
+    let sinceLast = cumulative.IdentifyMoreSince [| fns[0x10UL] |]
+    let full = newFuncId () :> IIncrementalFunctionIdentifiable
+    let all = full.IdentifyMore [| fns[0UL]; fns[0x10UL] |]
+    let found = Array.toList sinceLast, Array.toList all
+    Assert.AreEqual<Addr list * Addr list>(([ 0x20UL ], [ 0x20UL ]), found)
 
   [<TestMethod>]
   member _.``An ELF image whose frames cover its code keeps its own``() =
@@ -930,6 +1519,19 @@ type BinaryBrewTests() =
        the stack as EAX says. *)
     let code = ByteArray.ofHexString "b800100000e81600000081c400100000c3"
     let fns = brewX86WithHelper code chkstk
+    let expected = NotNoRet, 0, true
+    Assert.AreEqual<NonReturningStatus * int * bool>(expected,
+                                                     summarizeCall fns[0UL] 5UL)
+
+  /// Checks that the evaluation of the paths to a return whose target its
+  /// block cannot tell takes an instruction that the lifter gives as an
+  /// application, here pclmulqdq xmm0, xmm1, 0 ahead of _chkstk, for one that
+  /// leaves its destination unknown.
+  [<TestMethod>]
+  member _.``BinaryBrew goes on past _chkstk past an application``() =
+    let code = ByteArray.ofHexString "b800100000e81600000081c400100000c3"
+    let pclmulqdq = ByteArray.ofHexString "660f3a44c100"
+    let fns = brewX86WithHelper code (Array.append pclmulqdq chkstk)
     let expected = NotNoRet, 0, true
     Assert.AreEqual<NonReturningStatus * int * bool>(expected,
                                                      summarizeCall fns[0UL] 5UL)
@@ -1163,6 +1765,32 @@ type BinaryBrewTests() =
     let actual = builders |> Array.map (fun b -> b.CalleeInfo) |> Array.toList
     Assert.AreNotEqual<int>(0, builders.Length)
     Assert.AreEqual<CalleeInfo list>(expected, actual)
+
+  [<TestMethod>]
+  member _.``Recovery Starts Each Analysis From The Current Graph``() =
+    let bytes = readZippedBinary "elf_x64_iplt"
+    let brew = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64"))
+    let ctx =
+      brew.Builders.Values
+      |> Array.find (fun b ->
+        b.BuilderState = Finished && not b.IsExternal
+        && brew.Builders[b.EntryPoint].Context.CFG.VertexCount > 0)
+      |> fun b -> brew.Builders[b.EntryPoint].Context
+    let vs = ctx.CFG.Vertices
+    let cp = ctx.CP
+    let uva = ctx.UVA
+    ctx.ReleaseRecoveryState()
+    ctx.MarkAnalysisPending vs[0]
+    Assert.AreEqual<int>(0, Seq.length cp.State.PendingVertices)
+    Assert.AreEqual<int>(0, Seq.length uva.State.PendingVertices)
+    Assert.AreSame(cp, ctx.CP)
+    Assert.AreEqual<int>(vs.Length, Seq.length cp.State.PendingVertices)
+    Assert.AreEqual<int>(0, Seq.length uva.State.PendingVertices)
+    cp.State.ClearPendingVertices()
+    ctx.MarkAnalysisPending vs[0]
+    Assert.AreEqual<int>(1, Seq.length cp.State.PendingVertices)
+    Assert.AreSame(uva, ctx.UVA)
+    Assert.AreEqual<int>(vs.Length, Seq.length uva.State.PendingVertices)
 
   /// Intel code keeps every stack slot across calls, so the recovery neither
   /// summarizes what a function writes through the pointers it gets nor lets

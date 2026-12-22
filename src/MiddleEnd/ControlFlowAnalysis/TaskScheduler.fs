@@ -28,6 +28,17 @@ open System.Collections.Generic
 open B2R2
 open B2R2.MiddleEnd.ControlFlowGraph
 
+/// Represents whether every builder has finished, which tells the task manager
+/// whether the recovery may end.
+type internal TerminationStatus<'FnCtx, 'GlCtx> =
+  /// Everything is finished and there's no forcefully terminated builders.
+  | AllDone
+  /// Everything is finished, but there are some builders that are forcefully
+  /// terminated, which need to be reanalyzed.
+  | ForceTerminated of ICFGBuildable<'FnCtx, 'GlCtx>[]
+  /// Not all builders are finished.
+  | YetDone
+
 /// Represents the scheduler at the heart of the task manager, which runs on an
 /// agent of its own. It handles every command that the builders post to the
 /// manager, hands the builders to build to the task workers, keeps track of
@@ -61,6 +72,13 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   /// such a function.
   let mutable isIdentifying = Option.isSome identification
 
+  /// The identification as one that reads each function as soon as it is
+  /// built, if it is one.
+  let eagerIdentification =
+    match identification with
+    | Some(:? IEagerFunctionIdentifiable as eager) -> Some eager
+    | _ -> None
+
   /// Functions with a jump table that finished while gap analysis waited.
   let functionsAwaitingGaps = HashSet<Addr>()
 
@@ -78,10 +96,56 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   /// after all.
   let refutedEntries = HashSet<Addr>()
 
+  /// The builders that may have yet to finish or fail, which the check for the
+  /// end of the recovery reads instead of every builder: those that have left
+  /// either state since the check last found them there.
+  let unsettled = HashSet<Addr>()
+
+  /// What has changed among the builders since the last revision.
+  let changesSinceRevision = BuilderChanges()
+
+  /// What has changed among the builders since the last identification.
+  let changesSinceIdentification = BuilderChanges()
+
+  /// The functions whose revision reads the builder at each address, which a
+  /// revision after the recovery has only built functions anew reads to go
+  /// through only those that read where the new functions start. None until
+  /// a revision of every function makes it, and again once the recovery has
+  /// changed more than it noted.
+  let mutable revisionWatchers: RevisionWatchers option = None
+
+  /// Whether the revising strategy names what the revision of each function
+  /// reads, as far as the recovery has asked it.
+  let mutable revisesSelectively = true
+
   let mutable msgbox: Agent<TaskManagerCommand<'FnCtx, 'GlCtx>> | null = null
+
+  /// Notes that the given builder leaves its state, for the check for the end
+  /// of the recovery and for the next revision and identification.
+  let noteChange (builder: ICFGBuildable<_, _>) =
+    unsettled.Add builder.EntryPoint |> ignore
+    changesSinceRevision.Note builder
+    changesSinceIdentification.Note builder
+
+  /// Notes that a guess has been given up or brought back, which changes what
+  /// the manager tells of its address beyond what any builder state tells.
+  let noteGuessChange () =
+    changesSinceRevision.Spoil()
+    changesSinceIdentification.Spoil()
+
+  /// Makes the given finished builder build its function on from what it has.
+  let reInitialize (builder: ICFGBuildable<_, _>) =
+    noteChange builder
+    builder.ReInitialize()
+
+  /// Takes the given builder for one that builds no function.
+  let invalidate (builder: ICFGBuildable<_, _>) =
+    noteChange builder
+    builder.Invalidate()
 
   let assignCFGBuildingTaskNow (builder: ICFGBuildable<_, _>) =
     workingSet.Add builder.EntryPoint |> ignore
+    noteChange builder
     builder.Authorize()
     taskStream.Post <| BuildCFG builder
 
@@ -126,6 +190,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   let resetBuilder (builder: ICFGBuildable<_, _>) =
     dependenceMap.RemoveCallEdgesFrom builder.EntryPoint
     delayedRequests.Remove builder.EntryPoint |> ignore
+    noteChange builder
     builder.Reset strategy
 
   /// Restarts the builder, i.e., resets and reschedules it.
@@ -202,7 +267,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
 #endif
     let tempCallers = dependenceMap.RemoveTemporary fnAddr
     let confirmedCallers = dependenceMap.RemoveConfirmed fnAddr
-    builder.Invalidate()
+    invalidate builder
     builders.Retire fnAddr
     guessedEntries.Remove fnAddr |> ignore
     identifiedGuesses.Remove fnAddr |> ignore
@@ -224,7 +289,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       let tempCallers = dependenceMap.RemoveTemporary fnAddr
       let confirmedCallers = dependenceMap.RemoveConfirmed fnAddr
       let callers = Array.append tempCallers confirmedCallers
-      builder.Invalidate() (* the builder will stop later *)
+      invalidate builder (* the builder will stop later *)
       for callerFnAddr in callers do invalidateBuilder builders[callerFnAddr]
 
   /// Rolls back a builder that was performing a gap analysis, adding the gap
@@ -255,7 +320,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   let refuteEntry addr =
     match builders.TryGetBuilder addr with
     | Ok builder when guessedEntries.Contains addr ->
-      refutedEntries.Add addr |> ignore
+      if refutedEntries.Add addr then noteGuessChange () else ()
       if builder.BuilderState <> InProgress then giveUpGuess builders[addr]
       else ()
     | Ok _ ->
@@ -291,6 +356,16 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     done
     if isAllStopped then Ok tuples else Error ErrorCase.ItemNotFound
 
+  /// Checks if the function of the given builder reaches a return in the code
+  /// that it has built so far.
+  let reachesReturn (builder: ICFGBuildable<_, _>) =
+    let ctx = builder.Context
+    LowUIRCFG.findOwnVertices ctx.CFG
+    |> Array.exists (fun v ->
+      let bbl = v.VData.Internals
+      if bbl.IsAbstract then bbl.AbstractContent.ReturningStatus = NotNoRet
+      else ctx.Returns bbl)
+
   /// Forcefully completes the target builder by under-approximating it as a
   /// "non-returning" function.
   let forceFinish (targetBuilder: ICFGBuildable<_, _>) =
@@ -310,6 +385,18 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     dependenceMap.Confirm calleeAddr
     |> Array.filter (not << isFinished)
     |> Array.iter (notifySuccessToCaller calleeAddr calleeInfo)
+
+  /// Forcefully completes the builder of a guess, taking it to return if its
+  /// code reaches a return so far, as reachesReturn tells, where forceFinish
+  /// would take it to return nowhere, and so the jumps that call it as their
+  /// tail to lead nowhere either.
+  let forceFinishGuess (builder: ICFGBuildable<_, _>) =
+    let ctx = builder.Context
+    if ctx.NonReturningStatus = UnknownNoRet && reachesReturn builder then
+      ctx.NonReturningStatus <- NotNoRet
+    else
+      ()
+    forceFinish builder
 
   let checkAndResolveCyclicDependencies () =
     let deps = dependenceMap.GetCyclicDependencies()
@@ -333,10 +420,13 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       |> Seq.iter (fun cycleAddrs ->
         match getAllStoppedCycle cycleAddrs with
         | Ok deps ->
-          (* A guess gives way first, as forcing a function to finish takes
-             for granted what a guess is yet to show. *)
-          match Array.tryFind guessedEntries.Contains cycleAddrs with
-          | Some addr -> refuteEntry addr
+          (* A guess is forced to finish first, rather than given up, as
+             recursion ties a function that a jump calls as its tail to the
+             jump as often as a wrong guess does. Jumps alone call a guess,
+             so its forced status cuts no code of theirs, and it is still a
+             guess, built again once every builder is done. *)
+          match Array.tryFind (fst >> guessedEntries.Contains) deps with
+          | Some(_, guess) -> forceFinishGuess guess
           | None -> strategy.OnCyclicDependency deps |> forceFinish
         | Error _ ->
 #if CFGDEBUG
@@ -353,6 +443,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     | Ok builder when refutedEntries.Contains addr ->
       if builder.BuilderState = Invalid then
         refutedEntries.Remove addr |> ignore
+        noteGuessChange ()
         builders.Revive addr
         resetBuilder builders[addr]
       else
@@ -386,32 +477,63 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
         true
 
   /// Asks the identification for the functions that it guesses in the given
-  /// functions besides those that it finds, if it guesses any.
-  let guessMore (identification: IIncrementalFunctionIdentifiable) recovered =
-    match identification with
-    | :? IGuessingFunctionIdentifiable as guessing ->
-      guessing.GuessMore recovered
-      |> Array.map builders.RegisterEntry
-      |> Array.distinct
-      |> Array.filter isGuessToBuild
-    | _ ->
-      [||]
+  /// functions besides those that it finds.
+  let guessMore (guessing: IGuessingFunctionIdentifiable) recovered =
+    guessing.GuessMore recovered
+    |> Array.map builders.RegisterEntry
+    |> Array.distinct
+    |> Array.filter isGuessToBuild
+
+  /// Keeps the functions that the identification finds at the given addresses
+  /// that no builder starts at yet: a function that is built or failed to be
+  /// needs no second start.
+  let keepToBuild found =
+    found
+    |> Array.map builders.RegisterEntry
+    |> Array.distinct
+    |> Array.filter isToBuild
+
+  /// Returns the function of every builder that has finished. The builders are
+  /// gone through, and each makes its function, in parallel, as no builder
+  /// runs once every one is done.
+  let collectRecovered () =
+    builders.Values
+    |> ParallelArray.choose (fun builder ->
+      if builder.BuilderState = Finished then ValueSome(builder.ToFunction())
+      else ValueNone)
+
+  /// Tells whether the builder at the given address, which was finished or not
+  /// as the change tells, built its function anew since: it was not finished,
+  /// and is now.
+  let isAddition (struct (addr, wasFinished)) =
+    match builders.TryGetBuilder addr with
+    | Ok builder -> not wasFinished && builder.BuilderState = Finished
+    | Error _ -> false
+
+  /// Returns the functions of the builders that the given changes name, in the
+  /// order of their entries.
+  let collectAdded (changes: struct (Addr * bool)[]) =
+    changes
+    |> Array.map (fun struct (addr, _) -> addr)
+    |> Array.sort
+    |> Array.map (fun addr -> builders[addr].ToFunction())
 
   /// Asks the identification for more functions in what has been built,
-  /// keeping those that no builder starts at yet: a function that is built or
-  /// failed to be needs no second start. The functions that it only guesses
-  /// follow.
+  /// keeping those that no builder starts at yet, and those that it guesses
+  /// after them. An identification that keeps what it has gone through goes
+  /// through only the functions that the recovery has built anew since the
+  /// last time, as long as building them is all that has changed since.
   let identifyMore (identification: IIncrementalFunctionIdentifiable) =
-    let recovered =
-      builders.Values
-      |> Array.filter (fun builder -> builder.BuilderState = Finished)
-      |> Array.map (fun builder -> builder.ToFunction())
-    let found =
-      identification.IdentifyMore recovered
-      |> Array.map builders.RegisterEntry
-      |> Array.distinct
-      |> Array.filter isToBuild
-    Array.append found (guessMore identification recovered)
+    match identification, changesSinceIdentification.TryTake() with
+    | :? IGuessingFunctionIdentifiable as guessing, _ ->
+      let recovered = collectRecovered ()
+      let found = keepToBuild (guessing.IdentifyMore recovered)
+      Array.append found (guessMore guessing recovered)
+    | :? ICumulativeFunctionIdentifiable as cumulative, Some changes
+      when Array.forall isAddition changes ->
+      keepToBuild (cumulative.IdentifyMoreSince(collectAdded changes))
+    | _ ->
+      keepToBuild (identification.IdentifyMore(collectRecovered ()))
 
   /// Tells whether building the function at the given address starts anything:
   /// its builder is yet to be built, or the table may make one there. A
@@ -426,18 +548,25 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     | Error _ ->
       not builders.IsClosed
 
+  /// Finds the functions that the strategy asks to build once every builder is
+  /// done, as far as building them starts anything.
+  let findPostProcessingCandidates () =
+    strategy.FindCandidatesForPostProcessing builders.Values
+    |> Array.filter startsBuilding
+
   /// Finds the functions to build once every builder is done: those that the
-  /// strategy asks for and, while it identifies, those that the identification
-  /// finds, as far as building them starts anything.
+  /// identification finds while it identifies, or else those that the
+  /// strategy asks for. Asking the strategy hands it every builder, which a
+  /// big binary would copy in every round, so the strategy waits until the
+  /// identification finds no more, as gap analysis does.
   let findMoreCandidates () =
-    let candidates =
-      strategy.FindCandidatesForPostProcessing builders.Values
-      |> Array.filter startsBuilding
     match identification with
     | Some identification when isIdentifying ->
-      Array.append candidates (identifyMore identification)
+      match identifyMore identification with
+      | [||] -> findPostProcessingCandidates ()
+      | found -> found
     | _ ->
-      candidates
+      findPostProcessingCandidates ()
 
   /// Finds the first gap of the function that is worth analyzing, if any. Only
   /// a function with a jump table has one, as its table may reach code that
@@ -470,7 +599,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     else
       match tryFindGap builder with
       | Some gap ->
-        builder.ReInitialize()
+        reInitialize builder
         startGapAnalysis builder gap
         scheduleCFGBuilding addr
         true
@@ -511,22 +640,178 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
         member _.GetGlobalContext accessor = accessor globalCtx
         member _.UpdateGlobalContext _ = invalidOp changes }
 
-  /// Finds the functions that the given strategy revises, letting the contexts
-  /// of the builders ask the manager through the channel that answers right
-  /// away, and giving them back their own afterwards.
-  let findRevised (revising: ICFGRevisingStrategy<'FnCtx, 'GlCtx>) =
-    let contexts =
-      builders.Values
-      |> Array.choose (function
-        | :? ICFGBuildable<'FnCtx, 'GlCtx> as built -> Some built.Context
-        | _ -> None)
-    let channels = contexts |> Array.map _.ManagerChannel
-    for ctx in contexts do ctx.ManagerChannel <- revisingChannel
+  /// Lets the given context ask the manager through the channel that answers
+  /// right away, returning the channel that it had.
+  let lendRevisingChannel (ctx: CFGBuildingContext<'FnCtx, 'GlCtx>) =
+    let own = ctx.ManagerChannel
+    ctx.ManagerChannel <- revisingChannel
+    own
+
+  /// Lets the contexts of the given builders ask the manager through the
+  /// channel that answers right away while the given function runs, giving
+  /// them back their own afterwards. The contexts are gone through in
+  /// parallel, as no builder runs then, while going through those of every
+  /// function one after another takes long, as they lie all over the heap.
+  let withRevisingChannel (built: ICFGBuildable<'FnCtx, 'GlCtx>[]) revise =
+    let channels =
+      built |> ParallelArray.map (fun b -> lendRevisingChannel b.Context)
     try
-      revising.FindFunctionsToRebuild builders.Values
+      revise ()
     finally
-      Array.iter2 (fun (ctx: CFGBuildingContext<_, _>) channel ->
-        ctx.ManagerChannel <- channel) contexts channels
+      built
+      |> ParallelArray.iteri (fun i b ->
+        b.Context.ManagerChannel <- channels[i])
+
+  /// Returns the addresses of the builders that revising the function of the
+  /// given builder reads, as the given strategy names them, or none for a
+  /// builder that has not finished, which revises nothing.
+  let tryFindInputs (selective: ICFGSelectiveRevisingStrategy<_, _>) b =
+    if (b: ICFGBuildable<'FnCtx, 'GlCtx>).BuilderState = Finished then
+      selective.TryFindRevisionInputs b
+    else
+      Some [||]
+
+  /// Makes the watchers of what revising the function of each of the given
+  /// builders reads, if the given strategy names it for each.
+  let tryMakeWatchers selective (built: ICFGBuildable<'FnCtx, 'GlCtx>[]) =
+    let inputs = built |> ParallelArray.map (tryFindInputs selective)
+    if inputs |> Array.forall Option.isSome then
+      built
+      |> Array.mapi (fun i b ->
+        let entry = b.EntryPoint
+        inputs[i].Value |> Array.map (fun input -> struct (input, entry)))
+      |> Array.concat
+      |> RevisionWatchers.Create
+      |> Some
+    else
+      None
+
+  /// Notes in the given watchers what revising the function of the builder at
+  /// the given address reads, telling whether the given strategy names it.
+  /// An external function revises nothing.
+  let watch selective (watchers: RevisionWatchers) addr =
+    match builders.TryGetBuilder addr with
+    | Ok(:? ICFGBuildable<'FnCtx, 'GlCtx> as built) ->
+      match tryFindInputs selective built with
+      | Some inputs ->
+        for input in inputs do watchers.Add(input, addr) done
+        true
+      | None ->
+        false
+    | _ ->
+      true
+
+  /// Notes in the given watchers what revising the functions of the builders
+  /// at the given addresses reads, telling whether the given strategy names
+  /// it for each.
+  let watchAll selective watchers addrs =
+    Array.forall (watch selective watchers) addrs
+
+  /// Gives up revising only some functions, as the strategy does not name what
+  /// revising each function reads.
+  let stopRevisingSelectively () =
+    revisesSelectively <- false
+    revisionWatchers <- None
+
+  /// Keeps the watchers up to date with the builders that the given changes
+  /// name once every function has been revised: makes them once building
+  /// functions anew is all that has changed since the last revision, as more
+  /// revisions that go through only some functions may follow, or notes in
+  /// them what the changed functions read. They go once the changes do not
+  /// hold all that has changed.
+  let updateWatchers (revising: ICFGRevisingStrategy<_, _>) built changes =
+    match revising, changes, revisionWatchers with
+    | :? ICFGSelectiveRevisingStrategy<'FnCtx, 'GlCtx> as selective,
+      Some changes,
+      Some watchers ->
+      let addrs = changes |> Array.map (fun struct (addr, _) -> addr)
+      if watchAll selective watchers addrs then ()
+      else stopRevisingSelectively ()
+    | :? ICFGSelectiveRevisingStrategy<'FnCtx, 'GlCtx> as selective,
+      Some changes,
+      None when revisesSelectively && Array.forall isAddition changes ->
+      match tryMakeWatchers selective built with
+      | Some watchers -> revisionWatchers <- Some watchers
+      | None -> stopRevisingSelectively ()
+    | _, None, _ ->
+      revisionWatchers <- None
+    | _ ->
+      ()
+
+  /// Finds the functions that the given strategy revises among every builder,
+  /// and keeps the watchers up to date with the given changes.
+  let reviseAll (revising: ICFGRevisingStrategy<'FnCtx, 'GlCtx>) changes =
+    let values = builders.Values
+    let built =
+      values
+      |> ParallelArray.choose (function
+        | :? ICFGBuildable<'FnCtx, 'GlCtx> as built -> ValueSome built
+        | _ -> ValueNone)
+    withRevisingChannel built (fun () ->
+      let addrs = revising.FindFunctionsToRebuild values
+      updateWatchers revising built changes
+      addrs)
+
+  /// Returns the builder at the given address, if it has finished building a
+  /// function of the binary.
+  let tryGetFinished addr =
+    match builders.TryGetBuilder addr with
+    | Ok(:? ICFGBuildable<'FnCtx, 'GlCtx> as built)
+      when built.BuilderState = Finished ->
+      Some built
+    | _ ->
+      None
+
+  /// Returns the builders of the functions whose revision may tell otherwise
+  /// once the functions at the given addresses have been built anew: those
+  /// functions, those right before them, whose next function they are, and
+  /// those that read where they start, in the order of their entries.
+  let findAffected (watchers: RevisionWatchers) addrs =
+    addrs
+    |> Array.collect (fun addr ->
+      let preceding = builders.TryFindPrecedingEntry addr |> Option.toArray
+      Array.concat [ [| addr |]; preceding; watchers.Find addr ])
+    |> Array.distinct
+    |> Array.sort
+    |> Array.choose tryGetFinished
+
+  /// Finds the functions that the given strategy revises once building the
+  /// functions at the given addresses anew is all that has changed since the
+  /// last revision, going through only those whose revision may tell
+  /// otherwise, and noting what the new ones read. Every function is gone
+  /// through instead if the strategy does not name what a new one reads.
+  let reviseSome selective watchers addrs =
+    let affected = findAffected watchers addrs
+    let found =
+      withRevisingChannel affected (fun () ->
+        if watchAll selective watchers addrs then
+          affected
+          |> Array.map (fun built -> built :> IFunctionBuilder)
+          |> selective.FindFunctionsToRebuild
+          |> Some
+        else
+          None)
+    match found with
+    | Some revised ->
+      revised
+    | None ->
+      stopRevisingSelectively ()
+      reviseAll (selective :> ICFGRevisingStrategy<_, _>) None
+
+  /// Finds the functions that the given strategy revises: only those whose
+  /// revision what has changed since the last revision may tell otherwise, if
+  /// building functions anew is all that has changed and the strategy names
+  /// what revising each function reads, or else every function.
+  let findRevised (revising: ICFGRevisingStrategy<'FnCtx, 'GlCtx>) =
+    match revising, changesSinceRevision.TryTake(), revisionWatchers with
+    | :? ICFGSelectiveRevisingStrategy<'FnCtx, 'GlCtx> as selective,
+      Some changes,
+      Some watchers when Array.forall isAddition changes ->
+      changes
+      |> Array.map (fun struct (addr, _) -> addr)
+      |> reviseSome selective watchers
+    | _, changes, _ ->
+      reviseAll revising changes
 
   /// Builds again the functions that the strategy revises once every builder
   /// is done, telling whether there are any.
@@ -543,15 +828,35 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     | _ ->
       false
 
+  /// Builds the given functions, telling whether there are any.
+  let startBuilding candidates =
+    candidates |> Array.iter (msgbox.Post << StartBuilding)
+    not (Array.isEmpty candidates)
+
+  /// Identifies again once gap analysis is done, if the recovery has built
+  /// anything since the identification stopped, as the code of a gap may lead
+  /// to a function past which only the identification finds one, telling
+  /// whether it found any.
+  let resumeIdentifying () =
+    match identification with
+    | Some identification when not changesSinceIdentification.IsEmpty ->
+      isIdentifying <- true
+      let found = startBuilding (identifyMore identification)
+      isIdentifying <- found
+      found
+    | _ ->
+      false
+
   /// Builds the functions that turn up once every builder is done, or ends the
   /// recovery when none does.
   let buildMoreOrTerminate () =
     match findMoreCandidates () with
     | [||] ->
       if isIdentifying && stopIdentifying () then ()
+      elif not isIdentifying && resumeIdentifying () then ()
       else terminateWorkers ()
     | nextCandidates ->
-      nextCandidates |> Array.iter (msgbox.Post << StartBuilding)
+      startBuilding nextCandidates |> ignore
 
   /// Gives up the guesses that no function calls as its tail any longer, once
   /// every builder is done, as the functions that did were built again since
@@ -570,8 +875,31 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       Array.iter refuteEntry uncalled
       giveUpUncalledGuesses ()
 
+  /// Tells whether the builder at the given address has finished or failed.
+  let isSettled addr =
+    match builders[addr].BuilderState with
+    | Finished | Invalid -> true
+    | _ -> false
+
+  /// Tells whether every builder has finished or failed, or which have been
+  /// forced to finish where every other has, going through only the builders
+  /// that may have left either state since the last time.
+  let getTerminationStatus () =
+    unsettled.RemoveWhere(fun addr -> isSettled addr) |> ignore
+    let isForceFinished addr = builders[addr].BuilderState = ForceFinished
+    if unsettled.Count = 0 then
+      AllDone
+    elif Seq.forall isForceFinished unsettled then
+      unsettled
+      |> Seq.sort
+      |> Seq.map (fun addr -> builders[addr])
+      |> Seq.toArray
+      |> ForceTerminated
+    else
+      YetDone
+
   let terminateIfAllDone () =
-    match builders.GetTerminationStatus() with
+    match getTerminationStatus () with
     | AllDone ->
       giveUpUncalledGuesses ()
       if not (rebuildRevised ()) then buildMoreOrTerminate () else ()
@@ -584,7 +912,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
 #if CFGDEBUG
         dbglog ManagerTid "Restart" $"{builder.EntryPoint:x}"
 #endif
-        builder.ReInitialize()
+        reInitialize builder
         scheduleCFGBuilding builder.EntryPoint)
     | YetDone ->
       checkAndResolveCyclicDependencies ()
@@ -651,7 +979,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       if jumpTables.HasJumpTable caller.EntryPoint then
         restartBuilder caller
       else
-        if isBuilderFinished caller then caller.ReInitialize() else ()
+        if isBuilderFinished caller then reInitialize caller else ()
         caller.Context.ActionQueue.Push(UpdateCallEdges(calleeAddr, calleeInfo))
         scheduleCFGBuilding caller.EntryPoint
     else
@@ -724,7 +1052,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       <| $"{entryPoint:x}, prev: {prevStatus}"
 #endif
       builder.StartVerifying()
-      if consumeDelayedRequests builder then
+      if consumeDelayedRequests builder || analyzeGaps builder then
         (* Recover the previous status in order to detect the change again. *)
         builder.Context.NonReturningStatus <- prevStatus
       else
@@ -827,7 +1155,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       when builder.Activation.IsDeactivated ->
       assert builder.BuilderState.IsFinished
       builder.Activation <- Activated
-      builder.ReInitialize()
+      reInitialize builder
       scheduleCFGBuilding callee
       dependenceMap.AddDependency(caller, callee, true)
     | _ ->
@@ -877,6 +1205,16 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     with e ->
       abort e
 
+  /// Returns the builder of the external function that the given reference
+  /// names, noting it for the next revision if it is new, as a jump to where
+  /// it starts may call it as its tail from then on.
+  let getOrCreateExternalBuilder (reference: ExternalFunctionReference) name =
+    let addr = reference.ReferenceAddress
+    match builders.TryGetBuilder addr with
+    | Ok _ -> ()
+    | Error _ -> changesSinceRevision.NoteNew addr
+    builders.GetOrCreateExternalBuilder(reference, name)
+
   let rec schedule (inbox: IAgentMessageReceivable<_>) =
     while not inbox.IsCancelled do
       match inbox.Receive() with
@@ -908,7 +1246,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
         |> toCalleeStatus
         |> ch.Reply
       | GetExternalCalleeStatus(reference, name, ch) ->
-        builders.GetOrCreateExternalBuilder(reference, name)
+        getOrCreateExternalBuilder reference name
         |> Ok
         |> toCalleeStatus
         |> ch.Reply
@@ -954,3 +1292,22 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
 
   /// Posts a command to the msgbox.
   member _.PostCommand cmd = msgbox.Post cmd
+
+  /// Lets the identification read the function that the given builder has
+  /// built with the given result, if it reads functions as soon as they are
+  /// built, and the builder has built its function while it identifies. The
+  /// worker that built the function calls this on its own thread before it
+  /// reports the result, so that the identification reads the function before
+  /// the manager finalizes the builder, which has its blocks let go of what
+  /// they hold. The identification may end meanwhile, which costs no more than
+  /// a read that no round asks for.
+  member _.ReadBuilt(builder: ICFGBuildable<_, _>, result) =
+    match eagerIdentification, result with
+    | Some eager, (MoveOn | MoveOnButReloadCallers _) when isIdentifying ->
+      (* A resumed builder may still have released blocks. Eager readers
+         expect their statements even if no analysis needed them again. *)
+      for v in builder.Context.CFG.Vertices do
+        if not v.VData.HoldsStatements then v.VData.IR |> ignore else ()
+      eager.ReadBuilt(Function.OfContext builder.Context)
+    | _ ->
+      ()

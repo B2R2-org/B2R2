@@ -84,6 +84,29 @@ type FunctionSummaryTests() =
     CollectionAssert.Contains(names, "ZMM15A")
     CollectionAssert.Contains(names, "ZMM15B")
 
+  /// Checks that the summaries of calls share the statements that they have
+  /// in common, such as those that leave unknown what a callee may modify,
+  /// as a big binary makes millions of calls.
+  [<TestMethod>]
+  member _.``Summaries of calls share the statements they have in common``() =
+    let bytes = readZippedBinary "elf_x64_exec"
+    let hdl = BinHandle.LoadFileBytes(bytes, ISA "x64")
+    let puts =
+      [| for fn in BinaryBrew(hdl).Functions.Sequence do
+           for v in fn.CFG.Vertices do
+             let blk = v.VData.Internals
+             if blk.IsAbstract then
+               for stmt in blk.AbstractContent.Rundown do
+                 match stmt with
+                 | Put _ -> stmt
+                 | _ -> ()
+             else
+               () |]
+    let groups = puts |> Array.groupBy id |> Array.map snd
+    Assert.AreEqual<bool>(true, groups |> Array.exists (fun g -> g.Length > 1))
+    for g in groups do
+      for stmt in g do Assert.AreSame(g[0], stmt)
+
   [<TestMethod>]
   member _.``A call on ARM leaves the stack pointer where it was``() =
     (* BL leaves the return address in LR rather than on the stack, so the

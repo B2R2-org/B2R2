@@ -501,6 +501,33 @@ type DataFlowTests() =
 #endif
 
   [<TestMethod>]
+  member _.``Evaluate only the queried definition and reuse its value``() =
+    (* mov eax, 1; mov ebx, 2; ret *)
+    let code = ByteArray.ofHexString "b801000000bb02000000c3"
+    let brew =
+      Binaries.Binary(code, Architecture.Intel, WordSize.Bit32)
+      |> Binaries.loadOne
+    let cfg = brew.Functions[0UL].CFG
+    let mutable evaluations = []
+    let scheme =
+      { new LowUIRSparseDataFlow.IScheme<ConstantDomain.Lattice> with
+          member _.GetBaseCase _ = ConstantDomain.NotAConst
+          member _.EvalExpr(pp, _) =
+            evaluations <- pp :: evaluations
+            ConstantDomain.NotAConst }
+    let lattice = ConstantDomain.createLattice ()
+    let state =
+      LowUIRSparseDataFlow.State(brew.BinHandle, lattice, scheme, true)
+    for v in cfg.Vertices do state.MarkVertexAsPending v
+    LowUIRSparseDataFlow.compute cfg state |> ignore
+    Assert.AreEqual<ProgramPoint list>([], evaluations)
+    let vp = irReg 0x5UL 1 Register.EBX
+    Assert.AreEqual(ConstantDomain.NotAConst, state.GetAbsValue vp)
+    LowUIRSparseDataFlow.compute cfg state |> ignore
+    Assert.AreEqual(ConstantDomain.NotAConst, state.GetAbsValue vp)
+    Assert.AreEqual<ProgramPoint list>([ vp.ProgramPoint ], evaluations)
+
+  [<TestMethod>]
   member _.``Constant Propagation Test 3``() =
     let brew = Binaries.loadOne Binaries.sample9
     let cfg = brew.Functions[0UL].CFG
@@ -642,6 +669,28 @@ type DataFlowTests() =
     Assert.AreEqual<ConstantDomain.Lattice>(ConstantDomain.NotAConst, v0)
     Assert.AreEqual<ConstantDomain.Lattice>(mkConst 2u 32<rt>, v1)
 
+  /// Checks that a released state holds no statement, and that it gives what
+  /// it gave before once every vertex is pending again, as CFG recovery brings
+  /// back the state of a function that it released. What the callee writes
+  /// rests on the facts of the stack that the vertices note when pending.
+  [<TestMethod>]
+  member _.``Constant Propagation computes again after a release``() =
+    let callee =
+      [ "03e00008" (* jr ra *)
+        "a0800000" (* sb zero, 0(a0) *) ]
+    let brew = loadCallWithSlotAddress callee
+    let cfg = brew.Functions[0x400000UL].CFG
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    let dfa = cp :> IDataFlowComputable<_, _, _>
+    dfa.Compute cfg |> ignore
+    cp.State.Release()
+    Assert.AreEqual<int>(0, cp.State.StmtOfBBLs.Count)
+    for v in cfg.Vertices do cp.State.MarkVertexAsPending v
+    dfa.Compute cfg |> ignore
+    let v0, v1 = readSlotsAfterCall cp.State
+    Assert.AreEqual<ConstantDomain.Lattice>(ConstantDomain.NotAConst, v0)
+    Assert.AreEqual<ConstantDomain.Lattice>(mkConst 2u 32<rt>, v1)
+
   /// A slot stays as it was across a callee that writes nothing through the
   /// address of the slot.
   [<TestMethod>]
@@ -757,6 +806,37 @@ type DataFlowTests() =
     let pp = ProgramPoint(0x40000cUL, 1)
     let loaded = state.GetAbsValue { ProgramPoint = pp; VarKind = Regular v0 }
     Assert.AreEqual<ConstantDomain.Lattice>(ConstantDomain.NotAConst, loaded)
+
+  [<TestMethod>]
+  member _.``Evaluate a frame pointer definition only on demand``() =
+    (* mov ebp, ebx; mov ecx, ebp; ret *)
+    let code = ByteArray.ofHexString "89dd89e9c3"
+    let brew =
+      Binaries.Binary(code, Architecture.Intel, WordSize.Bit32)
+      |> Binaries.loadOne
+    let cfg = brew.Functions[0UL].CFG
+    let value = BitVector(42u, 32<rt>)
+    let mutable reads = 0
+    let provider =
+      { new IRegisterInitialValueProvider with
+          member _.TryGetInitialValue rid =
+            if rid = Register.toRegID Register.EBX then
+              reads <- reads + 1
+              Some value
+            else
+              None }
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices, provider)
+    let compute () =
+      (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+    let ebp = Register.toRegID Register.EBP
+    let reg = brew.BinHandle.RegisterFactory.GetRegVar ebp
+    let query () = cp.State.EvaluateAddressExpr(ProgramPoint(2UL, 1), reg)
+    compute ()
+    Assert.AreEqual(0, reads)
+    Assert.AreEqual(AddressDomain.Offset value, query ())
+    compute ()
+    Assert.AreEqual(AddressDomain.Offset value, query ())
+    Assert.AreEqual(1, reads)
 
   /// What a register holds on entry is no known address, so a register that
   /// holds either that or the address of a slot holds no known one, and the
@@ -1102,6 +1182,44 @@ type DataFlowTests() =
     Assert.AreEqual<bool>(true, state.UseDefMap.ContainsKey slot)
     Assert.AreEqual<bool>(true, hasPhi ())
     Assert.AreEqual<bool>(true, state.SSAVarToVp.ContainsKey independent)
+
+  [<TestMethod>]
+  member _.``Demanded stack loads follow a bypass through a loop``() =
+    let hdl, cfg, at = stackProbe ()
+    let entry, exit = at 0UL, at 0x18UL
+    let join = at 0x33UL
+    cfg.AddEdge(join, at 0x2BUL, InterJmpEdge)
+    let cp = ConstantPropagation(hdl, cfg.Vertices)
+    cp.State.TracksCallClobbers <- false
+    let compute (analysis: ConstantPropagation) =
+      (analysis :> IDataFlowComputable<_, _, _>).Compute cfg
+    let reload = irReg 0x23UL 1 Register.EBX
+    let load = irReg 0x33UL 1 Register.ESI
+    let check order =
+      cp.State.MarkVertexAsPending exit
+      let state = compute cp
+      let fresh = ConstantPropagation(hdl, cfg.Vertices)
+      fresh.State.TracksCallClobbers <- false
+      fresh.State.UseDefMap |> ignore
+      let expected = compute fresh
+      for vp in order do
+        Assert.AreEqual<ConstantDomain.Lattice>(expected.GetAbsValue vp,
+                                                state.GetAbsValue vp)
+    check [ load; reload ]
+    for _ in 1..2 do
+      cfg.AddEdge(entry, exit, InterJmpEdge)
+      check [ reload; load ]
+      cfg.RemoveEdge(cfg.FindEdge(entry, exit))
+      check [ load; reload ]
+    (* The synthetic back edge carries the stack change of the return.
+       Once removed, both loads read the saved constant again. *)
+    cfg.RemoveEdge(cfg.FindEdge(join, at 0x2BUL))
+    cp.State.MarkVertexAsPending(at 0x2BUL)
+    check [ load; reload ]
+    let value = cp.State.GetAbsValue load
+    Assert.AreEqual<ConstantDomain.Lattice>(mkConst 42u 32<rt>, value)
+    let slot = irStk 0x33UL 1 (-0x1c000 + 4)
+    Assert.AreEqual<bool>(true, cp.State.UseDefMap.ContainsKey slot)
 
   [<TestMethod>]
   member _.``Repeated pi changes agree with fresh analysis at a loop``() =
@@ -1584,7 +1702,267 @@ type DataFlowTests() =
     Assert.AreEqual<ConstantDomain.Lattice>(ConstantDomain.NotAConst, ecx)
 
   [<TestMethod>]
-  member _.``Sparse Data Flow reads late past a definition that left``() =
+  member _.``A queried join follows a late back edge and its removal``() =
+    let brew =
+      [ "b901000000" (* 00: mov ecx, 1 *)
+        "b902000000" (* 05: mov ecx, 2 *)
+        "85ff" (* 0a: test edi, edi *)
+        "75f7" (* 0c: jne 5 *)
+        "c3" ]
+      |> String.concat ""
+      |> Binaries.loadX64
+    let cfg = brew.Functions[0UL].CFG
+    let loop = cfg.FindVertexBy(fun v -> v.VData.Internals.PPoint.Address = 5UL)
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    let state = cp.State
+    state.TracksCallClobbers <- false
+    (* No statement reads RCX. Only the query requests this join. *)
+    let phi = irReg 5UL 0 Register.RCX
+    let check count =
+      state.MarkVertexAsPending loop
+      (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+      let defs = state.TryGetPhiOperands phi |> Option.defaultValue [||]
+      Assert.AreEqual<int>(count, defs.Length)
+    let label = cfg.FindEdge(loop, loop).Label
+    cfg.RemoveEdge(cfg.FindEdge(loop, loop))
+    check 0
+    let entry = state.GetSSAVar(irReg 0UL 1 Register.RCX)
+    for _ in 1..2 do
+      cfg.AddEdge(loop, loop, label)
+      check 2
+      let old = state.GetSSAVar phi
+      cfg.RemoveEdge(cfg.FindEdge(loop, loop))
+      check 0
+      Assert.AreEqual<bool>(false, state.SSAVarToVp.ContainsKey old)
+      Assert.AreEqual<bool>(true, state.SSAVarToVp.ContainsKey entry)
+
+  [<TestMethod>]
+  member _.``Enumerating uses skips unread joins until queried``() =
+    let brew = Binaries.loadX64 "b901000000b90200000085ff75f7c3"
+    let cfg = brew.Functions[0UL].CFG
+    let loop = cfg.FindVertexBy(fun v -> v.VData.Internals.PPoint.Address = 5UL)
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    let state = cp.State
+    state.TracksCallClobbers <- false
+    state.UseDefMap |> ignore
+    (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+    let phi = irReg 5UL 0 Register.RCX
+    let entry = irReg 0UL 1 Register.RCX
+    let uses = state.DefUseMap
+    let phis = state.PhiInfos
+    let hasPhi () =
+      phis.ContainsKey loop && phis[loop].ContainsKey phi.VarKind
+    Assert.AreEqual<bool>(false, hasPhi ())
+    Assert.AreEqual<bool>(false, uses[entry].Contains phi)
+    Assert.AreEqual<bool>(true, state.TryGetPhiOperands(phi).IsSome)
+    Assert.AreEqual<bool>(true, hasPhi ())
+    Assert.AreEqual<bool>(true, uses[entry].Contains phi)
+
+  [<TestMethod>]
+  member _.``Block maps share straight edges and merge used definitions``() =
+    let code = "b90100000085ff7407ba02000000eb05ba0300000089d0c3"
+    let brew = Binaries.loadX64 code
+    let cfg = brew.Functions[0UL].CFG
+    let block addr =
+      cfg.FindVertexBy(fun v -> v.VData.Internals.PPoint.Address = addr)
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    let state = cp.State
+    state.TracksCallClobbers <- false
+    (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+    let uses = state.DefUseMap
+    let ins = state.PerVertexIncomingDefs
+    let outs = state.PerVertexOutgoingDefs
+    let common = irReg 0UL 1 Register.RCX
+    let left = irReg 9UL 1 Register.RDX
+    let phi = irReg 21UL 0 Register.RDX
+    let merged = ins[block 21UL]
+    Assert.AreEqual<VarPoint>(common, merged[common.VarKind])
+    Assert.AreEqual<VarPoint>(phi, merged[phi.VarKind])
+    Assert.AreEqual<bool>(true, uses[left].Contains phi)
+    Assert.AreSame(outs[block 0UL], ins[block 9UL])
+
+  [<TestMethod>]
+  member _.``Block maps skip unread kinds until a direct query``() =
+    let brew = Binaries.loadX64 "b901000000b90200000085ff75f7c3"
+    let cfg = brew.Functions[0UL].CFG
+    let loop = cfg.FindVertexBy(fun v -> v.VData.Internals.PPoint.Address = 5UL)
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    let state = cp.State
+    state.TracksCallClobbers <- false
+    (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+    let ins = state.PerVertexIncomingDefs
+    let phi = irReg 5UL 0 Register.RCX
+    let hasPhi () =
+      let phis = state.PhiInfos
+      phis.ContainsKey loop && phis[loop].ContainsKey phi.VarKind
+    Assert.AreEqual<bool>(false, hasPhi ())
+    Assert.AreEqual<bool>(true, state.TryGetPhiOperands(phi).IsSome)
+    Assert.AreEqual<VarPoint>(phi, ins[loop][phi.VarKind])
+
+  [<TestMethod>]
+  member _.``Mutually recursive phis share their only external definition``() =
+    (* Both loop entries see the same edx from the entry block. *)
+    let code =
+      [ "ba0100000085ff7504" (* mov edx, 1; test edi, edi; jne B *)
+        "85f67504" (* A: test esi, esi; jne exit *)
+        "85c975f8" (* B: test ecx, ecx; jne A *)
+        "89d0ba02000000c3" ] (* exit: mov eax, edx; mov edx, 2; ret *)
+      |> String.concat ""
+    let brew = Binaries.loadX64 code
+    let cfg = brew.Functions[0UL].CFG
+    let block addr =
+      cfg.FindVertexBy(fun v -> v.VData.Internals.PPoint.Address = addr)
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    let entry = irReg 0UL 1 Register.RDX
+    let check expected =
+      cp.State.MarkVertexAsPending(block 13UL)
+      (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+      for addr in [ 9UL; 13UL; 17UL ] do
+        let def = cp.State.TryGetIncomingDef(block addr, entry.VarKind)
+        Assert.AreEqual(Some(expected addr), def)
+    check (fun _ -> entry)
+    (* A second external definition makes both loop phis necessary. *)
+    let a, b, exit = block 9UL, block 13UL, block 17UL
+    cfg.AddEdge(exit, b, cfg.FindEdge(a, b).Label)
+    check (fun addr -> irReg addr 0 Register.RDX)
+    cfg.RemoveEdge(cfg.FindEdge(exit, b))
+    check (fun _ -> entry)
+
+  [<TestMethod>]
+  member _.``Nested phi cycles agree with the block maps``() =
+    (* A merges two definitions and a back edge from C. Within the
+       larger cycle, C and D only forward the value of A. *)
+    let code =
+      [ "ba0100000085ff7505" (* mov edx, 1; test edi, edi; jne A *)
+        "ba02000000" (* mov edx, 2 *)
+        "85f67504" (* A: test esi, esi; jne D *)
+        "85c975f8" (* C: test ecx, ecx; jne A *)
+        "85ff75f8" (* D: test edi, edi; jne C *)
+        "89d0c3" ] (* mov eax, edx; ret *)
+      |> String.concat ""
+    let brew = Binaries.loadX64 code
+    let cfg = brew.Functions[0UL].CFG
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+    let phi = irReg 14UL 0 Register.RDX
+    let check addr =
+      let v = cfg.FindVertexBy(fun v -> v.VData.Internals.PPoint.Address = addr)
+      let def = cp.State.TryGetIncomingDef(v, phi.VarKind)
+      Assert.AreEqual(Some phi, def)
+      let ins = cp.State.PerVertexIncomingDefs
+      Assert.AreEqual<VarPoint>(phi, ins[v][phi.VarKind])
+    check 26UL
+    check 18UL
+    check 22UL
+
+  [<TestMethod>]
+  member _.``Block maps update a loop join with no downstream read``() =
+    let code =
+      [ "89d085ff7407" (* Read edx before the branch. *)
+        "ba02000000eb05" (* 06: mov edx, 2 *)
+        "ba03000000" (* 0d: mov edx, 3 *)
+        "85f675fcc3" ] (* 12: loop without reading edx *)
+      |> String.concat ""
+    let brew = Binaries.loadX64 code
+    let cfg = brew.Functions[0UL].CFG
+    let block addr =
+      cfg.FindVertexBy(fun v -> v.VData.Internals.PPoint.Address = addr)
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    let state = cp.State
+    state.TracksCallClobbers <- false
+    let ins = state.PerVertexIncomingDefs
+    let outs = state.PerVertexOutgoingDefs
+    let loop, right = block 18UL, block 13UL
+    let phi = irReg 18UL 0 Register.RDX
+    let left = irReg 6UL 1 Register.RDX
+    let check expected =
+      state.MarkVertexAsPending loop
+      (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+      Assert.AreEqual<VarPoint>(expected, ins[loop][phi.VarKind])
+      Assert.AreEqual<VarPoint>(expected, outs[block 22UL][phi.VarKind])
+      let actual = state.TryGetIncomingDef(loop, phi.VarKind)
+      Assert.AreEqual(Some expected, actual)
+      let hasPhi = state.TryGetPhiOperands(phi).IsSome
+      Assert.AreEqual<bool>((expected = phi), hasPhi)
+    check phi
+    let edge = cfg.FindEdge(right, loop)
+    cfg.RemoveEdge edge
+    check left
+    cfg.AddEdge(right, loop, edge.Label)
+    check phi
+
+  [<TestMethod>]
+  member _.``Full maps keep a queried phi until its back edge leaves``() =
+    let brew = Binaries.loadX64 "b901000000b90200000085ff75f7c3"
+    let cfg = brew.Functions[0UL].CFG
+    let loop = cfg.FindVertexBy(fun v -> v.VData.Internals.PPoint.Address = 5UL)
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    let state = cp.State
+    state.TracksCallClobbers <- false
+    let compute () =
+      state.MarkVertexAsPending loop
+      (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+    compute ()
+    let phi = irReg 5UL 0 Register.RCX
+    let entry = irReg 0UL 1 Register.RCX
+    let body = irReg 5UL 1 Register.RCX
+    Assert.AreEqual<bool>(true, state.TryGetPhiOperands(phi).IsSome)
+    let name = state.GetSSAVar phi
+    let ins, outs = state.PerVertexIncomingDefs, state.PerVertexOutgoingDefs
+    let uses = state.DefUseMap
+    Assert.AreEqual(phi, ins[loop][phi.VarKind])
+    Assert.AreEqual(body, outs[loop][phi.VarKind])
+    Assert.AreEqual<bool>(true, uses[entry].Contains phi)
+    Assert.AreEqual<bool>(true, uses[body].Contains phi)
+    Assert.AreEqual(name, state.GetSSAVar phi)
+    cfg.RemoveEdge(cfg.FindEdge(loop, loop))
+    compute ()
+    Assert.AreEqual(entry, ins[loop][phi.VarKind])
+    Assert.AreEqual<bool>(false, uses[entry].Contains phi)
+    Assert.AreEqual<bool>(false, state.SSAVarToVp.ContainsKey name)
+
+  [<TestMethod>]
+  [<DataRow(true)>]
+  [<DataRow(false)>]
+  member _.``Removing a back edge restores register and stack values``(track) =
+    let brew =
+      [ "b901000000" (* 00: mov ecx, 1 *)
+        "4883ec10" (* 05: sub rsp, 16 *)
+        "ffc1" (* 09: inc ecx *)
+        "85ff" (* 0b: test edi, edi *)
+        "75f6" (* 0d: jne 5 *)
+        "4889c8" (* 0f: mov rax, rcx *)
+        "4889e2" (* 12: mov rdx, rsp *)
+        "c3" ]
+      |> String.concat ""
+      |> Binaries.loadX64
+    let cfg = brew.Functions[0UL].CFG
+    let loop = cfg.FindVertexBy(fun v -> v.VData.Internals.PPoint.Address = 5UL)
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    let state = cp.State
+    state.TracksCallClobbers <- track
+    let rcx = Regular(Register.toRegID Register.RCX)
+    let rsp = Register.toRegID Register.RSP
+    let reg = brew.BinHandle.RegisterFactory.GetRegVar rsp
+    let check count stack =
+      state.MarkVertexAsPending loop
+      (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+      let c = state.GetAbsValueOfUse(ProgramPoint(0xFUL, 1), rcx)
+      let sp = state.EvaluateAddressExpr(ProgramPoint(0x12UL, 1), reg)
+      Assert.AreEqual<ConstantDomain.Lattice>(count, c)
+      Assert.AreEqual<AddressDomain.Lattice>(stack, sp)
+    let label = cfg.FindEdge(loop, loop).Label
+    let slot = AddressDomain.StackAddr(BitVector(-16L, 64<rt>))
+    for _ in 1..2 do
+      check ConstantDomain.NotAConst AddressDomain.NotAConst
+      cfg.RemoveEdge(cfg.FindEdge(loop, loop))
+      check (mkConst 2u 64<rt>) slot
+      cfg.AddEdge(loop, loop, label)
+
+  [<TestMethod>]
+  [<DataRow(true)>]
+  [<DataRow(false)>]
+  member _.``Sparse Data Flow reads late past a definition that left``(track) =
     let brew =
       [ "31c9" (* 00: xor ecx, ecx *)
         "85d2" (* 02: test edx, edx *)
@@ -1602,15 +1980,21 @@ type DataFlowTests() =
     let preds = cfg.GetPredEdges read
     cfg.RemoveVertex read
     let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    cp.State.TracksCallClobbers <- track
     let dfa = cp :> IDataFlowComputable<_, _, _>
     dfa.Compute cfg |> ignore
     let def = at 0x6UL
+    let old = cp.State.GetSSAVar(irReg 0x6UL 1 Register.RCX)
     cp.State.MarkVertexAsRemoval def
     cfg.RemoveVertex def
     let v = cfg.AddVertex read.VData
     for e in preds do cfg.AddEdge(e.First, v, e.Label)
     cp.State.MarkVertexAsPending v
     dfa.Compute cfg |> ignore
+    if not track then
+      Assert.AreEqual<bool>(false, cp.State.SSAVarToVp.ContainsKey old)
+    else
+      ()
     (* The block at 0x6 put 5 in ecx before anything read it, and it has left
        since, so the zero of 0x0 alone reaches the read that comes late. *)
     let rcx = Regular(Register.toRegID Register.RCX)

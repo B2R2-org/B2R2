@@ -430,10 +430,13 @@ type M68KBinaryBrewTests() =
     CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x12UL)
 
   (* x clears d3 first this time, as code in the middle of a function does
-     right past a jump, so nothing tells x from such code. *)
+     right past a jump, so x itself shows no function start. Yet the jump of
+     f to x leaves f past g, as m68k code keeps each function in one piece,
+     and x lies right past the rts of g, so it starts a function there, which
+     f calls as its tail, whichever of f and g comes to light first. *)
   [<TestMethod>]
   [<Timeout(10000)>]
-  member _.``Code that clears a register first shows no function start``() =
+  member _.``Code past a function that a jump leaves for starts one``() =
     let code =
       [ "61000008" (* main: bsr.w f *)
         "6100000a" (* bsr.w g *)
@@ -443,8 +446,10 @@ type M68KBinaryBrewTests() =
         "4e75" (* 0x10: g: rts *)
         "4283" (* 0x12: x: clr.l d3 *)
         "4e75" (* rts *) ]
-    let entries = Seq.toArray (recoverCode code).Addresses
-    CollectionAssert.DoesNotContain(entries, 0x12UL)
+    let fns = recoverCode code
+    let kinds = edgeKindsFrom fns[0xaUL] 0xaUL
+    CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x12UL)
+    CollectionAssert.AreEqual([| TailCallEdge |], kinds)
 
   (* x lies right past the return of f, and nothing refers to it, as a
      function that a linker keeps though nothing uses it. *)
@@ -495,6 +500,59 @@ type M68KBinaryBrewTests() =
         "60fe" (* 0xc: g: bra.s g *) ]
     let entries = Seq.toArray (recoverCode code).Addresses
     CollectionAssert.DoesNotContain(entries, 0x8UL)
+
+  (* f ends with a call to g, which never returns, and x, which nothing calls,
+     lies right past the call, as GCC lays nothing past a call that it knows
+     never returns, and x reads an argument first. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A function starts past a call that never returns``() =
+    let code =
+      [ "6104" (* main: bsr.s f *)
+        "4e75" (* rts *)
+        "4e71" (* nop *)
+        "6106" (* 0x6: f: bsr.s g *)
+        "202f0004" (* 0x8: x: move.l (4,sp),d0 *)
+        "4e75" (* rts *)
+        "60fe" (* 0xe: g: bra.s g *) ]
+    CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x8UL)
+
+  (* f ends with a call to g, which never returns, past which f pops what it
+     pushed for the call, as code past a call that returns does, which reads
+     no argument. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``Code past a call that pops its arguments starts no function``() =
+    let code =
+      [ "6104" (* main: bsr.s f *)
+        "4e75" (* rts *)
+        "4e71" (* nop *)
+        "48780001" (* 0x6: f: pea (1).w *)
+        "6106" (* bsr.s g *)
+        "4fef0004" (* 0xc: lea (4,sp),sp *)
+        "4e75" (* rts *)
+        "60fe" (* 0x12: g: bra.s g *) ]
+    let entries = Seq.toArray (recoverCode code).Addresses
+    CollectionAssert.DoesNotContain(entries, 0xcUL)
+
+  (* f ends with a call to g, which never returns, past which f reloads what
+     it spilled above the arguments of the call and then pops them, freeing
+     stack that the code past the call has not taken, as no function does. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``Code past a call that frees its caller's stack starts none``() =
+    let code =
+      [ "6104" (* main: bsr.s f *)
+        "4e75" (* rts *)
+        "4e71" (* nop *)
+        "48780001" (* 0x6: f: pea (1).w *)
+        "6108" (* bsr.s g *)
+        "202f0004" (* 0xc: move.l (4,sp),d0 *)
+        "588f" (* addq.l #4,sp *)
+        "4e75" (* rts *)
+        "60fe" (* 0x14: g: bra.s g *) ]
+    let entries = Seq.toArray (recoverCode code).Addresses
+    CollectionAssert.DoesNotContain(entries, 0xcUL)
 
   (* f ends with a call to g, which never returns, past which a nop pads the
      code up to no long word, so that it stands for a label of f, and the code

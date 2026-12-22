@@ -24,8 +24,10 @@
 
 namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
+open System.Collections.Concurrent
 open System.Collections.Generic
 open System.Runtime.CompilerServices
+open System.Threading
 open B2R2
 open B2R2.FrontEnd
 open B2R2.FrontEnd.BinFile
@@ -89,11 +91,13 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     && not (BinFileOps.isInImportTable file v)
     && (frameStarts.Contains v || not (AddrRangeUnion.containsAddr v frames))
 
-  let lu = hdl.NewLiftingUnit()
+  /// The lifting unit of each thread, as identification reads the recovered
+  /// functions in parallel.
+  let lu = new ThreadLocal<LiftingUnit>(fun () -> hdl.NewLiftingUnit())
 
   /// Whether the code at each address starts cleanly, as telling it takes
   /// lifting, while rounds of identification ask again.
-  let cleanStarts = Dictionary<Addr, bool>()
+  let cleanStarts = ConcurrentDictionary<Addr, bool>()
 
   /// Tells whether the code at the address starts cleanly.
   let startsCleanly addr =
@@ -101,9 +105,7 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     | true, clean ->
       clean
     | false, _ ->
-      let clean = IntelCode.startsCleanly hdl lu addr
-      cleanStarts[addr] <- clean
-      clean
+      cleanStarts.GetOrAdd(addr, IntelCode.startsCleanly hdl lu.Value addr)
 
   /// Tells whether the relocation that the given address holds lies in data,
   /// rather than in code, where it is part of an instruction or of a jump
@@ -173,13 +175,16 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   let takenByCFG = ConditionalWeakTable<LowUIRCFG, _>()
 
   /// Returns the code addresses that the given recovered functions take, where
-  /// the code starts cleanly and no recovered function covers it.
-  let findTakenEntries internals covered =
+  /// the code starts cleanly and no recovered function covers it, as the given
+  /// predicate tells, reading the functions in parallel. The covered addresses
+  /// go first, as they are most of what the functions take, so that few
+  /// remain to deduplicate.
+  let findTakenEntries internals isCovered =
     internals
-    |> Array.collect (readOnce takenByCFG readTakenAddresses)
+    |> ParallelArray.collect (readOnce takenByCFG readTakenAddresses)
+    |> ParallelArray.filter (fun addr -> not (isCovered addr))
     |> Array.distinct
-    |> Array.filter (fun addr ->
-      not (AddrRangeUnion.containsAddr addr covered) && startsCleanly addr)
+    |> Array.filter startsCleanly
 
   /// Returns the vertices of the blocks that the recovery has built for the
   /// given function from its entry up to the given next entry.
@@ -214,7 +219,7 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     | Some _ as table ->
       table
     | None ->
-      match lu.TryParseInstruction addr with
+      match lu.Value.TryParseInstruction addr with
       | Ok ins when IntelCode.isPadding ins ->
         tryFindTable fn (addr + uint64 ins.Length)
       | _ ->
@@ -269,6 +274,21 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       | None ->
         addr
 
+  /// Returns where the crash with which the given blocks end their code at the
+  /// given address ends, past the ud2 that follows the int3 that ends the
+  /// code, as IntelCode.tryFindCrashEnd tells, which the recovery leaves out,
+  /// as nothing runs on past int3, or the given end if the code ends
+  /// otherwise.
+  let skipCrashEnd (own: IVertex<LowUIRBasicBlock>[]) codeEnd =
+    own
+    |> Array.tryPick (fun v ->
+      let ins = v.VData.Internals.LastInstruction
+      if ins.Address + uint64 ins.Length = codeEnd then
+        IntelCode.tryFindCrashEnd lu.Value ins codeEnd
+      else
+        None)
+    |> Option.defaultValue codeEnd
+
   /// The most instructions of the code past a call that never returns that
   /// the search for the padding past the code goes through.
   let maxDeadCodeLength = 16
@@ -280,7 +300,7 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     | Ok 0xccUL ->
       Some addr
     | _ ->
-      match lu.TryParseInstruction addr with
+      match lu.Value.TryParseInstruction addr with
       | Ok ins when n > 0 ->
         tryFindPaddingPast (addr + uint64 ins.Length) (n - 1)
       | _ ->
@@ -307,12 +327,15 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// Tells whether the given blocks end their code at the given address with
   /// a ret, as MSVC lays the next function right there, with no padding, when
   /// the code of a function ends aligned with sixteen bytes, or when it aligns
-  /// nothing, as it does when it builds for size, and in the CRT.
-  let returnsAt (own: IVertex<LowUIRBasicBlock>[]) codeEnd =
+  /// nothing, as it does when it builds for size, and in the CRT, or with an
+  /// instruction that runs on to nothing, such as the ud2 that Clang lays
+  /// last in a function for its failed checks, as no code runs on past it
+  /// either.
+  let endsFlowAt (own: IVertex<LowUIRBasicBlock>[]) codeEnd =
     own
     |> Array.exists (fun v ->
       let ins = v.VData.Internals.LastInstruction
-      ins.IsRET && ins.Address + uint64 ins.Length = codeEnd)
+      (ins.IsRET || ins.IsExit) && ins.Address + uint64 ins.Length = codeEnd)
 
   /// Tells whether the given registers hold, as the code of the given vertex
   /// of the given function ends, a pointer that the code reads, as IntelCode
@@ -402,26 +425,45 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   let readsAt fn addr =
     (readOnce displacedByCFG readDisplacedAddresses fn).Contains addr
 
-  /// Finds where the function that follows the given one starts, if one does
-  /// past the int3 that MSVC pads functions with, right past the code that
-  /// the given one has built and its jump tables, which may lie past code
-  /// that it leaves out, or the code that a call that ends its code leaves
-  /// past it and never returns to, before the next entry, in code that no
-  /// function covers: the code there has to lie at a word boundary, as the
-  /// alignment of a function asks, start cleanly, hold no relocation, which
-  /// marks data among the code, and lie where no code of the given one may
-  /// reach or reads as data, and before none of its jump tables, which MSVC
-  /// lays past all of its code. The padding may run past the boundary that
-  /// the alignment asks for, as MSVC pads x64 code with up to six bytes more,
-  /// and code that ends aligned with sixteen bytes. Jump tables end the code
-  /// of their function as well as padding does, as MSVC lays them past all
-  /// of it, so none is needed past them, nor any alignment, as MSVC aligns
+  /// Tells whether the code at the given address, past the given blocks of
+  /// the given function and before the given next entry, may start the
+  /// function that follows: it holds no relocation, which marks data among
+  /// the code, lies where no code of the given function may reach or reads
+  /// as data, and before none of its jump tables, which MSVC lays past all of
+  /// its code, and starts cleanly.
+  let startsNextAt (fn: Function) own start next =
+    let isRelocated =
+      match file.Relocations with
+      | Some relocs -> relocs.IsRelocationAddr start
+      | None -> false
+    not isRelocated
+    && not (mayReach fn own start next)
+    && not (laysTablePast fn start next)
+    && startsCleanly start
+    && not (readsAt fn start)
+
+  /// Finds where the function that follows the given one may start, past the
+  /// int3 that MSVC pads functions with, right past the code that the given
+  /// one has built and its jump tables, which may lie past code that it
+  /// leaves out, or the code that a call that ends its code leaves past it
+  /// and never returns to, before the next entry: the code there has to lie
+  /// at a word boundary, as the alignment of a function asks, where a
+  /// function may start. The padding may run past the boundary that the
+  /// alignment asks for, as MSVC pads x64 code with up to six bytes more, and
+  /// code that ends aligned with sixteen bytes. Jump tables end the code of
+  /// their function as well as padding does, as MSVC lays them past all of
+  /// it, so none is needed past them, nor any alignment, as MSVC aligns
   /// nothing when it builds for size. So does a frame that ends right past
   /// the code where no other frame starts, as code that MSVC does not align
   /// may start right where the frame of the code before it ends, and a ret
   /// that ends the code, past which MSVC pads nothing when the code ends
-  /// aligned or when it aligns nothing.
-  let tryFindStartPast covered (fn: Function, next) =
+  /// aligned or when it aligns nothing, and so does a ud2 that ends the code,
+  /// past which Clang pads nothing when the code ends aligned, as endsFlowAt
+  /// tells, or that follows the int3 that ends the code, as skipCrashEnd
+  /// tells. Returns the address with whether startsNextAt holds there, which
+  /// takes more and so waits to be asked, as code that another function
+  /// covers needs no answer.
+  let findCandidatePast (fn: Function, next) =
     match findOwnBlocks fn next with
     | [||] ->
       None
@@ -433,34 +475,145 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
           ins.Address + uint64 ins.Length)
         |> Array.max
       let tablesEnd = skipTables fn (findTablesStart fn codeEnd next)
+      let crashEnd = skipCrashEnd own codeEnd
       let padStart =
-        if tablesEnd > codeEnd then tablesEnd else skipDeadCode own codeEnd
+        if tablesEnd > codeEnd then tablesEnd
+        elif crashEnd > codeEnd then crashEnd
+        else skipDeadCode own codeEnd
       let start, padding = skipInt3 next padStart 0
-      let isRelocated () =
-        match file.Relocations with
-        | Some relocs -> relocs.IsRelocationAddr start
-        | None -> false
       let endsCode =
-        padding > 0 || tablesEnd > codeEnd || frameEnds.Contains codeEnd
-        || returnsAt own codeEnd
-      let isStart =
+        padding > 0 || tablesEnd > codeEnd || crashEnd > codeEnd
+        || frameEnds.Contains codeEnd || endsFlowAt own codeEnd
+      let isCandidate =
         endsCode
         && (padding = 0 || start % 4UL = 0UL)
         && start < next
         && isCodePointer start
-        && not (AddrRangeUnion.containsAddr start covered)
-        && not (isRelocated ())
-        && not (mayReach fn own start next)
-        && not (laysTablePast fn start next)
-        && startsCleanly start
-        && not (readsAt fn start)
-      if isStart then Some start else None
+      if isCandidate then Some(start, lazy (startsNextAt fn own start next))
+      else None
 
-  /// Finds where the functions that follow the given ones start, which covers
-  /// functions that nothing calls or points to, such as dead code that a
-  /// linker keeps.
-  let findNextStarts internals covered =
-    withNextEntries internals |> Array.choose (tryFindStartPast covered)
+  /// Where a function may start past each recovered one, by its CFG, with the
+  /// counts of its vertices and edges and the next entry, as finding it takes
+  /// every block of the function, while most functions stay the same from
+  /// round to round of identification.
+  let candidatesByCFG = ConditionalWeakTable<LowUIRCFG, _>()
+
+  /// Finds where the function that follows the given one starts, if one does,
+  /// where findCandidatePast finds and no function covers the code, as the
+  /// given predicate tells, which the recovery of any function may change
+  /// from round to round.
+  let tryFindStartPast isCovered fnAndNext =
+    match readOnceUpTo candidatesByCFG findCandidatePast fnAndNext with
+    | Some(start, startsNext: Lazy<bool>)
+      when not (isCovered start) && startsNext.Value ->
+      ValueSome start
+    | _ ->
+      ValueNone
+
+  /// Finds where the functions that follow the given ones, each paired with
+  /// the next entry, start, which covers functions that nothing calls or
+  /// points to, such as dead code that a linker keeps, reading the functions
+  /// in parallel, as reading one reads only its own CFG and the binary.
+  let findNextStarts pairs isCovered =
+    pairs |> ParallelArray.choose (tryFindStartPast isCovered)
+
+  /// The entries of the recovered functions that the rounds of identification
+  /// have gone through, in order, which a round that goes through only the
+  /// functions recovered since adds to.
+  let roundEntries = List<Addr>()
+
+  /// The functions at the entries of roundEntries, in the same order.
+  let roundFunctions = List<Function>()
+
+  /// What the code of the functions covers that the last round to go through
+  /// every function went through.
+  let mutable baseCover = AddrRangeUnion.ofArray [||]
+
+  /// What the code of the functions covers that the rounds since went through.
+  let mutable laterCover = AddrRangeUnion.ofArray [||]
+
+  /// The most ranges that laterCover holds before they join baseCover, few
+  /// enough that the array of them, which a round makes anew, stays out of
+  /// the heap of large objects, where it would stay until a full collection.
+  let maxLaterRanges = 4096
+
+  /// The most functions that a round adds to roundFunctions one by one, past
+  /// which it merges them with the others in one go.
+  let maxInsertions = 64
+
+  /// Tells whether the code of a function that the rounds have gone through
+  /// covers the given address.
+  let isCovered addr =
+    AddrRangeUnion.containsAddr addr baseCover
+    || AddrRangeUnion.containsAddr addr laterCover
+
+  /// Keeps the given recovered functions, each paired with the next entry, in
+  /// the order of their entries, along with what they cover, for the rounds
+  /// that go through only the functions recovered since.
+  let remember (pairs: struct (Function * Addr)[]) covered =
+    roundEntries.Clear()
+    roundFunctions.Clear()
+    for struct (fn, _) in pairs do
+      roundEntries.Add fn.EntryPoint
+      roundFunctions.Add fn
+    done
+    baseCover <- covered
+    laterCover <- AddrRangeUnion.ofArray [||]
+
+  /// Inserts the given function among those that the rounds have gone
+  /// through, returning where it lies.
+  let insert (fn: Function) =
+    let idx = ~~~(roundEntries.BinarySearch fn.EntryPoint)
+    roundEntries.Insert(idx, fn.EntryPoint)
+    roundFunctions.Insert(idx, fn)
+    idx
+
+  /// Merges the given functions, in the order of their entries, with those
+  /// that the rounds have gone through, in one go, returning where each lies.
+  let merge (fresh: Function[]) =
+    let merged =
+      Array.append (roundFunctions.ToArray()) fresh
+      |> Array.sortBy (fun fn -> fn.EntryPoint)
+    roundFunctions.Clear()
+    roundFunctions.AddRange merged
+    roundEntries.Clear()
+    roundEntries.AddRange(merged |> Array.map (fun fn -> fn.EntryPoint))
+    fresh |> Array.map (fun fn -> roundEntries.BinarySearch fn.EntryPoint)
+
+  /// Adds the given functions, in the order of their entries, to those that
+  /// the rounds have gone through, returning where each lies. Inserting them
+  /// one by one moves every function past each, so many merge in one go.
+  let addToRound (fresh: Function[]) =
+    if fresh.Length <= maxInsertions then Array.map insert fresh
+    else merge fresh
+
+  /// Adds what the code of the given functions covers to what the rounds have
+  /// gone through covers, merging the ranges of later rounds into those of
+  /// the last round to go through every function once they grow many.
+  let extendCover (fresh: Function[]) =
+    let ranges = fresh |> Array.collect coverRangesOf
+    laterCover <- AddrRangeUnion.ofArray (Array.append laterCover.Ranges ranges)
+    if laterCover.Ranges.Length > maxLaterRanges then
+      let all = Array.append baseCover.Ranges laterCover.Ranges
+      baseCover <- AddrRangeUnion.ofArray all
+      laterCover <- AddrRangeUnion.ofArray [||]
+    else
+      ()
+
+  /// Pairs the functions that the rounds have gone through at the given
+  /// indices, and those right before them, whose next entries they are, with
+  /// their next entries, in the order of their entries.
+  let pairAround (indices: int[]) =
+    indices
+    |> Array.collect (fun idx ->
+      if idx > 0 then [| idx - 1; idx |] else [| idx |])
+    |> Array.distinct
+    |> Array.sort
+    |> Array.map (fun idx ->
+      let next =
+        if idx + 1 < roundEntries.Count then roundEntries[idx + 1]
+        else System.UInt64.MaxValue
+      struct (roundFunctions[idx], next))
 
   /// Checks if the Intel code of the given binary needs this identification:
   /// that of a PE image, whose frames, if any, leave leaf functions out, and
@@ -481,8 +634,26 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       |> Array.distinct
 
     member _.IdentifyMore recovered =
-      let internals = recovered |> Array.filter (fun fn -> not fn.IsExternal)
-      let covered = coverOf internals
-      Array.append (findTakenEntries internals covered)
-                   (findNextStarts internals covered)
+      let internals =
+        recovered |> ParallelArray.filter (fun fn -> not fn.IsExternal)
+      let pairs = withNextEntries internals
+      remember pairs (coverOf internals)
+      Array.append (findTakenEntries internals isCovered)
+                   (findNextStarts pairs isCovered)
+      |> Array.distinct
+
+  /// Goes through the functions recovered since the last round alone: their
+  /// code may take addresses that nothing covers, or a function may start
+  /// right past it, or right past the function before each, whose next entry
+  /// each is now. What the other functions take, or where a function may
+  /// start past each, stays as the last round found, but where the new code
+  /// covers it, as the recovery has given up no function since: what nothing
+  /// covered then, a builder starts at now.
+  interface ICumulativeFunctionIdentifiable with
+    member _.IdentifyMoreSince added =
+      let fresh = added |> Array.filter (fun fn -> not fn.IsExternal)
+      let indices = addToRound fresh
+      extendCover fresh
+      Array.append (findTakenEntries fresh isCovered)
+                   (findNextStarts (pairAround indices) isCovered)
       |> Array.distinct
