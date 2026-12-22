@@ -226,3 +226,23 @@ type BBLScanTests() =
     factory.Reset()
     Assert.AreEqual<int>(0, factory.Count)
     Assert.AreEqual<bool>(false, factory.Contains(ProgramPoint(0UL, 0)))
+
+  [<TestMethod>]
+  member _.``Leader Ranges Survive Promotion To A Tree``() =
+    let leaders = LeaderSet()
+    let checkRange () =
+      let first = leaders.TryPick(1UL, 7UL, false, Some)
+      let last = leaders.TryPick(1UL, 7UL, true, Some)
+      Assert.AreEqual<Addr option>(Some 2UL, first)
+      Assert.AreEqual<Addr option>(Some 6UL, last)
+      let exact = leaders.TryPick(4UL, 4UL, false, Some)
+      Assert.AreEqual<Addr option>(Some 4UL, exact)
+      let gap = leaders.TryPick(3UL, 3UL, true, Some)
+      Assert.AreEqual<Addr option>(None, gap)
+      Assert.AreEqual<bool>(false, leaders.Add 2UL)
+    for i = 1023 downto 0 do leaders.Add(uint64 i * 2UL) |> ignore
+    checkRange ()
+    Assert.AreEqual<bool>(true, leaders.Add 2048UL)
+    checkRange ()
+    for i = 0 to 1024 do
+      Assert.AreEqual<bool>(true, leaders.Contains(uint64 i * 2UL))

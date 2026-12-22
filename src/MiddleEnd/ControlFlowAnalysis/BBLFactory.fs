@@ -58,7 +58,7 @@ type BBLFactory internal(hdl: BinHandle,
     | _ -> Dictionary()
 
   /// Inter-instruction (i.e., disassembly level) leaders.
-  let mutable interLeaders = SortedSet<Addr>()
+  let mutable interLeaders = LeaderSet()
 
   /// Leaders added since the last commit, which are the only ones that can
   /// cut a BBL.
@@ -428,7 +428,7 @@ type BBLFactory internal(hdl: BinHandle,
     let candidates = SortedSet<Addr>()
     for addr in newLeaders do
       let lo = addr - min addr (maxBBLLen - 1UL)
-      candidates.UnionWith(interLeaders.GetViewBetween(lo, addr))
+      interLeaders.CopyRangeTo(lo, addr, candidates)
     newLeaders.Clear()
     candidates
 
@@ -460,8 +460,8 @@ type BBLFactory internal(hdl: BinHandle,
   let findOverlappingLeader currentBBL leader =
     let range = (currentBBL :> IAddressable).Range
     if leader < range.Max then
-      interLeaders.GetViewBetween(leader + 1UL, range.Max)
-      |> Seq.tryFind (isInstructionAddress currentBBL)
+      interLeaders.TryPick(leader + 1UL, range.Max, false, fun addr ->
+        if isInstructionAddress currentBBL addr then Some addr else None)
     else
       None
 
@@ -527,7 +527,7 @@ type BBLFactory internal(hdl: BinHandle,
   /// reader still looking them up. The parsed instructions stay, as the same
   /// address parses to the same instruction however the BBLs are cut.
   member internal _.Reset() =
-    interLeaders <- SortedSet()
+    interLeaders <- LeaderSet()
     newLeaders.Clear()
     bbls <- CompactBlockIndex()
     maxBBLLen <- 1UL
@@ -590,8 +590,7 @@ type BBLFactory internal(hdl: BinHandle,
   /// If there is no such BBL, then this function will return an error.
   member _.TryFindHolder(addr: Addr) =
     let lo = addr - min addr (maxBBLLen - 1UL)
-    interLeaders.GetViewBetween(lo, addr).Reverse()
-    |> Seq.tryPick (fun leader ->
+    interLeaders.TryPick(lo, addr, true, fun leader ->
       match bbls.TryGetValue(ProgramPoint(leader, 0)) with
       | true, bbl when isInstructionAddress bbl addr -> Some bbl
       | _ -> None)
