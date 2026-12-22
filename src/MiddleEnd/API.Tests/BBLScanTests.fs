@@ -28,6 +28,7 @@ open B2R2
 open B2R2.BinIR.LowUIR
 open B2R2.FrontEnd
 open B2R2.MiddleEnd.ControlFlowAnalysis
+open B2R2.MiddleEnd.ControlFlowGraph
 
 [<TestClass>]
 type BBLScanTests() =
@@ -246,3 +247,24 @@ type BBLScanTests() =
     checkRange ()
     for i = 0 to 1024 do
       Assert.AreEqual<bool>(true, leaders.Contains(uint64 i * 2UL))
+
+  [<TestMethod>]
+  member _.``Replay Counters Round Trip At Packing Boundaries``() =
+    let replayer =
+      { new ILiftingReplayable with
+          member _.CanReparse = false
+          member _.Reparse(_, _) = failwith "Unexpected parse"
+          member _.Replay(_, _) = failwith "Unexpected lift" }
+    let counter temp labels = { TempVars = temp; Labels = labels }
+    let check packed counters =
+      let replay = Replay.Create(0UL, 1, replayer, counters)
+      Assert.AreEqual<bool>(packed, isNull replay.Wide)
+      Assert.AreEqual<int>(counters.Length, replay.Count)
+      CollectionAssert.AreEqual(counters, replay.Counters)
+    check true [| counter 123 0 |]
+    check true (Array.init 12 (fun i -> counter (200 - i * 15) 65535))
+    check false (Array.create 13 (counter 0 0))
+    check false [| counter 0 65536 |]
+    check false [| counter 1 1; counter 1 0 |]
+    check false [| counter 16 0; counter 0 0 |]
+    check false [| counter 0 0; counter 1 0 |]

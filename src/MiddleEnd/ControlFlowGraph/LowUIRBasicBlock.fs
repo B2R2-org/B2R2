@@ -34,28 +34,74 @@ open B2R2.BinIR
 open B2R2.BinIR.LowUIR
 
 [<assembly: InternalsVisibleTo("B2R2.MiddleEnd.ControlFlowAnalysis")>]
+[<assembly: InternalsVisibleTo("B2R2.MiddleEnd.API.Tests")>]
 do ()
 
-/// Represents what lifting the instructions of a basic block again takes, and
-/// which statements of its first and last instructions the block holds.
+/// Keeps the initial lifting counters and the last instruction's slice.
+/// The first instruction starts at the block's program point position.
 type internal Replay =
   { /// Lifter that lifts the instructions again.
     Replayer: ILiftingReplayable
-    /// Counters from which each instruction was first lifted.
-    Counters: LiftingCounters[]
-    /// Index of the first statement of the first instruction that the block
-    /// holds, as a block that starts within an instruction holds the rest.
-    HeadStart: int
+    /// The lifter visits instructions in reverse order. Store the first
+    /// counter it sees and the increments to reach the remaining counters.
+    BaseTemp: int
+    Packed: uint64
+    Wide: LiftingCounters[] | null
     /// Number of statements of the last instruction that the block holds.
     TailLength: int
     /// Address that the lifted instructions record as that of their block.
     BBLAddr: Addr }
 
-  static member Create(addr, head, tail, replayer, counters) =
+  member this.Count =
+    match this.Wide with
+    | null -> int (this.Packed &&& 15UL)
+    | counters -> counters.Length
+
+  member this.Counters =
+    match this.Wide with
+    | null ->
+      let n = this.Count
+      let counters = Array.zeroCreate n
+      let labels = int ((this.Packed >>> 4) &&& 0xFFFFUL)
+      let mutable temp = this.BaseTemp
+      let mutable deltas = this.Packed >>> 20
+      for i = n - 1 downto 0 do
+        counters[i] <- { TempVars = temp; Labels = labels }
+        temp <- temp + int (deltas &&& 15UL)
+        deltas <- deltas >>> 4
+      counters
+    | counters ->
+      counters
+
+  /// Four bits for count, sixteen for a common label counter, and up to
+  /// eleven four-bit increments. Keep the full array on any mismatch.
+  static member private Pack(counters: LiftingCounters[]) =
+    let n = counters.Length
+    let labels = counters[0].Labels
+    if n > 12 || uint32 labels > 65535u then
+      0UL
+    else
+      let mutable bits = uint64 n ||| (uint64 labels <<< 4)
+      let mutable i = n - 1
+      while i > 0 && bits <> 0UL do
+        let delta = int64 counters[i - 1].TempVars - int64 counters[i].TempVars
+        if counters[i].Labels <> labels || delta < 0L || delta > 15L then
+          bits <- 0UL
+        else
+          let shift = 20 + 4 * (n - 1 - i)
+          bits <- bits ||| (uint64 delta <<< shift)
+        i <- i - 1
+      bits
+
+  /// Creates the replay of the block at the given program point that holds
+  /// the given lifted instructions, first lifted from the given counters.
+  static member Create(addr, tailLength, replayer, counters) =
+    let bits = Replay.Pack counters
     { Replayer = replayer
-      Counters = counters
-      HeadStart = head
-      TailLength = tail
+      BaseTemp = counters[counters.Length - 1].TempVars
+      Packed = bits
+      Wide = if bits = 0UL then counters else null
+      TailLength = tailLength
       BBLAddr = addr }
 
 type private BlockIR =
@@ -97,7 +143,7 @@ type LowUIRBasicBlock
     match Volatile.Read &instrs with
     | null ->
       let r = ValueOption.get replay
-      r.Replayer.Reparse(pp.Address, r.Counters.Length)
+      r.Replayer.Reparse(pp.Address, r.Count)
     | arr ->
       arr
 
@@ -107,7 +153,7 @@ type LowUIRBasicBlock
     let sliced =
       rows
       |> Array.mapi (fun i stmts ->
-        let lo = if i = 0 then r.HeadStart else 0
+        let lo = if i = 0 then pp.Position else 0
         let count = if i = last then r.TailLength else stmts.Length - lo
         if lo = 0 && count = stmts.Length then stmts
         else Array.sub stmts lo count)
@@ -234,7 +280,7 @@ type LowUIRBasicBlock
                                 replayer,
                                 counters) =
     let tail = ir.GetStatements(ir.InstructionCount - 1).Length
-    let replay = Replay.Create(addr, pp.Position, tail, replayer, counters)
+    let replay = Replay.Create(addr, tail, replayer, counters)
     LowUIRBasicBlock(pp, None, originals, ir, labels, ValueSome replay)
 
   /// Creates a regular basic block out of the given lifted instructions.
@@ -255,7 +301,6 @@ type LowUIRBasicBlock
     let tail = arr[arr.Length - 1].Stmts.Length
     let replay =
       Replay.Create(arr[0].BBLAddr,
-                    (pp: ProgramPoint).Position,
                     tail,
                     replayer,
                     counters)
