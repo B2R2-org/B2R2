@@ -122,3 +122,32 @@ type BBLScanTests() =
     Assert.AreEqual<bool>(false, Set.isEmpty second)
     Assert.AreEqual<bool>(true, Set.isEmpty (Set.intersect first second))
     Assert.AreEqual(first, definitions 0UL)
+
+  [<TestMethod>]
+  member _.``Intel scan evictions preserve blocks and read only peeks``() =
+    let code = Array.create 65 0x90uy
+    code[64] <- 0xc3uy
+    let hdl = BinHandle.LoadRawImage(code, isa)
+    let unit = hdl.NewLiftingUnit()
+    let mutable parses = 0
+    let parse (addr: Addr) =
+      parses <- parses + 1
+      unit.TryParseInstruction addr
+    let factory = BBLFactory(hdl, parse, null)
+    factory.ScanBBLs [| 0UL |] |> ignore
+    Assert.AreEqual(32, factory.ParsedInstructionCount)
+    let peek addr =
+      match factory.PeekInstruction addr with
+      | Ok ins -> Assert.AreEqual(addr, ins.Address)
+      | Error _ -> Assert.Fail "Missing instruction"
+    let before = parses
+    peek 0UL
+    peek 0UL
+    peek 64UL
+    Assert.AreEqual(before + 2, parses)
+    factory.ReleaseInstructions()
+    Assert.AreEqual(0, factory.ParsedInstructionCount)
+    peek 64UL
+    Assert.AreEqual(before + 3, parses)
+    let bbl = factory.Find(ProgramPoint(0UL, 0))
+    Assert.AreEqual(65, bbl.Internals.Instructions.Length)

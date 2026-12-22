@@ -46,11 +46,16 @@ type BBLFactory internal(hdl: BinHandle,
                          blkOptimizer: IIRBlockOptimizable | null) =
   let irBuilder = ArchSupport.createBuilder hdl.ISA hdl.RegisterFactory
 
-  /// The instructions that the scans parsed, kept so that a scan parses none
-  /// of them twice until the function is done. Only ScanBBLs adds to it, and a
-  /// release swaps it for an empty one instead of clearing it, as readers may
-  /// be looking it up meanwhile.
-  let mutable parsed = Dictionary<Addr, IInstruction>()
+  (* Intel instructions can be parsed independently. Cache only the most
+     recent instruction per slot, and keep the full map on other ISAs. *)
+  let cacheSize = 32
+
+  let mutable recent = Array.empty<IInstruction | null>
+
+  let mutable parsed: Dictionary<Addr, IInstruction> | null =
+    match hdl.ISA with
+    | Intel -> null
+    | _ -> Dictionary()
 
   /// Inter-instruction (i.e., disassembly level) leaders.
   let mutable interLeaders = SortedSet<Addr>()
@@ -107,26 +112,51 @@ type BBLFactory internal(hdl: BinHandle,
               Terminator.impossible ()
           instrs }
 
-  /// Finds the instruction at the given address among those that the scans
-  /// parsed, or parses it and keeps it for the scans to come.
+  let cacheIndex addr = int (addr &&& uint64 (cacheSize - 1))
+
+  let lookup addr =
+    match parsed with
+    | null ->
+      let slots = recent
+      if slots.Length = 0 then
+        ValueNone
+      else
+        match slots[cacheIndex addr] with
+        | null -> ValueNone
+        | ins when ins.Address = addr -> ValueSome ins
+        | _ -> ValueNone
+    | table ->
+      match table.TryGetValue addr with
+      | true, ins -> ValueSome ins
+      | _ -> ValueNone
+
+  let remember addr ins =
+    match parsed with
+    | null ->
+      if recent.Length = 0 then
+        recent <- Array.zeroCreate cacheSize
+      else
+        ()
+      recent[cacheIndex addr] <- ins
+    | table ->
+      table[addr] <- ins
+
   let findInstruction addr =
-    match parsed.TryGetValue addr with
-    | true, ins ->
+    match lookup addr with
+    | ValueSome ins ->
       Ok ins
-    | false, _ ->
+    | ValueNone ->
       match parse addr with
       | Ok ins ->
-        parsed[addr] <- ins
+        remember addr ins
         Ok ins
       | Error e ->
         Error e
 
-  /// Finds the instruction at the given address among those that the scans
-  /// parsed, or parses it without keeping it, as only scans add to them.
   let peekInstruction addr =
-    match parsed.TryGetValue addr with
-    | true, ins -> Ok ins
-    | false, _ -> parse addr
+    match lookup addr with
+    | ValueSome ins -> Ok ins
+    | ValueNone -> parse addr
 
   let rec parseBlock (blocks: List<_>) acc insCount addr leader prev =
     match findInstruction addr with
@@ -487,7 +517,11 @@ type BBLFactory internal(hdl: BinHandle,
 
   /// Gets how many of the instructions that the scans parsed the factory
   /// keeps.
-  member internal _.ParsedInstructionCount with get() = parsed.Count
+  member internal _.ParsedInstructionCount
+    with get() =
+      match parsed with
+      | null -> recent |> Array.sumBy (fun ins -> if isNull ins then 0 else 1)
+      | table -> table.Count
 
   /// Releases the statements of every BBL in the factory, which lifting their
   /// instructions again gives back once they are asked for.
@@ -498,7 +532,9 @@ type BBLFactory internal(hdl: BinHandle,
   /// lifting them took. The BBLs keep their own instructions, and a scan
   /// parses again those it needs.
   member internal _.ReleaseInstructions() =
-    parsed <- Dictionary()
+    match parsed with
+    | null -> recent <- Array.empty
+    | _ -> parsed <- Dictionary()
     irBuilder.Stream.TrimExcess()
 
   /// Forgets every BBL and every leader, so that the scans that follow cut no
@@ -549,7 +585,7 @@ type BBLFactory internal(hdl: BinHandle,
     peek [] addr null
 
   /// Peeks at the instruction at the given address without making a BBL of it,
-  /// parsing it unless a scan has.
+  /// parsing it on a cache miss.
   member _.PeekInstruction(addr) = peekInstruction addr
 
   /// Checks if there is a BBL at the given program point.
