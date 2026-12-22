@@ -432,10 +432,6 @@ type BBLFactory internal(hdl: BinHandle,
     newLeaders.Clear()
     candidates
 
-  let isInstructionAddress (currentBBL: LowUIRBasicBlock) addr =
-    currentBBL.Internals.Instructions
-    |> Array.exists (fun ins -> ins.Address = addr)
-
   /// Finds a subsequent leader that lies on an instruction boundary within the
   /// current BBL.
   ///
@@ -457,11 +453,12 @@ type BBLFactory internal(hdl: BinHandle,
   /// Nonetheless, we have to check if there is any subsequent leaders that have
   /// a BBL-level overlap because when there is an instruction-level overlap,
   /// our pairwise check will miss the overlapping BBLs.
-  let findOverlappingLeader currentBBL leader =
+  let findOverlappingLeader (currentBBL: LowUIRBasicBlock) leader =
     let range = (currentBBL :> IAddressable).Range
     if leader < range.Max then
       interLeaders.TryPick(leader + 1UL, range.Max, false, fun addr ->
-        if isInstructionAddress currentBBL addr then Some addr else None)
+        if currentBBL.ContainsInstructionAddress addr then Some addr
+        else None)
     else
       None
 
@@ -598,7 +595,7 @@ type BBLFactory internal(hdl: BinHandle,
     let lo = addr - min addr (maxBBLLen - 1UL)
     interLeaders.TryPick(lo, addr, true, fun leader ->
       match bbls.TryGetValue(ProgramPoint(leader, 0)) with
-      | true, bbl when isInstructionAddress bbl addr -> Some bbl
+      | true, bbl when bbl.ContainsInstructionAddress addr -> Some bbl
       | _ -> None)
     |> function
       | Some bbl -> Ok bbl

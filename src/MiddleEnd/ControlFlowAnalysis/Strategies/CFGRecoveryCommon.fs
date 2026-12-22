@@ -1656,7 +1656,7 @@ module internal CFGRecoveryCommon =
       let bbl = v.VData.Internals
       not bbl.IsAbstract
       && bbl.Range.Min < entry
-      && bbl.Instructions |> Array.exists (fun ins -> ins.Address = entry))
+      && v.VData.ContainsInstructionAddress entry)
 
   /// Cuts the block of the function that runs on into the entry of the next
   /// function there, telling whether it did. Such a block, scanned before the

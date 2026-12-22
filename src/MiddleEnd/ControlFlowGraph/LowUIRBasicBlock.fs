@@ -311,6 +311,16 @@ type LowUIRBasicBlock
     let empty = ImmutableDictionary.Empty
     LowUIRBasicBlock(pp, Some summary, [||], empty, ValueNone)
 
+  /// Tests instruction boundaries without reparsing an entire block for
+  /// addresses outside it or for the two known instruction starts.
+  member _.ContainsInstructionAddress addr =
+    if Option.isSome summary || addr < pp.Address || addr > lastAddress then
+      false
+    elif addr = pp.Address || addr = lastAddress then
+      true
+    else
+      getInstrs () |> Array.exists (fun ins -> ins.Address = addr)
+
   member _.IterStatements(action) = (getIR ()).Iter action
 
   /// Pairs statements with their program points without expanding the IR.
