@@ -151,9 +151,17 @@ type internal JmpTableRecoveryNotebook() =
       (* Duplicate registeration is possible due to rollback. *)
       let note = notes[tblAddr]
       match note.HostFunctionAddr = fnAddr, note.InsAddr = jmptbl.InsAddr with
-      | true, true -> RegistrationSucceeded
-      | true, false -> SharedByInstructions
-      | false, _ -> SharedByFunctions note.HostFunctionAddr
+      | true, true ->
+        RegistrationSucceeded
+      | true, false ->
+        SharedByInstructions
+      | false, true ->
+        SharedByFunctions note.HostFunctionAddr
+      | false, false ->
+        (* Distinct jumps can legitimately share one table. Reassigning it
+           by each jump's address would restart the other owner indefinitely. *)
+        note.WaitingFunctions.Add fnAddr |> ignore
+        RegistrationSucceeded
     else
       match findOverlap tblAddr with
       | Some note ->
@@ -273,9 +281,8 @@ and [<Struct>] internal JmpTableRegistrationResult =
   /// table admits hold the starts of other tables, which have no range check
   /// of their own. We mark those as phantoms and return their notes.
   | RegisteredOverPhantoms of phantoms: JmpTableRecoveryNote list
-  /// Registration has failed because there are two functions sharing the same
-  /// table. We return the address of the function that previously registered
-  /// the table.
+  /// Two functions claim the same jump instruction. Return the previous
+  /// owner so the coordinator can resolve the function boundary.
   | SharedByFunctions of oldFnAddr: Addr
   /// Registration has failed because there are two different branches sharing
   /// the same table.
