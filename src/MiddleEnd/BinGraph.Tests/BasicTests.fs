@@ -36,12 +36,6 @@ type BasicTests() =
 
   let inc acc (edge: Edge<_, _>) = acc + edge.Label
 
-  (* Copying is the mutable implementation's own operation rather than one of
-     the graph protocols, so a test of it reaches past the interface the
-     examples are built against. *)
-  let cloneOf (g: IMutableDiGraph<int, int>) =
-    (g :?> MutableDiGraph<int, int>).Clone() :> IMutableDiGraph<int, int>
-
   static member GraphTypes = [| [| box Persistent |]; [| box Mutable |] |]
 
   [<TestMethod>]
@@ -456,9 +450,10 @@ type BasicTests() =
 
   [<TestMethod>]
   member _.``Clone Preservation Test``() =
-    let g1, vmap = digraph1 Mutable
+    let graph = CompactDiGraph<int, int>()
+    let g1, vmap = populateDigraph1 graph
     g1.SetRoots [| vmap[1]; vmap[4] |]
-    let g2 = cloneOf g1
+    let g2 = graph.Clone() :> IMutableDiGraph<_, _>
     let vertexIDs (g: IDiGraph<_, _>) =
       g.Vertices |> Array.map (fun v -> v.ID, v.VData) |> Array.sort
     let rootIDs (g: IDiGraph<_, _>) =
@@ -477,11 +472,12 @@ type BasicTests() =
 
   [<TestMethod>]
   member _.``Clone Dummy Test``() =
-    let g = emptyDigraph Mutable
+    let graph = CompactDiGraph<int, int>()
+    let g = graph :> IMutableDiGraph<_, _>
     let v1 = g.AddVertex 1
     let v2 = g.AddVertex()
     g.AddEdge(v1, v2)
-    let g2 = cloneOf g
+    let g2 = graph.Clone() :> IMutableDiGraph<_, _>
     let v1 = g2.FindVertexBy(fun v -> v.HasData)
     let v2 = g2.FindVertexBy(fun v -> not v.HasData)
     Assert.AreEqual<int>(1, v1.VData)
@@ -489,14 +485,15 @@ type BasicTests() =
 
   [<TestMethod>]
   member _.``Clone Adjacency Order Test``() =
-    let g, vmap = digraph1 Mutable
+    let graph = CompactDiGraph<int, int>()
+    let g, vmap = populateDigraph1 graph
     (* Re-adding an edge moves it to the end of the adjacency lists of its
        endpoints, and a clone has to follow that order, too. *)
     g.RemoveEdge(vmap[2], vmap[3])
     g.AddEdge(vmap[2], vmap[3], 2)
     g.RemoveEdge(vmap[3], vmap[5])
     g.AddEdge(vmap[3], vmap[5], 5)
-    let g2 = cloneOf g
+    let g2 = graph.Clone() :> IMutableDiGraph<_, _>
     let succIDs (g: IDiGraph<_, _>) v =
       g.GetSuccs v |> Array.map (fun s -> s.ID)
     let predIDs (g: IDiGraph<_, _>) v =

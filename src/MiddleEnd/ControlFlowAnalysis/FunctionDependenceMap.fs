@@ -97,7 +97,7 @@ type private OrderedCallGraph() =
 /// not thread-safe, and thus should be used only by TaskManager.
 type internal FunctionDependenceMap() =
   /// A temporary call graph that only contains unconfirmed edges.
-  let tg = MutableDiGraph<Addr, unit>() :> IMutableDiGraph<Addr, unit>
+  let tg: IMutableDiGraph<Addr, unit> = GraphFactory.create Mutable
 
   /// Vertices in the temporary graph.
   let tgVertices = Dictionary<Addr, IVertex<Addr>>()
