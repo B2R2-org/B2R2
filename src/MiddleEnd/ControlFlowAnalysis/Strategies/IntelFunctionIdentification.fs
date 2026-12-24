@@ -600,6 +600,14 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     else
       ()
 
+  /// Returns the entry of the first function past the given index among those
+  /// that the rounds have gone through that is no fragment, as no function
+  /// starts at a fragment.
+  let rec findNextFunctionEntry idx =
+    if idx + 1 >= roundEntries.Count then System.UInt64.MaxValue
+    elif roundFunctions[idx + 1].IsFragment then findNextFunctionEntry (idx + 1)
+    else roundEntries[idx + 1]
+
   /// Pairs the functions that the rounds have gone through at the given
   /// indices, and those right before them, whose next entries they are, with
   /// their next entries, in the order of their entries.
@@ -610,10 +618,7 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     |> Array.distinct
     |> Array.sort
     |> Array.map (fun idx ->
-      let next =
-        if idx + 1 < roundEntries.Count then roundEntries[idx + 1]
-        else System.UInt64.MaxValue
-      struct (roundFunctions[idx], next))
+      struct (roundFunctions[idx], findNextFunctionEntry idx))
 
   /// Checks if the Intel code of the given binary needs this identification:
   /// that of a PE image, whose frames, if any, leave leaf functions out, and

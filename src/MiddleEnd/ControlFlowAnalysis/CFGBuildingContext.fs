@@ -66,13 +66,17 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
 
   let callsBeforeLiterals = HashSet<Addr>()
 
-  let guessedTailCallees = HashSet<Addr>()
-
   let linkReturns = HashSet<Addr>()
 
   let jumpReturns = Dictionary<Addr, Addr>()
 
   let blocksPastBoundary = List<AddrRange>()
+
+  let fragmentEntries = HashSet<Addr>()
+
+  let fragmentStops = HashSet<Addr>()
+
+  let mutable isFragmentUnit = false
 
   let branchesPastBoundary = HashSet<Addr>()
 
@@ -80,11 +84,9 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
 
   let entriesCutAt = HashSet<Addr>()
 
-  let sharedCode = List<AddrRange>()
+  let mutable fragments: AddrRange[] = [||]
 
   let mutable nextFunctionAtStart: Addr option = None
-
-  let mutable isGuessedEntry = false
 
   let mutable knowsAllEntries = false
 
@@ -232,12 +234,6 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   /// keeps them, as the load that tells may again come after the call.
   member internal _.CallsBeforeLiterals with get() = callsBeforeLiterals
 
-  /// Addresses of the functions that this function calls as its tail, which
-  /// are functions only on the guess that the jumps there call them. Once
-  /// built, this function refutes a guess if it reaches the code there
-  /// otherwise.
-  member internal _.GuessedTailCallees with get() = guessedTailCallees
-
   /// Addresses of the indirect jumps that return to the caller, as they go
   /// back to the address that the caller left in its link register, which no
   /// instruction tells by itself on an architecture such as S390.
@@ -251,6 +247,25 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   /// Ranges of the blocks that the function reaches but leaves out, as they
   /// run past where the next function starts.
   member internal _.BlocksPastBoundary with get() = blocksPastBoundary
+
+  /// Where the fragments start that the function enters, as it leaves its
+  /// range for code where no function is known to start, which the recovery
+  /// builds on its own, while the function goes there as it would to a tail.
+  member internal _.FragmentEntries with get() = fragmentEntries
+
+  /// Where the other fragments start within the range of the fragment that
+  /// this context builds, as the fragment started to be built from scratch:
+  /// the fragment goes on into each where it reaches its entry, rather than
+  /// takes in its code.
+  member internal _.FragmentStops with get() = fragmentStops
+
+  /// Whether the code that this context builds is a fragment, which the
+  /// recovery builds on its own as functions leave their ranges for it, and
+  /// joins to them in the end, rather than a function. Starting over keeps it,
+  /// as the table of builders decides it.
+  member internal _.IsFragmentUnit
+    with get() = isFragmentUnit
+     and set v = isFragmentUnit <- v
 
   /// Addresses of the indirect branches that the function reached past where
   /// the next function starts, as it took in their code before that function
@@ -272,13 +287,15 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   /// function starts over.
   member internal _.EntriesCutAt with get() = entriesCutAt
 
-  /// Ranges of the blocks of other functions whose code the function shares,
-  /// as it jumps into the middle of their code past where the next function
-  /// starts, as hand-written code does, and of the veneers past there that it
-  /// jumps to, which branch back into it, where a guess that a function
-  /// starts has been given up. The function takes the code there in as its
-  /// own from then on, building again, which keeps them.
-  member internal _.SharedCode with get() = sharedCode
+  /// The ranges of the code of the function that lies apart from the piece
+  /// that starts at its entry, as it was last built through: the pieces of
+  /// its code within its range past a hole, code that it does not reach, which
+  /// may hold another function, and the code out of its range that it jumps
+  /// to where no function starts. Empty while the function is yet to be
+  /// built through.
+  member internal _.Fragments
+    with get() = fragments
+     and set v = fragments <- v
 
   /// Where the next function started, if any did, as the function started to
   /// be built from scratch, which bounds the blocks that it built since, while
@@ -286,12 +303,6 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   member internal _.NextFunctionAtStart
     with get() = nextFunctionAtStart
      and set v = nextFunctionAtStart <- v
-
-  /// Whether the function starts only on the guess that a jump calls it as
-  /// its tail, which its own code may refute once built.
-  member internal _.IsGuessedEntry
-    with get() = isGuessedEntry
-     and set v = isGuessedEntry <- v
 
   /// Whether the recovery knows every function up front, as a symbol table
   /// that names every function tells them, so that no code starts a function
@@ -430,14 +441,19 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   member internal _.SetPointerWrites v = pointerWrites <- v
 
   /// Takes a snapshot of what the callers of this function need to know about
-  /// it, which stays valid even after this context changes.
+  /// it, which stays valid even after this context changes. Of a fragment,
+  /// the functions that enter it need to know only whether it returns, as
+  /// they jump there for good.
   member internal this.ToCalleeInfo() =
-    { Status = this.NonReturningStatus
-      Unwinding = this.UnwindingBytes
-      Clobbered = Set.ofSeq this.ClobberedRegs
-      ExitDefs = this.ExitDefs
-      IsExternal = false
-      PointerWrites = this.PointerWrites }
+    if isFragmentUnit then
+      { CalleeInfo.Unknown with Status = this.NonReturningStatus }
+    else
+      { Status = this.NonReturningStatus
+        Unwinding = this.UnwindingBytes
+        Clobbered = Set.ofSeq this.ClobberedRegs
+        ExitDefs = this.ExitDefs
+        IsExternal = false
+        PointerWrites = this.PointerWrites }
 
   member internal _.MarkAnalysisPending v =
     if cpActive then cp.Value.State.MarkVertexAsPending v else ()
@@ -475,10 +491,12 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     this.ActionQueue.Clear()
     this.PendingCallActions.Clear()
     this.CallerVertices.Clear()
-    this.GuessedTailCallees.Clear()
     this.LinkReturns.Clear()
     this.JumpReturns.Clear()
     this.BlocksPastBoundary.Clear()
+    this.FragmentEntries.Clear()
+    this.FragmentStops.Clear()
+    this.Fragments <- [||]
     this.UnwindingBytes <- 0
     this.ExitDefs <- [||]
 
@@ -704,33 +722,27 @@ and IManagerAccessible<'FnCtx, 'GlCtx> =
      * callee: Addr
     -> CalleeStatus
 
-  /// Takes the code at the given address for a function on the guess that a
-  /// jump calls it as its tail, telling whether it may: once a guess there has
-  /// been refuted, a jump there stays within its function.
-  abstract GuessTailCallee:
-       callee: Addr
-    -> bool
-
-  /// Checks if the code at the given address may be taken for a function on
-  /// the guess that a jump calls it as its tail, as GuessTailCallee tells,
-  /// without taking it so.
-  abstract MayGuessTailCallee:
-       callee: Addr
-    -> bool
-
   /// Updates the dependency between two functions, of which the caller calls
-  /// the callee as its tail, and returns the current status of the callee,
-  /// telling whether the callee is a function only on a guess.
+  /// the callee as its tail, and returns the current status of the callee.
   abstract AddTailCallDependency:
        caller: Addr
      * callee: Addr
-    -> TailCalleeStatus
+    -> CalleeStatus
 
-  /// Refutes the guess that the code at the given address is a function, as a
-  /// function that calls it as its tail reaches it otherwise.
-  abstract RefuteTailCallee:
-       callee: Addr
-    -> unit
+  /// Updates the dependency of the caller on the fragment at the given entry,
+  /// which the caller enters as it leaves its range for code where no
+  /// function is known to start, building the fragment on its own if nothing
+  /// is built there yet, and returns the current status of what is built
+  /// there.
+  abstract AddFragmentDependency:
+       caller: Addr
+     * entry: Addr
+    -> CalleeStatus
+
+  /// Proves that a function starts where the fragment at the given address
+  /// starts, as the fragment calls its own entry, which makes it a function
+  /// that builds again as one.
+  abstract ProveEntry: addr: Addr -> unit
 
   /// Gets the status of the function located at `addr`, which tells whether it
   /// has been built, and if so, what its callers need to know about it.
@@ -738,15 +750,31 @@ and IManagerAccessible<'FnCtx, 'GlCtx> =
        addr: Addr
     -> CalleeStatus
 
+  /// Checks if a function starts at the given address, as a builder builds
+  /// one there: a builder of a fragment builds no function, and one that
+  /// failed starts none.
+  abstract IsFunctionEntry: addr: Addr -> bool
+
+  /// Returns where the fragments start, but those that have retired, within
+  /// the range of the builder at the given address, past the address, in
+  /// order.
+  abstract GetFragmentEntriesWithin: addr: Addr -> Addr[]
+
   /// Gets the status of an external function, creating its builder if needed.
   abstract GetExternalCalleeStatus:
        reference: ExternalFunctionReference
      * name: string
     -> CalleeStatus
 
-  /// Gets the next function address of the given function address. If there's
+  /// Gets where the closest function past the given address starts, which is
+  /// the next function of a function that starts at the address. If there's
   /// no next function, this returns None.
   abstract GetNextFunctionAddress: addr: Addr -> Addr option
+
+  /// Gets where the closest function below the given address starts, which is
+  /// the function that code at the address lies amid, as far as the recovery
+  /// knows. If there's no function below, this returns None.
+  abstract GetPreviousFunctionAddress: addr: Addr -> Addr option
 
   /// Gets the current user-defined global state of the TaskManager.
   abstract GetGlobalContext: accessor: ('GlCtx -> 'Res) -> 'Res
@@ -764,14 +792,3 @@ and CalleeStatus =
   | Building
   /// The function failed to be built, or it is not a function at all.
   | Failed
-
-/// Represents what the manager knows about a function that another function
-/// calls as its tail, which may be a function only on the guess that a jump
-/// there calls one.
-and TailCalleeStatus =
-  /// The callee is a function, which more than a guess shows.
-  | KnownTailCallee of CalleeStatus
-  /// The callee is a function only on the guess that the jumps there call it
-  /// as their tail, which the building of a function that jumps there may
-  /// refute.
-  | GuessedTailCallee of CalleeStatus

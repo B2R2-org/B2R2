@@ -24,6 +24,7 @@
 
 namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
+open B2R2
 open B2R2.ABI
 open B2R2.BinIR.LowUIR
 open B2R2.FrontEnd
@@ -78,22 +79,24 @@ module private S390CFGRecoveryRules =
     | _ ->
       false
 
-  /// Checks if the jump at jmpAddr enters a part that its function splits
-  /// off, as the call frame information tells.
-  let entersSplitOffPart (hdl: BinHandle) jmpAddr target =
-    match hdl.File with
-    | :? ELFBinFile as elf -> elf.IsWithinSplitOffPart(jmpAddr, target)
-    | _ -> false
-
-  /// Checks if the entry at the given index of the given table sends the jump
-  /// below the function, where no part that the function splits off lies.
-  let leadsBelowFunction (ctx: CFGBuildingContext<_, _>) jmptbl idx =
-    let hdl = ctx.BinHandle
-    match JmpTableInfo.tryReadTarget hdl jmptbl idx with
-    | Some target when target < ctx.FunctionAddress ->
-      not (entersSplitOffPart hdl jmptbl.InsAddr target)
-    | _ ->
-      false
+  /// Returns where the pools of literals lie that the calls of the function of
+  /// the given context branch over, as branchesOverLiterals tells: from past
+  /// the call up to where it goes.
+  let findBranchedOverPools (ctx: CFGBuildingContext<_, _>) =
+    ctx.CFG.Vertices
+    |> Array.choose (fun v ->
+      let bbl = v.VData.Internals
+      if bbl.IsAbstract then
+        None
+      else
+        let ins = bbl.LastInstruction
+        let past = ins.Address + uint64 ins.Length
+        match ins.DirectBranchTarget() with
+        | true, target
+          when ins.IsCall && target > past && branchesOverLiterals ctx bbl ->
+          Some(AddrRange.create past (target - 1UL))
+        | _ ->
+          None)
 
   /// Checks if the instruction at the given address works on two operands in
   /// storage, and code of the function from its entry up to there runs it by
@@ -128,20 +131,6 @@ module private S390CFGRecoveryRules =
       (op = S390.Opcode.STMG || op = S390.Opcode.STMY || op = S390.Opcode.STM)
       && first <= S390.Register.R14
     | _ ->
-      false
-
-  /// Checks if the code at the given address looks like the start of a
-  /// function: it starts by saving R14 and R15 in the area that the caller
-  /// keeps for them, as a function does to save the address that it returns
-  /// to and the stack pointer of its caller, and no code runs into it. GCC
-  /// saves them amid a function past code that may return early, which runs
-  /// into the saving otherwise.
-  let startsLikeFunction (ctx: CFGBuildingContext<_, _>) addr =
-    match ctx.BBLFactory.PeekInstruction addr with
-    | Ok ins ->
-      storesLinkAndStack (ins :?> S390.Instruction)
-      && S390Code.liesPastFlowEnd ctx.ScanningUnit addr
-    | Error _ ->
       false
 
   /// Checks if the call that ends the given vertex saves the address past it
@@ -182,10 +171,7 @@ module private S390CFGRecoveryRules =
 /// code of a function, where the label of an unreachable default lands. A call
 /// that saves the address past it in another register than R14 calls nothing,
 /// as 31-bit code branches over a pool of literals that way to learn where the
-/// pool lies. A jump to code that no code runs into and that starts by saving
-/// R14 and R15 may call a function there as its tail, as clang lays a function
-/// that only such jumps lead to right past the one that jumps to it, before
-/// the recovery knows of the next function. A call right before code that
+/// pool lies. A call right before code that
 /// saves R14 and R15 never returns there, whatever its callee does, as clang
 /// lays a function right past a call to error with a status that it knows is
 /// not zero, where the recovery may not tell.
@@ -201,26 +187,17 @@ type internal S390CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   override _.IsJumpTableHole(ctx, target) =
     isExecuteTemplate ctx target
 
-  override _.EndsJumpTableBefore(ctx, jmptbl, idx) =
+  /// Takes a nop, or a template that EXRL runs, for padding.
+  override _.IsPadding ins = S390Code.isPadding ins
+
+  /// Finds the pools of literals that the calls of the function branch over.
+  override _.FindReadData ctx = findBranchedOverPools ctx
+
+  override this.EndsJumpTableBefore(ctx, jmptbl, idx) =
     let isPast = Option.exists (fun n -> idx >= n)
+    let rules = this :> ICFGRecoveryRules<_, _>
     isPast jmptbl.AdmittedEntryCount
     || isPast jmptbl.MaskedEntries
-    || leadsBelowFunction ctx jmptbl idx
-
-  /// Judges a jump to the entry of another function a tail call, as every
-  /// architecture does, while a jump to code that looks like the start of a
-  /// function may call one there, where none starts yet, as its tail.
-  override _.JudgeTailCall(ctx, jmpAddr, target) =
-    match base.JudgeTailCall(ctx, jmpAddr, target) with
-    | NotTailCall when target <> ctx.FunctionAddress
-                       && startsLikeFunction ctx target ->
-      TentativeTailCall
-    | judgment ->
-      judgment
+    || (idx = 0 && leadsBelowRangeAt ctx rules jmptbl idx)
 
   override _.RefutesReturn(ctx, v) = callsBeforeSave ctx v
-
-  override this.FindFunctionsMissingTailCalls builders =
-    findFunctionsMissingTailCalls this false builders
-
-  override this.TryFindRevisionInputs ctx = Some(findRevisionInputs this ctx)

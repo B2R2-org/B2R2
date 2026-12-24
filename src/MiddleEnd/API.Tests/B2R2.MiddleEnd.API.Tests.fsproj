@@ -17,6 +17,7 @@
     <Compile Include="FunctionDependenceMapTests.fs" />
     <Compile Include="ParallelArrayTests.fs" />
     <Compile Include="BuilderChangesTests.fs" />
+    <Compile Include="CFGBuilderTableTests.fs" />
     <Compile Include="RevisionWatchersTests.fs" />
     <Compile Include="BinaryBrewTests.fs" />
     <Compile Include="PEBinaryBrewTests.fs" />

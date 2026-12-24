@@ -63,9 +63,7 @@ type BinaryBrew<'FnCtx, 'GlCtx>
     CFGBuilderTable(hdl, exnInfo, irBlkOptimizer, cfgBuilder, knowsAllEntries)
 
   let buildersToFunctions (builders: CFGBuilderTable<_, _>) =
-    builders.Values
-    |> Array.filter (fun builder -> builder.BuilderState = Finished)
-    |> FunctionCollection
+    builders.ToFunctions() |> FunctionCollection
 
   /// The identification as one that also finds functions in what the recovery
   /// builds, if it is one.

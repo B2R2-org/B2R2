@@ -83,6 +83,33 @@ type private OrderedCallGraph() =
   /// Gets the callers of the given function in the order of their calls.
   member _.GetCallers callee = toArray callers callee
 
+  /// Checks if a caller of the given function satisfies the given predicate,
+  /// going through the callers without copying them.
+  member _.ExistsCaller(callee, pred: Addr -> bool) =
+    match callers.TryGetValue callee with
+    | true, list ->
+      let mutable node = list.First
+      let mutable found = false
+      while not found && not (isNull node) do
+        found <- pred node.Value
+        node <- node.Next
+      found
+    | false, _ ->
+      false
+
+  /// Applies the given action to each callee of the given function, going
+  /// through the callees without copying them, which the action leaves as
+  /// they are.
+  member _.IterCallees(caller, action: Addr -> unit) =
+    match callees.TryGetValue caller with
+    | true, list ->
+      let mutable node = list.First
+      while not (isNull node) do
+        action node.Value
+        node <- node.Next
+    | false, _ ->
+      ()
+
   /// Gets the callees of the given function in the order of its calls.
   member _.GetCallees caller = toArray callees caller
 
@@ -184,6 +211,37 @@ type internal FunctionDependenceMap() =
   /// the call graph, but excluding the recursive calls.
   member _.GetConfirmedCallers(callee: Addr) =
     cg.GetCallers callee |> Array.filter (fun caller -> caller <> callee)
+
+  /// Checks if an immediate **confirmed** caller function of the given callee,
+  /// other than the callee itself, satisfies the given predicate.
+  member _.ExistsConfirmedCaller(callee: Addr, pred) =
+    cg.ExistsCaller(callee, fun caller -> caller <> callee && pred caller)
+
+  /// Checks if the given callee has an immediate caller function other than
+  /// itself, whether the temporary graph or the call graph holds its call.
+  member _.HasCaller(callee: Addr) =
+    let hasTemp =
+      match tgVertices.TryGetValue callee with
+      | true, v -> tg.GetPreds v |> Array.exists (fun p -> p.VData <> callee)
+      | false, _ -> false
+    hasTemp || cg.ExistsCaller(callee, fun caller -> caller <> callee)
+
+  /// Checks if every immediate caller function of the given callee other than
+  /// itself satisfies the given predicate, whether the temporary graph or the
+  /// call graph holds its call.
+  member _.AllCallersSatisfy(callee: Addr, pred) =
+    let violates caller = caller <> callee && not (pred caller)
+    let tempsSatisfy =
+      match tgVertices.TryGetValue callee with
+      | true, v -> tg.GetPreds v |> Array.exists (_.VData >> violates) |> not
+      | false, _ -> true
+    tempsSatisfy && not (cg.ExistsCaller(callee, violates))
+
+  /// Applies the given action to each immediate **confirmed** callee function
+  /// of the given caller from the call graph, other than the caller itself.
+  member _.IterConfirmedCallees(caller: Addr, action) =
+    cg.IterCallees(caller, fun callee ->
+      if callee <> caller then action callee else ())
 
   /// Returns an array of sets of mutually recursive nodes in the temporary
   /// dependence graph.

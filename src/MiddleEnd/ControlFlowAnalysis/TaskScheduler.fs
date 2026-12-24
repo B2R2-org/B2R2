@@ -56,6 +56,16 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
 
   let workingSet = HashSet<Addr>()
 
+  /// The builders that a worker builds now, from when the manager hands one
+  /// over until it reports, whose code may change at any moment.
+  let building = HashSet<Addr>()
+
+  /// The tail calls of each function, as findTailCalls finds them, which the
+  /// manager reads again and again while the function stays the same: its
+  /// builder forgets them as a worker builds it, as it reports, and as it
+  /// starts over, while a builder that no worker builds keeps its code.
+  let tailCallsCache = Dictionary<Addr, (Addr * ILowUIRBasicBlock[])[]>()
+
   /// The requests that wait for each builder to stop building, by its entry
   /// point. Another builder posts one when it wants to update the status of
   /// this builder while this builder is running.
@@ -82,8 +92,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   /// Functions with a jump table that finished while gap analysis waited.
   let functionsAwaitingGaps = HashSet<Addr>()
 
-  /// Functions that start only on the guess that the jumps to them call them
-  /// as their tail, or on a guess of the identification. A call or the
+  /// Functions that start only on a guess of the identification. A call or the
   /// identification proves one, which then is a function like any other.
   let guessedEntries = HashSet<Addr>()
 
@@ -95,6 +104,10 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   /// there stays within its function, unless a call proves a function there
   /// after all.
   let refutedEntries = HashSet<Addr>()
+
+  /// The functions that calls led to whose building failed, which bound the
+  /// functions around them only while a function calls them.
+  let failedCallees = HashSet<Addr>()
 
   /// The builders that may have yet to finish or fail, which the check for the
   /// end of the recovery reads instead of every builder: those that have left
@@ -143,11 +156,24 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     noteChange builder
     builder.Invalidate()
 
+  /// Checks if the builder at the given address is that of a fragment that
+  /// has retired, which builds nothing until it is revived, as if it had
+  /// never come to light, whatever asks it to build again, such as a callee
+  /// whose return its callers wait on.
+  let isDormant addr = builders.IsRetired addr && builders.IsFragment addr
+
+  /// Builds the function of the given builder, unless it is dormant, as
+  /// isDormant tells.
   let assignCFGBuildingTaskNow (builder: ICFGBuildable<_, _>) =
-    workingSet.Add builder.EntryPoint |> ignore
-    noteChange builder
-    builder.Authorize()
-    taskStream.Post <| BuildCFG builder
+    if isDormant builder.EntryPoint then
+      ()
+    else
+      workingSet.Add builder.EntryPoint |> ignore
+      building.Add builder.EntryPoint |> ignore
+      tailCallsCache.Remove builder.EntryPoint |> ignore
+      noteChange builder
+      builder.Authorize()
+      taskStream.Post <| BuildCFG builder
 
   let isBuilderFinished (builder: IFunctionBuilder) =
     builder.BuilderState = Finished || builder.BuilderState = ForceFinished
@@ -173,6 +199,18 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     | Error _ ->
       Failed
 
+  /// Checks if a function starts at the given address: a builder builds one
+  /// there, rather than a fragment, and has not failed, or a call or the
+  /// identification proved that one starts there, which stays so, whatever
+  /// its builder goes through.
+  let isFunctionEntry addr =
+    match builders.TryGetBuilder addr with
+    | Ok builder ->
+      not (builders.IsFragment addr)
+      && (builder.BuilderState <> Invalid || builders.IsProven addr)
+    | Error _ ->
+      false
+
   let terminateWorkers () = taskStream.Close()
 
   /// Aborts the whole recovery, as the scheduler state can no longer be
@@ -188,6 +226,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     builder.Context.ActionQueue.Push EndGapAnalysis
 
   let resetBuilder (builder: ICFGBuildable<_, _>) =
+    tailCallsCache.Remove builder.EntryPoint |> ignore
     dependenceMap.RemoveCallEdgesFrom builder.EntryPoint
     delayedRequests.Remove builder.EntryPoint |> ignore
     noteChange builder
@@ -256,10 +295,153 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       else
         ()
 
-  /// Gives up the guess that a function starts where the given builder does,
-  /// as its building failed or a function that calls it as its tail refuted
-  /// it. The functions that call it as their tail, which only jumps there do,
-  /// build again, and their jumps there stay within them from then on.
+  /// Returns the builder of the function at the given address, if the binary
+  /// defines one there, rather than an external function.
+  let tryGetBuildable addr =
+    match builders.TryGetBuilder addr with
+    | Ok(:? ICFGBuildable<'FnCtx, 'GlCtx> as builder) -> Some builder
+    | _ -> None
+
+  /// Returns where the closest function past the given address starts: the
+  /// next function of the builder there, if one is, as it keeps it.
+  let findNextFunctionAddress addr =
+    match builders.TryGetBuilder addr with
+    | Ok builder -> builder.NextFunctionAddress
+    | Error _ -> builders.TryFindBoundingEntryAfter addr
+
+  /// Returns where the fragments start, but the retired ones, within the range
+  /// of the builder at the given address, past the address.
+  let findFragmentEntriesWithin addr =
+    builders.FindFragmentEntriesWithin(addr, findNextFunctionAddress addr)
+
+  /// Returns where the function starts that the code at the given address lies
+  /// amid, as the closest function below it that the binary defines.
+  let tryFindHostOf addr =
+    builders.TryFindBoundingEntryBefore addr
+    |> Option.filter (tryGetBuildable >> Option.isSome)
+
+  /// Finds the tail calls of the function of the given builder, each as where
+  /// it goes and the blocks that make it: those that it has made, and those
+  /// that wait for what their callees turn out to be.
+  let findTailCalls (builder: ICFGBuildable<_, _>) =
+    let ctx = builder.Context
+    let cfg = ctx.CFG
+    let blocks =
+      cfg.Vertices
+      |> Array.map (fun v -> v.VData.Internals)
+      |> Array.filter (fun bbl -> not bbl.IsAbstract)
+    let blocksEndingAt (callSite: CallSite) =
+      let addr = callSite.CallSiteAddress
+      blocks |> Array.filter (fun bbl -> bbl.LastInstruction.Address = addr)
+    let made =
+      cfg.Vertices
+      |> Array.filter (fun v ->
+        v.VData.Internals.IsAbstract
+        && cfg.GetPredEdges v |> Array.exists (fun e -> e.Label = TailCallEdge))
+      |> Array.map (fun v ->
+        let preds = cfg.GetPreds v |> Array.map _.VData.Internals
+        v.VData.Internals.PPoint.Address, preds)
+    let pending =
+      ctx.PendingCallActions
+      |> Seq.collect (fun (KeyValue(callee, actions)) ->
+        actions
+        |> Seq.choose (function
+          | MakeTlCall(callSite, _, _) -> Some(callee, blocksEndingAt callSite)
+          | _ -> None))
+      |> Seq.toArray
+    Array.append made pending
+
+  /// Gets the tail calls of the function of the given builder, as
+  /// findTailCalls finds them, reading the function anew only once it has
+  /// changed, unless a worker builds it now.
+  let getTailCalls (builder: ICFGBuildable<_, _>) =
+    let entry = builder.EntryPoint
+    if building.Contains entry then
+      findTailCalls builder
+    else
+      match tailCallsCache.TryGetValue entry with
+      | true, calls ->
+        calls
+      | false, _ ->
+        let calls = findTailCalls builder
+        tailCallsCache[entry] <- calls
+        calls
+
+  /// Checks if the function of the given builder reaches code at or past the
+  /// given address, up to where its range ends: a block of it runs past where
+  /// its range ended, or it calls such code as its tail, or the function that
+  /// bounds it now, which may be a guess that only its jump made while the
+  /// range ended at the address.
+  let reachesAtOrPast (builder: ICFGBuildable<_, _>) addr =
+    let next = builder.NextFunctionAddress
+    let isAhead a = a >= addr && Option.forall (fun n -> a <= n) next
+    builder.Context.BlocksPastBoundary
+    |> Seq.exists (fun range -> range.Max >= addr)
+    || getTailCalls builder |> Array.exists (fst >> isAhead)
+
+  /// Builds again the function of the given builder, whose range has grown,
+  /// forgetting what it found of its jump tables within its old range, unless
+  /// it is being built, which has the tables in use.
+  let restartGrownFunction (builder: ICFGBuildable<_, _>) =
+    if builder.BuilderState <> InProgress then
+      jumpTables.Forget builder.EntryPoint
+      restartBuilder builder
+    else
+      (delayedRequestsOf builder).Enqueue ResetBuilder
+
+  /// Builds again the function that the given address bounded, now that the
+  /// builder there has retired, if the function reached the code there: its
+  /// range reaches further now, as do those of the fragments between them.
+  let restartFunctionCutAt addr =
+    builders.FindFragmentsBefore addr
+    |> Array.append (Option.toArray (tryFindHostOf addr))
+    |> Array.choose tryGetBuildable
+    |> Array.iter (fun prev ->
+      if prev.BuilderState <> Invalid && reachesAtOrPast prev addr then
+        restartGrownFunction prev
+      else
+        ())
+
+  /// Checks if the builder at the given caller address enters the fragment at
+  /// the given entry as it leaves its range, below its entry or past where
+  /// the range ends, as a function always does, which it does whether a
+  /// fragment starts there or not, rather than as a fragment goes on into
+  /// another one where it reaches its entry amid its range.
+  let entersIndependently caller entry =
+    let next = findNextFunctionAddress caller
+    not (builders.IsFragment caller)
+    || entry < caller
+    || Option.exists (fun next -> entry >= next) next
+
+  /// Checks if a block that the given builder has built holds the given
+  /// address.
+  let holdsCodeAt (builder: ICFGBuildable<_, _>) addr =
+    builder.Context.CFG.Vertices
+    |> Array.exists (fun v ->
+      let bbl = v.VData.Internals
+      not bbl.IsAbstract && bbl.Range.IsIncluding addr)
+
+  /// Builds again the fragments that hold the code at the given entry of a
+  /// fragment that has come to light or back, as a fragment goes on into
+  /// another one where it reaches its entry, rather than takes in its code. A
+  /// fragment that is being built is checked as it reports, as
+  /// reachesNewFragment tells.
+  let restartFragmentsHolding entry =
+    for addr in builders.FindFragmentsBefore entry do
+      match tryGetBuildable addr with
+      | Some fragment
+        when fragment.BuilderState <> InProgress
+             && fragment.BuilderState <> Invalid
+             && holdsCodeAt fragment entry ->
+        restartBuilder fragment
+      | _ ->
+        ()
+
+  /// Gives up the guess of the identification that a function starts where
+  /// the given builder does, as its building failed or a function runs on
+  /// into its code. The functions that call it as their tail build again, and
+  /// their jumps there go on within them from then on, as does the function
+  /// that the guess bounded, if it reached the code there.
   let giveUpGuess (builder: ICFGBuildable<_, _>) =
     let fnAddr = builder.EntryPoint
 #if CFGDEBUG
@@ -278,6 +460,30 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
         restartBuilderIfNotInProgress caller
       else
         ()
+    restartFunctionCutAt fnAddr
+
+  /// Forgets the builder at the given address if it failed to build a
+  /// function that nothing proved to start there, as a guess, rather than a
+  /// fragment, as a function enters a fragment there: its failure tells
+  /// nothing of the fragment, which may start in another instruction set, so
+  /// the table builds the fragment anew in its place. A function that a call
+  /// or the identification proved stays, as its code is broken, and so is
+  /// the function that enters it. Returns whether the builder bounded the
+  /// functions around it, as the function that it cut reaches further once
+  /// the fragment, which bounds none, takes its place.
+  let forgetFailedFunctionAt entry =
+    match builders.TryGetBuilder entry with
+    | Ok builder
+      when builder.BuilderState = Invalid
+           && not (builders.IsFragment entry)
+           && not (builders.IsProven entry) ->
+      jumpTables.Forget entry
+      guessedEntries.Remove entry |> ignore
+      identifiedGuesses.Remove entry |> ignore
+      failedCallees.Remove entry |> ignore
+      builders.IsBounding entry
+    | _ ->
+      false
 
   let rec rollback (builder: ICFGBuildable<_, _>) =
     if rollbackOnGapAnalysis builder || jumpTables.Rollback builder then
@@ -333,17 +539,6 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   /// given address while it was being built.
   let isRefutedGuess addr =
     guessedEntries.Contains addr && refutedEntries.Contains addr
-
-  /// Checks if the code at the given address may be taken for a function on
-  /// the guess that a jump calls it as its tail: no guess there has been
-  /// given up, and no builder there has failed.
-  let mayGuessEntry addr =
-    if refutedEntries.Contains addr then
-      false
-    else
-      match builders.TryGetBuilder addr with
-      | Ok builder -> builder.BuilderState <> Invalid
-      | Error _ -> true
 
   let getAllStoppedCycle (cycleAddrs: Addr[]) =
     let tuples = Array.zeroCreate cycleAddrs.Length
@@ -421,10 +616,9 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
         match getAllStoppedCycle cycleAddrs with
         | Ok deps ->
           (* A guess is forced to finish first, rather than given up, as
-             recursion ties a function that a jump calls as its tail to the
-             jump as often as a wrong guess does. Jumps alone call a guess,
-             so its forced status cuts no code of theirs, and it is still a
-             guess, built again once every builder is done. *)
+             recursion ties a function to its callers as often as a wrong
+             guess does. It is still a guess, built again once every builder
+             is done. *)
           match Array.tryFind (fst >> guessedEntries.Contains) deps with
           | Some(_, guess) -> forceFinishGuess guess
           | None -> strategy.OnCyclicDependency deps |> forceFinish
@@ -435,10 +629,30 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
           ()
       )
 
+  /// Builds again the fragment at the given address that a proof has just
+  /// made a function, if it has built or is building, as it stopped where
+  /// other fragments start, while a function goes on into their code. One
+  /// that failed stays failed, as its code is broken either way.
+  let restartPromoted addr =
+    match tryGetBuildable addr with
+    | Some builder
+      when builder.BuilderState <> Initialized
+           && builder.BuilderState <> Invalid ->
+      restartBuilderIfNotInProgress builder
+    | _ ->
+      ()
+
   /// Proves that a function starts at the given address, as a call or the
-  /// identification shows: a guess there is a guess no more, and the builder
-  /// that a given-up guess left there starts over.
+  /// identification shows: a fragment there is a function from now on, which
+  /// bounds the functions around it and builds again as one, a guess there is
+  /// a guess no more, and the builder that a given-up guess left there starts
+  /// over.
   let proveEntry addr =
+    if builders.Promote addr then
+      noteGuessChange ()
+      restartPromoted addr
+    else
+      ()
     match builders.TryGetBuilder addr with
     | Ok builder when refutedEntries.Contains addr ->
       if builder.BuilderState = Invalid then
@@ -493,14 +707,17 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     |> Array.distinct
     |> Array.filter isToBuild
 
-  /// Returns the function of every builder that has finished. The builders are
-  /// gone through, and each makes its function, in parallel, as no builder
-  /// runs once every one is done.
+  /// Returns the function of every builder that has finished, but those that
+  /// have retired. The builders are gone through, and each makes its
+  /// function, in parallel, as no builder runs once every one is done.
   let collectRecovered () =
     builders.Values
     |> ParallelArray.choose (fun builder ->
-      if builder.BuilderState = Finished then ValueSome(builder.ToFunction())
-      else ValueNone)
+      if builder.BuilderState = Finished
+         && not (builders.IsRetired builder.EntryPoint) then
+        ValueSome(builder.ToFunction())
+      else
+        ValueNone)
 
   /// Tells whether the builder at the given address, which was finished or not
   /// as the change tells, built its function anew since: it was not finished,
@@ -510,11 +727,12 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     | Ok builder -> not wasFinished && builder.BuilderState = Finished
     | Error _ -> false
 
-  /// Returns the functions of the builders that the given changes name, in the
-  /// order of their entries.
+  /// Returns the functions of the builders that the given changes name, but
+  /// those that have retired, in the order of their entries.
   let collectAdded (changes: struct (Addr * bool)[]) =
     changes
     |> Array.map (fun struct (addr, _) -> addr)
+    |> Array.filter (not << builders.IsRetired)
     |> Array.sort
     |> Array.map (fun addr -> builders[addr].ToFunction())
 
@@ -628,15 +846,17 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
         member _.StartBuilding _ = invalidOp changes
         member _.NoteEntryMode(_, _) = invalidOp changes
         member _.AddDependency(_, _) = invalidOp changes
-        member _.GuessTailCallee _ = invalidOp changes
-        member _.MayGuessTailCallee addr = mayGuessEntry addr
         member _.AddTailCallDependency(_, _) = invalidOp changes
-        member _.RefuteTailCallee _ = invalidOp changes
+        member _.AddFragmentDependency(_, _) = invalidOp changes
+        member _.ProveEntry _ = invalidOp changes
         member _.GetCalleeStatus addr =
           builders.TryGetBuilder addr |> toCalleeStatus
+        member _.IsFunctionEntry addr = isFunctionEntry addr
+        member _.GetFragmentEntriesWithin addr = findFragmentEntriesWithin addr
         member _.GetExternalCalleeStatus(_, _) = invalidOp changes
-        member _.GetNextFunctionAddress addr =
-          builders[addr].NextFunctionAddress
+        member _.GetNextFunctionAddress addr = findNextFunctionAddress addr
+        member _.GetPreviousFunctionAddress addr =
+          builders.TryFindBoundingEntryBefore addr
         member _.GetGlobalContext accessor = accessor globalCtx
         member _.UpdateGlobalContext _ = invalidOp changes }
 
@@ -764,13 +984,15 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
 
   /// Returns the builders of the functions whose revision may tell otherwise
   /// once the functions at the given addresses have been built anew: those
-  /// functions, those right before them, whose next function they are, and
-  /// those that read where they start, in the order of their entries.
+  /// functions, those right before them, whose next function they are, the
+  /// fragments in between, whose ranges they end as well, and those that read
+  /// where they start, in the order of their entries.
   let findAffected (watchers: RevisionWatchers) addrs =
     addrs
     |> Array.collect (fun addr ->
       let preceding = builders.TryFindPrecedingEntry addr |> Option.toArray
-      Array.concat [ [| addr |]; preceding; watchers.Find addr ])
+      let fragments = builders.FindFragmentsBefore addr
+      Array.concat [ [| addr |]; preceding; fragments; watchers.Find addr ])
     |> Array.distinct
     |> Array.sort
     |> Array.choose tryGetFinished
@@ -858,28 +1080,189 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     | nextCandidates ->
       startBuilding nextCandidates |> ignore
 
-  /// Gives up the guesses that no function calls as its tail any longer, once
-  /// every builder is done, as the functions that did were built again since
-  /// without the jumps there. Giving up one may leave another uncalled. The
-  /// guesses of the identification, which no jump calls, stay.
-  let rec giveUpUncalledGuesses () =
-    let isUncalled addr =
-      not (identifiedGuesses.Contains addr)
-      && dependenceMap.GetConfirmedCallers addr
-         |> Array.forall (fun caller ->
-           builders[caller].BuilderState <> Finished)
-    match guessedEntries |> Seq.filter isUncalled |> Seq.toArray with
-    | [||] ->
-      ()
-    | uncalled ->
-      Array.iter refuteEntry uncalled
-      giveUpUncalledGuesses ()
+  /// Checks if the given builder has left out the code at the given address as
+  /// lying past where the next function starts, as its function runs on into
+  /// the code there.
+  let leavesOut (builder: ICFGBuildable<_, _>) addr =
+    builder.Context.BlocksPastBoundary
+    |> Seq.exists (fun range -> range.IsIncluding addr)
 
-  /// Tells whether the builder at the given address has finished or failed.
+  /// Checks if the function of the given builder runs on into the function at
+  /// the given address, which it calls as its tail there: a block of it ends
+  /// right before the address with no jump that goes nowhere else.
+  let runsOnInto builder addr =
+    let fallsInto (bbl: ILowUIRBasicBlock) =
+      not bbl.IsAbstract
+      && bbl.Range.Max + 1UL = addr
+      && (match bbl.Terminator with
+          | B2R2.BinIR.LowUIR.InterJmp _ -> false
+          | _ -> true)
+    getTailCalls builder
+    |> Array.exists (fun (target, blocks) ->
+      target = addr && Array.exists fallsInto blocks)
+
+  /// Checks if the function of the given builder reaches the code of the
+  /// guess of the identification at the given address, which bounds it: it
+  /// leaves out code there, or runs on into it.
+  let reachesGuess builder guess =
+    leavesOut builder guess || runsOnInto builder guess
+
+  /// Finds the guess of the identification that bounds the function of the
+  /// given builder, if the function reaches its code, as reachesGuess tells,
+  /// as a function does that calls one which the recovery has found to return
+  /// since the guess.
+  let tryFindRunIntoGuess (builder: ICFGBuildable<_, _>) =
+    match builder.NextFunctionAddress with
+    | Some next
+      when identifiedGuesses.Contains next && reachesGuess builder next ->
+      Some next
+    | _ ->
+      None
+
+  /// Gives up the given guess of the identification, which the function of the
+  /// given builder runs on into, and builds the function again to take in the
+  /// code there, before the given result counts. The function keeps what it
+  /// found of its return before, which its callers know, to compare it with
+  /// what it finds this time.
+  let rebuildPastGuess (builder: ICFGBuildable<_, _>) guess result =
+    match result with
+    | MoveOnButReloadCallers prevStatus ->
+      builder.Context.NonReturningStatus <- prevStatus
+    | _ ->
+      ()
+    refuteEntry guess
+    jumpTables.Forget builder.EntryPoint
+    restartBuilder builder
+
+  /// Checks if the fragment of the given builder holds the code at the entry
+  /// of a fragment within its range that came to light after it started to
+  /// build, where it would have stopped. The manager checks as the fragment
+  /// reports, as no fragment that comes to light restarts one being built,
+  /// and no fragment comes to light while the manager handles a report.
+  let reachesNewFragment (builder: ICFGBuildable<_, _>) =
+    let ctx = builder.Context
+    ctx.IsFragmentUnit
+    && findFragmentEntriesWithin builder.EntryPoint
+       |> Array.exists (fun entry ->
+         not (ctx.FragmentStops.Contains entry) && holdsCodeAt builder entry)
+
+  /// Builds again the fragment of the given builder, which holds the code of a
+  /// fragment that came to light after it started to build, before the given
+  /// result counts, to stop there. The fragment keeps what it found of its
+  /// return before, which its callers know, to compare it with what it finds
+  /// this time.
+  let rebuildAtNewFragment (builder: ICFGBuildable<_, _>) result =
+    match result with
+    | MoveOnButReloadCallers prevStatus ->
+      builder.Context.NonReturningStatus <- prevStatus
+    | _ ->
+      ()
+    restartBuilder builder
+
+  /// Tells whether the builder at the given address has finished or failed,
+  /// or is dormant, as isDormant tells, which builds no more.
   let isSettled addr =
     match builders[addr].BuilderState with
     | Finished | Invalid -> true
-    | _ -> false
+    | _ -> isDormant addr
+
+  /// Tells whether a builder has left both states since the check for the end
+  /// of the recovery last went through them.
+  let hasUnsettled () = unsettled |> Seq.exists (not << isSettled)
+
+  /// Checks if the given builder has built what it builds, so that what it
+  /// enters is reached.
+  let hasBuilt (builder: IFunctionBuilder) =
+    builder.BuilderState = Finished || builder.BuilderState = ForceFinished
+
+  /// Checks if the function at the given address has built, and has neither
+  /// retired nor is a fragment.
+  let isBuiltFunction addr =
+    not (builders.IsFragment addr)
+    && not (builders.IsRetired addr)
+    && hasBuilt builders[addr]
+
+  /// Finds the fragments that the functions reach, as they leave their ranges
+  /// for them, and as those fragments leave theirs in turn, as
+  /// entersIndependently tells: a fragment that only fragments enter, where
+  /// they reach its entry amid their ranges, is reached by none of them. The
+  /// search starts from the callers of the fragments, as the fragments are
+  /// far fewer than the functions, and it runs each time every builder is
+  /// done.
+  let findReachedFragments () =
+    let reached = HashSet<Addr>()
+    let queue = Queue<Addr>()
+    let reach caller callee =
+      if builders.IsFragment callee
+         && entersIndependently caller callee
+         && reached.Add callee
+         && hasBuilt builders[callee] then
+        queue.Enqueue callee
+      else
+        ()
+    for entry in builders.GetFragmentEntries() do
+      for caller in dependenceMap.GetConfirmedCallers entry do
+        if isBuiltFunction caller then reach caller entry else ()
+    while queue.Count > 0 do
+      let caller = queue.Dequeue()
+      dependenceMap.IterConfirmedCallees(caller, fun callee ->
+        reach caller callee)
+    reached
+
+  /// Retires the given fragment, which no function reaches, and builds again
+  /// the reached fragments that went on into it, which take in its code from
+  /// then on.
+  let retireFragment (reached: HashSet<Addr>) entry =
+    builders.Retire entry
+    for caller in dependenceMap.GetConfirmedCallers entry do
+      match tryGetBuildable caller with
+      | Some fragment when reached.Contains caller ->
+        restartBuilderIfNotInProgress fragment
+      | _ ->
+        ()
+
+  /// Retires the fragments that no function reaches any longer, once every
+  /// builder is done, as findReachedFragments tells, as when the function that
+  /// left its range for one builds again in a range that has changed since: a
+  /// fragment that nothing reaches stops no fragment, and the identification
+  /// reads none of it, so that what is left is what the recovery builds had
+  /// the fragment never come to light.
+  let retireUnreachedFragments () =
+    let reached = findReachedFragments ()
+    for entry in builders.GetLiveFragmentEntries() do
+      if reached.Contains entry then () else retireFragment reached entry
+
+  /// Retires the builders of the functions that calls led to whose building
+  /// failed, once every builder is done, if no function calls them any
+  /// longer, as when only code that a bogus entry of a jump table led to did:
+  /// the recovery lists no function there, so none bounds the function before
+  /// it, which builds again if it reached the code there.
+  let retireUncalledFailures () =
+    for addr in Seq.toArray failedCallees do
+      if builders[addr].BuilderState <> Invalid then
+        failedCallees.Remove addr |> ignore
+      elif not (dependenceMap.HasCaller addr) then
+        failedCallees.Remove addr |> ignore
+        builders.Retire addr
+        restartFunctionCutAt addr
+      else
+        ()
+
+  /// Gives up the guesses of the identification that the functions they bound
+  /// reach, once every builder is done, as handleResultOrGiveUp does as each
+  /// function reports: a function that finished before a guess came to light
+  /// reports no more.
+  let giveUpReachedGuesses () =
+    for guess in Seq.toArray identifiedGuesses do
+      match tryFindHostOf guess |> Option.bind tryGetBuildable with
+      | Some builder when identifiedGuesses.Contains guess ->
+        if builder.BuilderState = Finished
+           && builder.NextFunctionAddress = Some guess
+           && reachesGuess builder guess
+        then rebuildPastGuess builder guess MoveOn
+        else ()
+      | _ ->
+        ()
 
   /// Tells whether every builder has finished or failed, or which have been
   /// forced to finish where every other has, going through only the builders
@@ -901,8 +1284,12 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   let terminateIfAllDone () =
     match getTerminationStatus () with
     | AllDone ->
-      giveUpUncalledGuesses ()
-      if not (rebuildRevised ()) then buildMoreOrTerminate () else ()
+      retireUncalledFailures ()
+      retireUnreachedFragments ()
+      if hasUnsettled () then () else giveUpReachedGuesses ()
+      if hasUnsettled () then ()
+      elif not (rebuildRevised ()) then buildMoreOrTerminate ()
+      else ()
 #if CFGDEBUG
       dbglog ManagerTid "Termination" "All done."
 #endif
@@ -1035,6 +1422,17 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       updateCallers builder builders[callerAddr]
     finalizeBuilder builder entryPoint
 
+  /// Notes that the building of the function at the given address failed, if
+  /// a call led to it rather than a guess: such a function bounds those around
+  /// it only while a function calls it.
+  let noteFailedCallee addr =
+    if dependenceMap.HasCaller addr
+       && not (guessedEntries.Contains addr)
+       && not (builders.IsFragment addr) then
+      failedCallees.Add addr |> ignore
+    else
+      ()
+
   let handleResult entryPoint result =
     let builder = builders[entryPoint]
     workingSet.Remove entryPoint |> ignore
@@ -1074,43 +1472,20 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       <| $"{entryPoint:x}: {ErrorCase.toMessage e}"
 #endif
       (* invalid builder will be auto-reloaded later *)
-      if builder.BuilderState = Invalid then () else rollback builder
-
-  /// Checks if the given builder has left out the code at the given address as
-  /// lying past where the next function starts, as its function runs on into
-  /// the code there.
-  let leavesOut (builder: ICFGBuildable<_, _>) addr =
-    builder.Context.BlocksPastBoundary
-    |> Seq.exists (fun range -> range.IsIncluding addr)
-
-  /// Finds the guess of the identification that bounds the function of the
-  /// given builder, if the function runs on into it, as a function does that
-  /// calls one which the recovery has found to return since the guess.
-  let tryFindRunIntoGuess (builder: ICFGBuildable<_, _>) =
-    match builder.NextFunctionAddress with
-    | Some next
-      when identifiedGuesses.Contains next && leavesOut builder next ->
-      Some next
-    | _ ->
-      None
-
-  /// Gives up the given guess of the identification, which the function of the
-  /// given builder runs on into, and builds the function again to take in the
-  /// code there, before the given result counts. The function keeps what it
-  /// found of its return before, which its callers know, to compare it with
-  /// what it finds this time.
-  let rebuildPastGuess (builder: ICFGBuildable<_, _>) guess result =
-    match result with
-    | MoveOnButReloadCallers prevStatus ->
-      builder.Context.NonReturningStatus <- prevStatus
-    | _ ->
-      ()
-    refuteEntry guess
-    restartBuilder builder
+      if builder.BuilderState = Invalid then
+        ()
+      else
+        noteFailedCallee entryPoint
+        rollback builder
 
   /// Handles the result of a builder, or gives up the guess that a function
   /// starts where it does, which a function refuted while it was building, or
-  /// which the function of the builder runs on into.
+  /// the guess of the identification that bounds the function of the builder,
+  /// which the function reaches, as tryFindRunIntoGuess tells, building the
+  /// function again to take in the code there. A function that waits for
+  /// another may reach it all the same, and gets on with it at once instead
+  /// of waiting. A fragment that holds the code of one that came to light
+  /// since it started, as reachesNewFragment tells, builds again likewise.
   let handleResultOrGiveUp entryPoint result =
     let builder = builders[entryPoint]
     if isRefutedGuess entryPoint then
@@ -1118,14 +1493,20 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       giveUpGuess builder
     else
       match tryFindRunIntoGuess builder, result with
-      | Some guess, (MoveOn | MoveOnButReloadCallers _) ->
+      | Some guess, (MoveOn | MoveOnButReloadCallers _ | Wait) ->
         workingSet.Remove entryPoint |> ignore
         rebuildPastGuess builder guess result
+      | None, (MoveOn | MoveOnButReloadCallers _ | Wait)
+        when reachesNewFragment builder ->
+        workingSet.Remove entryPoint |> ignore
+        rebuildAtNewFragment builder result
       | _ ->
         handleResult entryPoint result
 
   /// Handles the result of a builder, unless the recovery has been aborted.
   let reportResult entryPoint result =
+    building.Remove entryPoint |> ignore
+    tailCallsCache.Remove entryPoint |> ignore
     if fatalErrors.Count > 0 then
       ()
     else
@@ -1145,6 +1526,18 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       failures.Add { EntryPoint = entryPoint; Exception = e }
       reportResult entryPoint (FailStop ErrorCase.UnexpectedError)
 
+  /// Notes the instruction set that a call says the function at the given
+  /// address starts in, building the function anew in that set in place of a
+  /// guess that failed in the other one, which tells nothing of the code.
+  let noteEntryMode addr mode =
+    builders.NoteEntryMode(addr, mode)
+    if builders.ReplaceFailedGuess(msgbox, addr, mode) then
+      failedCallees.Remove addr |> ignore
+      dependenceMap.RemoveCallEdgesFrom addr
+      noteGuessChange ()
+    else
+      ()
+
   /// Adds the dependency of the caller on the callee, building the callee if
   /// it is yet to be, and returns the status of the callee.
   let addDependency caller callee =
@@ -1163,24 +1556,34 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       dependenceMap.AddDependency(caller, callee, not <| isFinished callee)
     toCalleeStatus builder
 
-  /// Takes the code at the given address for a function on the guess that a
-  /// jump calls it as its tail, telling whether it may, as mayGuessEntry
-  /// tells. Where no builder is, the guess is all that makes it a function.
-  let guessEntry addr =
-    match builders.TryGetBuilder addr with
-    | Error _ when not (refutedEntries.Contains addr) ->
-      guessedEntries.Add addr |> ignore
-      true
-    | _ ->
-      mayGuessEntry addr
+  /// Brings back the given retired fragment, as a function or a fragment leaves
+  /// its range for it, building it again, as it may have gone on into
+  /// fragments that have retired since.
+  let reviveFragment entry =
+    builders.Revive entry
+    tryGetBuildable entry |> Option.iter restartBuilderIfNotInProgress
 
-  /// Tells the given status of a function that a jump calls as its tail, and
-  /// whether it is a function only on a guess.
-  let toTailCalleeStatus callee status =
-    if guessedEntries.Contains callee || refutedEntries.Contains callee then
-      GuessedTailCallee status
+  /// Adds the dependency of the caller on the fragment that it enters at the
+  /// given entry, building the fragment on its own if nothing is built there
+  /// yet, or bringing it back if it has retired and the caller leaves its
+  /// range for it. A fragment that comes to light or back makes the fragments
+  /// that hold its code build again.
+  let addFragmentDependency caller entry =
+    let wasLive = builders.IsLiveFragment entry
+    let bounded = forgetFailedFunctionAt entry
+    builders.TryGetOrCreateFragmentBuilder(msgbox, entry, caller) |> ignore
+    if builders.IsRetired entry
+       && builders.IsFragment entry
+       && entersIndependently caller entry then
+      reviveFragment entry
     else
-      KnownTailCallee status
+      ()
+    if bounded then restartFunctionCutAt entry else ()
+    if not wasLive && builders.IsLiveFragment entry then
+      restartFragmentsHolding entry
+    else
+      ()
+    addDependency caller entry
 
   /// Starts building the function at the given address, unless its builder is
   /// being built or done with, or no builder is there to build, as when an
@@ -1188,7 +1591,6 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   let startBuilding entryPoint =
     match builders.TryGetOrCreateBuilder(msgbox, entryPoint) with
     | Some builder when not (isBusyOrDone builder) ->
-      builder.Context.IsGuessedEntry <- guessedEntries.Contains entryPoint
       strategy.OnCreate builder.Context
       assignCFGBuildingTaskNow builder
     | _ ->
@@ -1223,20 +1625,16 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       | StartRecovery targets ->
         startRecovery targets
       | NoteEntryMode(addr, mode) ->
-        builders.NoteEntryMode(addr, mode)
+        noteEntryMode addr mode
       | AddDependency(caller, callee, ch) ->
         proveEntry callee
         addDependency caller callee |> ch.Reply
-      | GuessTailCallee(callee, ch) ->
-        guessEntry callee |> ch.Reply
-      | MayGuessTailCallee(callee, ch) ->
-        mayGuessEntry callee |> ch.Reply
       | AddTailCallDependency(caller, callee, ch) ->
-        addDependency caller callee
-        |> toTailCalleeStatus callee
-        |> ch.Reply
-      | RefuteTailCallee callee ->
-        refuteEntry callee
+        addDependency caller callee |> ch.Reply
+      | AddFragmentDependency(caller, entry, ch) ->
+        addFragmentDependency caller entry |> ch.Reply
+      | ProveEntry(addr, ch) ->
+        proveEntry addr |> ch.Reply
       | ReportCFGResult(entryPoint, result) ->
         reportResult entryPoint result
       | ReportCFGException(entryPoint, e) ->
@@ -1245,14 +1643,19 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
         builders.TryGetBuilder addr
         |> toCalleeStatus
         |> ch.Reply
+      | IsFunctionEntry(addr, ch) ->
+        isFunctionEntry addr |> ch.Reply
+      | GetFragmentEntriesWithin(addr, ch) ->
+        findFragmentEntriesWithin addr |> ch.Reply
       | GetExternalCalleeStatus(reference, name, ch) ->
         getOrCreateExternalBuilder reference name
         |> Ok
         |> toCalleeStatus
         |> ch.Reply
       | GetNextFunctionAddress(addr, ch) ->
-        builders[addr].NextFunctionAddress
-        |> ch.Reply
+        findNextFunctionAddress addr |> ch.Reply
+      | GetPreviousFunctionAddress(addr, ch) ->
+        builders.TryFindBoundingEntryBefore addr |> ch.Reply
       | JumpTable req ->
         jumpTables.Handle req
       | AccessGlobalContext(accessor, ch) ->
@@ -1295,7 +1698,8 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
 
   /// Lets the identification read the function that the given builder has
   /// built with the given result, if it reads functions as soon as they are
-  /// built, and the builder has built its function while it identifies. The
+  /// built, and the builder has built its function while it identifies, rather
+  /// than a fragment, which may retire once every builder is done. The
   /// worker that built the function calls this on its own thread before it
   /// reports the result, so that the identification reads the function before
   /// the manager finalizes the builder, which has its blocks let go of what
@@ -1303,7 +1707,8 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   /// a read that no round asks for.
   member _.ReadBuilt(builder: ICFGBuildable<_, _>, result) =
     match eagerIdentification, result with
-    | Some eager, (MoveOn | MoveOnButReloadCallers _) when isIdentifying ->
+    | Some eager, (MoveOn | MoveOnButReloadCallers _)
+      when isIdentifying && not builder.Context.IsFragmentUnit ->
       (* A resumed builder may still have released blocks. Eager readers
          expect their statements even if no analysis needed them again. *)
       for v in builder.Context.CFG.Vertices do

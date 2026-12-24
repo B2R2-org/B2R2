@@ -368,6 +368,19 @@ type EvaluatorTests() =
         Some failedAddr
     Assert.AreEqual<Addr option>(Some addr, failed)
 
+  [<DataTestMethod>]
+  [<DataRow(BinOpType.DIV)>]
+  [<DataRow(BinOpType.SDIV)>]
+  [<DataRow(BinOpType.MOD)>]
+  [<DataRow(BinOpType.SMOD)>]
+  member _.``Safe division by zero fails``(op: BinOpType) =
+    let st = newState ()
+    st.SetTmp(1, BitVector.Zero 32<rt>)
+    let expr = AST.binop op (AST.num1 32<rt>) (AST.tmpvar 32<rt> 1)
+    match SafeEvaluator.evalExpr st expr with
+    | Ok _ -> Assert.Fail "Divided by zero."
+    | Error e -> Assert.AreEqual(ErrorCase.InvalidExprEvaluation, e)
+
   [<TestMethod>]
   member _.``Side effect handler keeps its own termination``() =
     let st = newState ()

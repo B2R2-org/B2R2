@@ -349,13 +349,52 @@ type S390FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
         reach, starts) (0UL, [])
     |> snd
 
+  /// Tells whether the code that the recovery has built for the function
+  /// returns or jumps where a piece of it ends, at the given address, rather
+  /// than calls a function that never returns, past which a compiler may
+  /// leave code that nothing reaches.
+  let leavesAt (fn: Function) codeEnd =
+    fn.CFG.Vertices
+    |> Array.exists (fun v ->
+      let bbl = v.VData.Internals
+      not bbl.IsAbstract
+      && bbl.Range.Max + 1UL = codeEnd
+      && S390Code.leaves bbl.LastInstruction)
+
+  /// Returns where code resumes past the holes amid the code that the
+  /// recovery has built for the given function, up to the given next entry:
+  /// past a piece of the code that returns or jumps, as leavesAt tells, and
+  /// past the padding there, before the next piece, along with the function,
+  /// what the recovery has built of it, and where the piece ends. The function
+  /// does not reach the code of a hole, which may hold another function, as
+  /// it does between functions.
+  let findHoleResumes (fn: Function) next =
+    let built = findBuiltCode fn
+    let isWithin (range: AddrRange) =
+      range.Min >= fn.EntryPoint && range.Max < next
+    built.Ranges
+    |> Array.filter isWithin
+    |> Array.pairwise
+    |> Array.choose (fun (above, below) ->
+      let codeEnd = above.Max + 1UL
+      let start = S390Code.skipPadding lu codeEnd below.Min
+      if start < below.Min && leavesAt fn codeEnd then
+        Some(fn, built, codeEnd, start)
+      else
+        None)
+    |> Array.toList
+
   /// Returns where code resumes past each of the given functions, as
-  /// findResumes finds, where the code shows a function starting and the code
-  /// of the function does not jump, as it does to a block of its own that the
+  /// findResumes finds, and past the holes amid them, as findHoleResumes
+  /// finds, where the code shows a function starting and the code of the
+  /// function does not jump, as it does to a block of its own that the
   /// recovery has yet to build. Nothing else leads to a function that nothing
   /// calls or points to, such as one that only calls itself.
   let findNextStarts internals =
-    findResumes internals
+    withNextEntries internals
+    |> Array.toList
+    |> List.collect (fun (struct (fn, next)) -> findHoleResumes fn next)
+    |> List.append (findResumes internals)
     |> List.filter (fun (fn, built, codeEnd, start) ->
       isCodePointer start
       && showsEntryPast fn codeEnd start

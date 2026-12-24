@@ -260,6 +260,11 @@ module internal S390Code =
     | TwoOperands(OpStoreLen(1us, _, _), _) -> ins.Fmt = InstructionFormat.SS
     | _ -> false
 
+  /// Tells whether the instruction pads code rather than runs: a nop that pads
+  /// functions apart, or a template that EXRL runs.
+  let isPadding (ins: IInstruction) =
+    ins.IsNop || isTemplate (ins :?> Instruction)
+
   /// Tells whether the code from the given start, along any way that it goes
   /// within MaxLeadLength instructions, reads a register that code above left,
   /// or changes one that it has to save without having saved it. Code that does
@@ -395,7 +400,7 @@ module internal S390Code =
         addr
       else
         match lu.TryParseInstruction addr with
-        | Ok ins when ins.IsNop || isTemplate (ins :?> Instruction) ->
+        | Ok ins when isPadding ins ->
           skip (addr + uint64 ins.Length)
         | _ ->
           addr

@@ -42,6 +42,10 @@ type internal JmpTableRecoveryNotebook() =
   /// them, but no table starts at a phantom, and none is cut short at one.
   let phantoms = HashSet<Addr>()
 
+  /// The tables whose notes each function holds, by the address of the
+  /// function.
+  let tablesByHost = Dictionary<Addr, HashSet<Addr>>()
+
   /// Pairs of a table and a function that has given the table up, as it no
   /// longer holds the indirect jump of the table. The function ignores the
   /// table from then on, but another function may own it.
@@ -130,6 +134,9 @@ type internal JmpTableRecoveryNotebook() =
         GuardBoundedEntryCount = jmptbl.GuardBoundedEntryCount
         WaitingFunctions = HashSet() }
     notes[tblAddr] <- note
+    match tablesByHost.TryGetValue fnAddr with
+    | true, tables -> tables.Add tblAddr |> ignore
+    | false, _ -> tablesByHost[fnAddr] <- HashSet [ tblAddr ]
     let phantomNotes =
       match tryGetHeldEnd note with
       | Some heldEnd -> markPhantomsWithin heldEnd tblAddr []
@@ -195,9 +202,18 @@ type internal JmpTableRecoveryNotebook() =
     | true, note when note.HostFunctionAddr = fnAddr ->
       notes.Remove tblAddr |> ignore
       phantoms.Remove tblAddr |> ignore
+      match tablesByHost.TryGetValue fnAddr with
+      | true, tables -> tables.Remove tblAddr |> ignore
+      | false, _ -> ()
       note.WaitingFunctions |> Seq.toArray
     | _ ->
       Array.empty
+
+  /// Gets the tables whose notes the given function holds.
+  member _.GetTablesOf(fnAddr: Addr) =
+    match tablesByHost.TryGetValue fnAddr with
+    | true, tables -> Seq.toArray tables
+    | false, _ -> [||]
 
   /// Gives the given jump table up for the given function, which no longer
   /// holds its indirect jump, unregistering the note of the table if the
@@ -219,6 +235,10 @@ type internal JmpTableRecoveryNotebook() =
 
   /// Gets the confirmed end point of the jump table.
   member _.GetConfirmedEndPoint tblAddr = notes[tblAddr].ConfirmedEndPoint
+
+  /// Checks if a note of the given table is kept, which a function that owned
+  /// it may have forgotten while another recovers the table.
+  member _.HasNote tblAddr = notes.ContainsKey tblAddr
 
   /// Sets the confirmed end point of the jump table.
   member _.SetConfirmedEndPoint(tblAddr, idx) =

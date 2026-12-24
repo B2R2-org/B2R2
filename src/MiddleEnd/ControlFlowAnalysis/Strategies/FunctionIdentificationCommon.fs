@@ -82,19 +82,29 @@ module internal FunctionIdentificationCommon =
     |> Seq.map (fun s -> s.Address)
     |> Set.ofSeq
 
+  /// Returns, for each of the given entries in order, the entry of the next
+  /// one past it that starts no fragment, as the given flags tell, as no
+  /// function starts at a fragment.
+  let private findNextFunctionEntries (entries: Addr[]) (isFragment: bool[]) =
+    let nexts = Array.zeroCreate entries.Length
+    let mutable next = System.UInt64.MaxValue
+    for i = entries.Length - 1 downto 0 do
+      nexts[i] <- next
+      if isFragment[i] then () else next <- entries[i]
+    nexts
+
   /// Pairs each of the given functions, in the order of their entries, with
-  /// the entry of the next one, in struct tuples, as each round of
-  /// identification pairs all of the functions anew. The functions are read
-  /// in parallel, as reading those of a large binary one after another takes
-  /// long, as they lie all over the heap.
+  /// the entry of the next one that is no fragment, in struct tuples, as each
+  /// round of identification pairs all of the functions anew. The functions
+  /// are read in parallel, as reading those of a large binary one after
+  /// another takes long, as they lie all over the heap.
   let withNextEntries (fns: Function[]) =
     let entries = fns |> ParallelArray.map (fun fn -> fn.EntryPoint)
     let sorted = Array.copy fns
     System.Array.Sort(entries, sorted)
-    sorted
-    |> ParallelArray.mapi (fun i fn ->
-      if i + 1 < sorted.Length then struct (fn, entries[i + 1])
-      else struct (fn, System.UInt64.MaxValue))
+    let isFragment = sorted |> ParallelArray.map (fun fn -> fn.IsFragment)
+    let nexts = findNextFunctionEntries entries isFragment
+    sorted |> ParallelArray.mapi (fun i fn -> struct (fn, nexts[i]))
 
   /// Returns where the direct jump that ends the vertex goes, if it ends with
   /// one.

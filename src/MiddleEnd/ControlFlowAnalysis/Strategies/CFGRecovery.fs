@@ -71,8 +71,7 @@ module private CFGRecovery =
       dbglog ctx.ThreadID (nameof MakeTlCall)
       <| $"{ctx.FunctionAddress:x} to {calleeAddr:x}"
 #endif
-      if isGivenUpGuess ctx calleeAddr then StopAndReload
-      else connectCallEdge ctx cfgRec rules callSite calleeAddr calleeInfo true
+      connectCallEdge ctx cfgRec rules callSite calleeAddr calleeInfo true
     | MakeIndCall(callsiteAddr) ->
 #if CFGDEBUG
       dbglog ctx.ThreadID (nameof MakeIndCall)
@@ -110,8 +109,7 @@ module private CFGRecovery =
 #if CFGDEBUG
         dbglog ctx.ThreadID (nameof WaitForCallee) "-> failstop"
 #endif
-        if isGivenUpGuess ctx calleeAddr then StopAndReload
-        else FailStop ErrorCase.FailedToRecoverCFG
+        FailStop ErrorCase.FailedToRecoverCFG
       else
 #if CFGDEBUG
         dbglog ctx.ThreadID (nameof WaitForCallee) "-> wait"
@@ -303,9 +301,7 @@ type CFGRecovery<'FnCtx, 'GlCtx
       | Some ctx when options.UseTailcallHeuristic ->
         let rules = rulesOf ctx
         Array.concat
-          [ rules.FindFunctionsMissingTailCalls builders
-            rules.FindFunctionsSharingCode builders
-            pastNewNext ]
+          [ rules.FindFunctionsMissingTailCalls builders; pastNewNext ]
         |> Array.distinct
       | _ ->
         pastNewNext

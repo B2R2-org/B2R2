@@ -368,7 +368,7 @@ module internal SPARCCode =
   /// runs: a nop that pads them apart, or ILLTRAP, which a word of a jump
   /// table that GCC lays in .text before its function reads as, as does the
   /// word that follows a call to a function that never returns.
-  let private isFiller (ins: IInstruction) =
+  let isFiller (ins: IInstruction) =
     ins.IsNop || (ins :?> Instruction).Opcode = Opcode.ILLTRAP
 
   /// Tells whether the words from the address up to the given end are nops.

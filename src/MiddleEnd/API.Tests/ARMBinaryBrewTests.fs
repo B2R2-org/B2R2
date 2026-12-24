@@ -48,13 +48,15 @@ type ARMBinaryBrewTests() =
   /// identification for ARM knows only the entry point up front and finds the
   /// rest in what the recovery builds.
   static let recoverStripped (hdl: BinHandle) =
-    let arm32 =
-      ARM32FunctionIdentification(hdl, ExceptionInfo hdl)
-      :> IIncrementalFunctionIdentifiable
+    let arm32 = ARM32FunctionIdentification(hdl, ExceptionInfo hdl)
+    let incremental = arm32 :> IIncrementalFunctionIdentifiable
+    let guessing = arm32 :> IGuessingFunctionIdentifiable
     let identification =
-      { new IIncrementalFunctionIdentifiable with
+      { new IGuessingFunctionIdentifiable with
+          member _.GuessMore recovered = guessing.GuessMore recovered
+        interface IIncrementalFunctionIdentifiable with
           member _.Identify() = [| Option.get hdl.File.EntryPoint |]
-          member _.IdentifyMore recovered = arm32.IdentifyMore recovered }
+          member _.IdentifyMore recovered = incremental.IdentifyMore recovered }
     BinaryBrew(hdl, identification, CFGRecovery()).Functions
 
   /// Returns which instruction sets the instructions of the function are in,
@@ -141,6 +143,35 @@ type ARMBinaryBrewTests() =
     let fns = BinaryBrew(BinHandle.LoadRawImage(code, ISA "armv7")).Functions
     CollectionAssert.AreEqual([| false |], instructionSetsOf fns[0x0UL])
     CollectionAssert.AreEqual([| true |], instructionSetsOf fns[0x10UL])
+
+  (* The Thumb function at 0x10 jumps past the ARM one at 0x14 to code that no
+     call proves, which goes on in the instruction set of the jump, as a B
+     never switches it. *)
+  [<TestMethod>]
+  member _.``Code that a Thumb jump enters past the next function is Thumb``() =
+    let code =
+      [ "10402de9" (* push {r4, lr} *)
+        "020000eb" (* bl 0x14 *)
+        "000000fa" (* blx 0x10 *)
+        "1080bde8" (* pop {r4, pc} *)
+        "00f002b8" (* 0x10: b.w 0x18, in Thumb *)
+        "1eff2fe1" (* 0x14: bx lr *)
+        "7047" (* 0x18: bx lr, in Thumb *)
+        "00bf" (* nop, in Thumb *) ]
+      |> String.concat ""
+      |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(code, ISA "armv7")).Functions
+    let sets =
+      fns.Sequence
+      |> Seq.collect _.CFG.Vertices
+      |> Seq.filter (fun v ->
+        let bbl = v.VData.Internals
+        not bbl.IsAbstract && bbl.PPoint.Address = 0x18UL)
+      |> Seq.collect _.VData.Internals.Instructions
+      |> Seq.map (fun ins -> (ins :?> ARM32.Instruction).IsThumb)
+      |> Seq.distinct
+      |> Seq.toArray
+    CollectionAssert.AreEqual([| true |], sets)
 
   (* A BLX through a register goes to the instruction set that the lowest bit
      of the register names, so it ends in a call for each of the two. Both are
@@ -407,13 +438,12 @@ type ARMBinaryBrewTests() =
     CollectionAssert.AreEqual([| TailCallEdge |], kinds)
 
   (* f only jumps to g, as file_type of gnulib does to c_file_type. g saves no
-     register and returns on a condition first, the way a leaf may, but the
-     jump goes past h, which main calls first. Code of 32-bit ARM keeps each
-     function in one piece, so the jump leaves f, and the code right above g
-     ends, so f calls g as its tail. *)
+     register and returns on a condition first, the way a leaf may, and the
+     jump goes past h, which main calls first. Nothing tells that a function
+     starts at g, so f builds g as a fragment of its own. *)
   [<TestMethod>]
   [<Timeout(10000)>]
-  member _.``A jump past the next function calls a leaf there``() =
+  member _.``A jump past the next function goes on into a leaf there``() =
     let fns =
       recoverCode
         [ "10402de9" (* main: push {r4, lr} *)
@@ -429,8 +459,8 @@ type ARMBinaryBrewTests() =
           "1eff2fe1" (* bx lr *) ]
     let entries = Seq.toArray fns.Addresses
     let kinds = edgeKindsFrom fns[0x10UL] 0x10UL
-    CollectionAssert.AreEqual([| 0x0UL; 0x10UL; 0x14UL; 0x1cUL |], entries)
-    CollectionAssert.AreEqual([| TailCallEdge |], kinds)
+    CollectionAssert.AreEqual([| 0x0UL; 0x10UL; 0x14UL |], entries)
+    CollectionAssert.AreEqual([| InterJmpEdge |], kinds)
 
   (* f jumps past c, which main calls first, to l right past the first
      instruction of c, as __gedf2 of libgcc enters __cmpdf2. The code above l
@@ -518,6 +548,27 @@ type ARMBinaryBrewTests() =
     let kinds = edgeKindsFrom fns[0x18UL] 0x1cUL
     CollectionAssert.AreEqual([| 0x0UL; 0xcUL; 0x18UL |], entries)
     CollectionAssert.AreEqual([| TailCallEdge |], kinds)
+
+  (* f jumps to t below its entry with its frame in use, so t is a fragment
+     that f enters, which shows no function starting. Past the jump lies code
+     that nothing reaches, which jumps to t as well, as hand-written code of
+     libgcc that shares the code of another function does. A fragment is no
+     function, so that code calls none as its tail, and starts no function. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A jump to a fragment starts no function past it``() =
+    let fns =
+      recoverCode
+        [ "10402de9" (* main: push {r4, lr} *)
+          "020000eb" (* bl f *)
+          "1080bde8" (* pop {r4, pc} *)
+          "0200a0e3" (* t: mov r0, #2 *)
+          "1080bde8" (* pop {r4, pc} *)
+          "10402de9" (* f: push {r4, lr} *)
+          "fbffffea" (* b t *)
+          "06e085e1" (* orr lr, r5, r6 *)
+          "f9ffffea" (* b t *) ]
+    CollectionAssert.AreEqual([| 0x0UL; 0x14UL |], Seq.toArray fns.Addresses)
 
   (* The recovery reads a literal pool as code when the call before it is taken
      to return, as a Thumb call of error may be, and a literal may then decode
@@ -883,6 +934,32 @@ type ARMBinaryBrewTests() =
     let entries = Seq.toArray fns.Addresses
     CollectionAssert.AreEqual([| 0x0UL; 0xcUL |], entries)
 
+  (* Clang at -O0 keeps a jump past the call to h, which never returns, and
+     the jump leads back into the loop of f. Nothing reaches the jump, but it
+     lies within f past a call, not past a return or a jump, so it is code
+     that the compiler keeps rather than a function that f jumps over. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A jump kept past a call that never returns starts none``() =
+    let fns =
+      recoverCode
+        [ "10402de9" (* main: push {r4, lr} *)
+          "000000eb" (* bl f *)
+          "1080bde8" (* pop {r4, pc} *)
+          "10402de9" (* f: push {r4, lr} *)
+          "010050e2" (* l: subs r0, r0, #1 *)
+          "0500004a" (* bmi 0x30 *)
+          "010010e3" (* tst r0, #1 *)
+          "0100001a" (* bne 0x28 *)
+          "030000eb" (* bl h *)
+          "ffffffea" (* b 0x28 *)
+          "011041e2" (* sub r1, r1, #1 *)
+          "f7ffffea" (* b l *)
+          "1080bde8" (* pop {r4, pc} *)
+          "feffffea" (* h: b h *) ]
+    let entries = Seq.toArray fns.Addresses
+    CollectionAssert.AreEqual([| 0x0UL; 0xcUL; 0x34UL |], entries)
+
   (* GCC puts a mov r0, r0 for a nop in ARMv5 code, here between f and the
      literal that it loads, and the word of the literal decodes as an andeq.
      Read on through them, the code at 0x14 would save registers with the
@@ -999,11 +1076,11 @@ type ARMBinaryBrewTests() =
     CollectionAssert.AreEqual([| 0x0UL |], entries)
 
   (* Clang keeps the jump with which f calls g as its tail, though g starts
-     right past it. Nothing calls g, but g saves registers as a function
-     starts, so the jump calls it as its tail rather than runs into it. *)
+     right past it. Nothing else reaches g, and nothing tells where f ends,
+     so g is code of f, as one contiguous piece of code from f on. *)
   [<TestMethod>]
   [<Timeout(10000)>]
-  member _.``A function that a jump enters right past another is found``() =
+  member _.``Code that only a jump right past a function enters is its own``() =
     let fns =
       recoverCode
         [ "10402de9" (* main: push {r4, lr} *)
@@ -1015,14 +1092,13 @@ type ARMBinaryBrewTests() =
           "0040a0e1" (* mov r4, r0 *)
           "1080bde8" (* pop {r4, pc} *) ]
     let entries = Seq.toArray fns.Addresses
-    CollectionAssert.AreEqual([| 0x0UL; 0xcUL; 0x14UL |], entries)
+    CollectionAssert.AreEqual([| 0x0UL; 0xcUL |], entries)
 
   (* f does nothing but jump to g, which a compiler lays right past f as f
-     only calls g as its tail. No function starts with a jump that does
-     nothing else, so g, which saves no register, is a function of its own. *)
+     only calls g as its tail. Nothing else reaches g, so g is code of f. *)
   [<TestMethod>]
   [<Timeout(10000)>]
-  member _.``A jump that starts a function calls the next one as its tail``() =
+  member _.``A jump that starts a function takes the code past it in``() =
     let fns =
       recoverCode
         [ "10402de9" (* main: push {r4, lr} *)
@@ -1032,7 +1108,7 @@ type ARMBinaryBrewTests() =
           "0010a0e3" (* g: mov r1, #0 *)
           "1eff2fe1" (* bx lr *) ]
     let entries = Seq.toArray fns.Addresses
-    CollectionAssert.AreEqual([| 0x0UL; 0xcUL; 0x10UL |], entries)
+    CollectionAssert.AreEqual([| 0x0UL; 0xcUL |], entries)
 
   (* f starts by jumping to the test of its loop, as GCC lays out a loop to
      save room. The jump passes the body of the loop, so it stays within f. *)
@@ -1878,6 +1954,43 @@ type ARMBinaryBrewTests() =
     let bytes = readZippedBinary "elf_arm32_exidx"
     let fns = recoverStripped (BinHandle.LoadFileBytes(bytes, ISA "armv7"))
     CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x70cUL)
+
+  (* main moves 3 into r2 before it pushes r4 and lr, as GCC moves what it
+     can ahead of the push, so main runs on into the push. A word of .rodata
+     holds the address of the push, next to one that holds main. A pointer
+     only guesses that a function starts there, which the recovery gives up
+     once the code of a function that it knows reaches the code there. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A pointer to code that a function reaches is no function``() =
+    let bytes = readZippedBinary "elf_arm32"
+    (ByteArray.ofHexString "3803010030030100").CopyTo(bytes, 0x428)
+    let fns = recoverStripped (BinHandle.LoadFileBytes(bytes, ISA "armv7"))
+    CollectionAssert.DoesNotContain(Seq.toArray fns.Addresses, 0x10338UL)
+
+  (* main returns right away, past which lies code that returns what r3 holds,
+     right above a function that saves r4 to r8 and lr, as in objdump of
+     binutils. A word of .rodata holds the address of the bx with its lowest
+     bit set, as a pointer to Thumb code does, where the bx and the push read
+     in Thumb as a push too. A pointer only guesses that a function starts
+     there, and the guess fails in Thumb, which tells nothing of the code, so
+     the code above returns through the bx as a function of its own. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A Thumb guess that fails takes no code from what reaches it``() =
+    let bytes = readZippedBinary "elf_arm32"
+    let code =
+      [ "10402de9" (* main: push {r4, lr} *)
+        "1080bde8" (* pop {r4, pc} *)
+        "0300a0e1" (* 0x10338: mov r0, r3 *)
+        "1eff2fe1" (* 0x1033c: bx lr *)
+        "f0412de9" (* 0x10340: push {r4, r5, r6, r7, r8, lr} *)
+        "0050a0e1" (* mov r5, r0 *)
+        "f081bde8" (* pop {r4, r5, r6, r7, r8, pc} *) ]
+    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x330)
+    (ByteArray.ofHexString "3d03010030030100").CopyTo(bytes, 0x428)
+    let fns = recoverStripped (BinHandle.LoadFileBytes(bytes, ISA "armv7"))
+    CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x10338UL)
 
   (* A binary that the loader leaves where it is linked relocates nothing, and
      .fini_array holds the address of __do_global_dtors_aux as it is. *)

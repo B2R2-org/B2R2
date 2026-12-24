@@ -119,10 +119,41 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
   /// bound no function around them.
   let retired = HashSet<Addr>()
 
+  /// The fragments that functions enter as they leave their ranges for code
+  /// where no function is known to start, whose builders build them on their
+  /// own, but bound no function around them. A fragment that no function
+  /// reaches any longer retires, as a function that turns out to start no
+  /// function does.
+  let fragments = HashSet<Addr>()
+
+  /// The addresses where a call or the identification proved that a function
+  /// starts, which may hold no builder yet, as a call has its callee built
+  /// later on.
+  let provenEntries = HashSet<Addr>()
+
+  /// Checks if the builder at the given address bounds the functions around
+  /// it.
+  let isBounding addr = not (retired.Contains addr || fragments.Contains addr)
+
+  /// Checks if a fragment that has not retired starts at the given address.
+  let isLiveFragment addr =
+    fragments.Contains addr && not (retired.Contains addr)
+
+  /// Returns the index of the last builder below the given address, or -1 if
+  /// none is.
+  let indexBelow (addr: Addr) =
+    let keys = builders.Keys
+    let mutable lo = 0
+    let mutable hi = keys.Count - 1
+    while lo <= hi do
+      let mid = lo + (hi - lo) / 2
+      if keys[mid] < addr then lo <- mid + 1 else hi <- mid - 1
+    hi
+
   /// Returns the index of the closest builder at or before the given index
   /// that bounds the functions around it, or -1 if none does.
   let rec boundingIndexAtOrBefore idx =
-    if idx >= 0 && retired.Contains builders.Keys[idx] then
+    if idx >= 0 && not (isBounding builders.Keys[idx]) then
       boundingIndexAtOrBefore (idx - 1)
     else
       idx
@@ -132,23 +163,43 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
   let rec tryBoundingEntryAtOrAfter idx =
     if idx >= builders.Count then
       None
-    elif retired.Contains builders.Keys[idx] then
+    elif not (isBounding builders.Keys[idx]) then
       tryBoundingEntryAtOrAfter (idx + 1)
     else
       Some builders.Keys[idx]
 
-  let updateNextFunctionOfPrevBuilder idx addr =
-    let prev = boundingIndexAtOrBefore (idx - 1)
-    if prev < 0 then ()
-    else builders.Values[prev].NextFunctionAddress <- Some addr
+  /// Sets the next function of the builder at the given index, where its range
+  /// ends: the closest builder past it that bounds the functions around it.
+  let refreshNextAt idx =
+    builders.Values[idx].NextFunctionAddress <-
+      tryBoundingEntryAtOrAfter (idx + 1)
 
-  let updateNextFunctionOfNewBuilder (newBuilder: IFunctionBuilder) idx =
-    newBuilder.NextFunctionAddress <- tryBoundingEntryAtOrAfter (idx + 1)
+  /// Sets the next functions of the builders whose ranges the builder at the
+  /// given index may end, as it comes or goes, or changes what it bounds: its
+  /// own, that of the closest function before it, and those of the fragments
+  /// in between, whose ranges end where that of the function does.
+  let refreshNextAround idx =
+    refreshNextAt idx
+    let prevFunction = boundingIndexAtOrBefore (idx - 1)
+    if prevFunction >= 0 then refreshNextAt prevFunction else ()
+    for i in prevFunction + 1 .. idx - 1 do
+      if fragments.Contains builders.Keys[i] then refreshNextAt i else ()
 
-  let updateNextFunctionAddrs newBuilder addr =
-    let idx = builders.IndexOfKey addr
-    updateNextFunctionOfPrevBuilder idx addr
-    updateNextFunctionOfNewBuilder newBuilder idx
+  /// Makes a builder of the code at the given address, which the table does
+  /// not hold yet.
+  let newInternalBuilder managerMsgbox addr =
+    let mode = entryModeOf addr
+    let builder =
+      InternalFnCFGBuilder(hdl,
+                           exnInfo,
+                           parserOf mode,
+                           addr,
+                           managerMsgbox,
+                           irBlkOptimizer,
+                           strategy) :> ICFGBuildable<'FnCtx, 'GlCtx>
+    builder.Context.EntryMode <- mode
+    builder.Context.KnowsAllEntries <- knowsAllEntries
+    builder
 
   let getOrCreateInternalBuilder managerMsgbox addr =
     match builders.TryGetValue addr with
@@ -157,19 +208,43 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
     | false, _ when isClosed ->
       None
     | false, _ ->
-      let mode = entryModeOf addr
-      let builder =
-        InternalFnCFGBuilder(hdl,
-                             exnInfo,
-                             parserOf mode,
-                             addr,
-                             managerMsgbox,
-                             irBlkOptimizer,
-                             strategy) :> ICFGBuildable<'FnCtx, 'GlCtx>
-      builder.Context.EntryMode <- mode
-      builder.Context.KnowsAllEntries <- knowsAllEntries
+      let builder = newInternalBuilder managerMsgbox addr
       builders[addr] <- builder
-      updateNextFunctionAddrs builder addr
+      refreshNextAround (builders.IndexOfKey addr)
+      Some builder
+
+  /// Checks if the builder at the given address failed to build a function
+  /// that nothing proved to start there, as a guess does.
+  let isFailedGuess addr (builder: IFunctionBuilder) =
+    builder.BuilderState = Invalid
+    && not (fragments.Contains addr)
+    && not (provenEntries.Contains addr)
+
+  /// Gets the builder at the given address, or makes one of the fragment
+  /// there that the given function enters, which bounds no function around
+  /// it, but ends where the next function starts, and starts in the
+  /// instruction set of that function, as a jump keeps it. A fragment is
+  /// no function, so the table makes one even when it makes no more
+  /// functions, and in place of a builder that failed to build a function
+  /// that nothing proved to start there, whose failure tells nothing of the
+  /// fragment, as a guess may have failed in another instruction set. Where a
+  /// function proved to start, the table keeps its builder, failed or not, or
+  /// makes it if it has none yet, so that the code there is a function
+  /// whether the call or the jump comes first, and stays one.
+  let getOrCreateFragmentBuilder managerMsgbox addr jumper =
+    match builders.TryGetValue addr with
+    | true, builder when not (isFailedGuess addr builder) ->
+      tryAsBuildable builder
+    | false, _ when provenEntries.Contains addr && not isClosed ->
+      getOrCreateInternalBuilder managerMsgbox addr
+    | _ ->
+      retired.Remove addr |> ignore
+      entryModes[addr] <- entryModeOf jumper
+      let builder = newInternalBuilder managerMsgbox addr
+      builder.Context.IsFragmentUnit <- true
+      fragments.Add addr |> ignore
+      builders[addr] <- builder
+      refreshNextAround (builders.IndexOfKey addr)
       Some builder
 
   let isOwnFunctionSlot slot =
@@ -289,6 +364,35 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
   member internal _.HasInstructionCollection
     with get() = defaultInstrs.IsValueCreated
 
+  /// Returns the context of the fragment at the given address, if a builder
+  /// has finished building one there, which has not retired.
+  member internal _.TryGetFragmentContext(addr: Addr) =
+    if fragments.Contains addr && not (retired.Contains addr) then
+      match builders[addr] with
+      | :? ICFGBuildable<'FnCtx, 'GlCtx> as fragment
+        when fragment.BuilderState = Finished -> Some fragment.Context
+      | _ -> None
+    else
+      None
+
+  /// Returns the functions that the builders have built, in the order of their
+  /// entries, each joined with the fragments that it enters, whose code its
+  /// CFG holds as well. A fragment is no function of its own.
+  member this.ToFunctions() =
+    let tryGetFragment addr = this.TryGetFragmentContext addr
+    builders.Values
+    |> Seq.filter (fun builder ->
+      builder.BuilderState = Finished
+      && not (fragments.Contains builder.EntryPoint))
+    |> Seq.map (fun builder ->
+      match builder with
+      | :? ICFGBuildable<'FnCtx, 'GlCtx> as built ->
+        Function.TryJoin(built.Context, tryGetFragment)
+        |> Option.defaultWith builder.ToFunction
+      | _ ->
+        builder.ToFunction())
+    |> Seq.toArray
+
   /// Returns where the function at the given address starts, and notes the
   /// instruction set that the address states for the builder to come.
   member internal _.RegisterEntry(addr: Addr) =
@@ -303,6 +407,26 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
   /// in, which a call switching instruction sets says, unless a builder or a
   /// note for the function came first.
   member internal _.NoteEntryMode(addr, mode) = noteEntryMode addr mode
+
+  /// Makes a builder anew of the function at the given address, which a call
+  /// says starts in the given instruction set, in place of a builder of a
+  /// guess that failed in the other one, telling whether it did: a guess that
+  /// failed tells nothing of the code, and a call tells more than whatever
+  /// led to the guess.
+  member internal _.ReplaceFailedGuess(managerMsgbox, addr, mode) =
+    match builders.TryGetValue addr with
+    | true, builder when isFailedGuess addr builder ->
+      match tryAsBuildable builder with
+      | Some failed when failed.Context.EntryMode <> mode ->
+        entryModes[addr] <- mode
+        retired.Remove addr |> ignore
+        builders[addr] <- newInternalBuilder managerMsgbox addr
+        refreshNextAround (builders.IndexOfKey addr)
+        true
+      | _ ->
+        false
+    | _ ->
+      false
 
   /// Notes that the callee starts in the instruction set of its caller, as a
   /// call that does not switch instruction sets says, unless a builder or a
@@ -325,6 +449,74 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
   member internal _.TryGetOrCreateBuilder(managerMsgbox, addr) =
     getOrCreateInternalBuilder managerMsgbox addr
 
+  /// Gets the builder at the given address, or makes one of the fragment that
+  /// the given function enters there, which bounds no function around it, in
+  /// place of one that failed to build a function that nothing proved to
+  /// start there, unless a function proved to start there, whose builder it
+  /// keeps, or makes if it has none yet. This returns None if an external
+  /// function sits at the address.
+  member internal _.TryGetOrCreateFragmentBuilder(managerMsgbox, addr, jumper) =
+    getOrCreateFragmentBuilder managerMsgbox addr jumper
+
+  /// Checks if the builder at the given address builds a fragment rather than
+  /// a function.
+  member internal _.IsFragment(addr: Addr) = fragments.Contains addr
+
+  /// Checks if a call or the identification proved that a function starts at
+  /// the given address.
+  member internal _.IsProven(addr: Addr) = provenEntries.Contains addr
+
+  /// Checks if a builder at the given address bounds the functions around it.
+  member internal _.IsBounding(addr: Addr) =
+    builders.ContainsKey addr && isBounding addr
+
+  /// Checks if the builder at the given address has retired.
+  member internal _.IsRetired(addr: Addr) = retired.Contains addr
+
+  /// Checks if a fragment that has not retired starts at the given address.
+  member internal _.IsLiveFragment(addr: Addr) = isLiveFragment addr
+
+  /// Returns where the fragments start, whether they have retired or not.
+  member internal _.GetFragmentEntries() = Seq.toArray fragments
+
+  /// Returns where the fragments that have not retired start.
+  member internal _.GetLiveFragmentEntries() =
+    fragments |> Seq.filter (not << retired.Contains) |> Seq.toArray
+
+  /// Returns where the fragments that have not retired start between the
+  /// closest function below the given address and the address: those whose
+  /// ranges hold the address.
+  member internal _.FindFragmentsBefore(addr: Addr) =
+    let idx = indexBelow addr
+    [| boundingIndexAtOrBefore idx + 1 .. idx |]
+    |> Array.map (fun i -> builders.Keys[i])
+    |> Array.filter isLiveFragment
+
+  /// Returns where the fragments that have not retired start past the given
+  /// address and below the given end, if any, in order.
+  member internal _.FindFragmentEntriesWithin(addr: Addr, until: Addr option) =
+    let isBelowEnd key = Option.forall (fun e -> key < e) until
+    let start = indexBelow (addr + 1UL) + 1
+    Seq.init (builders.Count - start) (fun i -> builders.Keys[start + i])
+    |> Seq.takeWhile isBelowEnd
+    |> Seq.filter isLiveFragment
+    |> Seq.toArray
+
+  /// Takes the fragment at the given address for a function from now on, as
+  /// a function proves to start there, so that it bounds the functions around
+  /// it, telling whether it was a fragment. The proof stays, so that a jump
+  /// there that comes before the builder of the function gets that builder
+  /// rather than a fragment.
+  member internal _.Promote(addr: Addr) =
+    provenEntries.Add addr |> ignore
+    if fragments.Remove addr then
+      tryAsBuildable builders[addr]
+      |> Option.iter (fun b -> b.Context.IsFragmentUnit <- false)
+      refreshNextAround (builders.IndexOfKey addr)
+      true
+    else
+      false
+
   /// Closes the table to functions other than those whose builders it holds,
   /// if the recovery knows every function up front, so that it makes no
   /// builder where no function is known to start. The table of a recovery
@@ -340,21 +532,30 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
   /// to start no function: the builder stays, but the function before it
   /// reaches as far as the one after it.
   member internal _.Retire(addr: Addr) =
-    if retired.Add addr then
-      let idx = builders.IndexOfKey addr
-      let prev = boundingIndexAtOrBefore (idx - 1)
-      if prev < 0 then
-        ()
-      else
-        builders.Values[prev].NextFunctionAddress <-
-          tryBoundingEntryAtOrAfter (idx + 1)
-    else
-      ()
+    if retired.Add addr then refreshNextAround (builders.IndexOfKey addr)
+    else ()
+
+  /// Returns where the closest builder below the given address starts that
+  /// bounds the functions around it, if any does: the function that the code
+  /// at the address lies amid, once every function is known.
+  member internal _.TryFindBoundingEntryBefore(addr: Addr) =
+    match boundingIndexAtOrBefore (indexBelow addr) with
+    | -1 -> None
+    | b -> Some builders.Keys[b]
+
+  /// Returns where the closest builder past the given address starts that
+  /// bounds the functions around it, if any does, whether or not a builder
+  /// starts at the address.
+  member internal _.TryFindBoundingEntryAfter(addr: Addr) =
+    tryBoundingEntryAtOrAfter (indexBelow addr + 1)
+    |> Option.bind (fun entry ->
+      if entry > addr then Some entry
+      else tryBoundingEntryAtOrAfter (builders.IndexOfKey entry + 1))
 
   /// Brings back the builder of the function at the given address, which turns
   /// out to start a function after all, to bound the functions around it.
   member internal _.Revive(addr: Addr) =
-    if retired.Remove addr then updateNextFunctionAddrs builders[addr] addr
+    if retired.Remove addr then refreshNextAround (builders.IndexOfKey addr)
     else ()
 
   /// Tries to retrieve the builder of the function at the given address, which

@@ -28,15 +28,11 @@ open System.Collections.Generic
 open B2R2
 
 /// Represents a collection of recovered functions.
-type FunctionCollection(builders: IFunctionBuilder[]) =
+type FunctionCollection(fns: Function[]) =
 
   let addrToFunction = Dictionary<Addr, Function>()
 
   let nameToFunction = Dictionary<string, List<Function>>()
-
-  let createFunctions () =
-    builders
-    |> Array.map (fun builder -> builder.ToFunction())
 
   let updateCollection fns =
     fns
@@ -55,7 +51,12 @@ type FunctionCollection(builders: IFunctionBuilder[]) =
     | true, fn -> fn
     | _ -> raise (KeyNotFoundException($"Function not found: {addr:x}"))
 
-  do createFunctions () |> updateCollection
+  do updateCollection fns
+
+  /// Creates a collection of the functions that the given builders have
+  /// built.
+  new(builders: IFunctionBuilder[]) =
+    FunctionCollection(builders |> Array.map _.ToFunction())
 
   /// Returns the sequence of functions.
   member _.Sequence with get() = addrToFunction.Values

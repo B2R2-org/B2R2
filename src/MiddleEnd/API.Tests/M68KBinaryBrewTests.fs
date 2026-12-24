@@ -430,13 +430,12 @@ type M68KBinaryBrewTests() =
     CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x12UL)
 
   (* x clears d3 first this time, as code in the middle of a function does
-     right past a jump, so x itself shows no function start. Yet the jump of
-     f to x leaves f past g, as m68k code keeps each function in one piece,
-     and x lies right past the rts of g, so it starts a function there, which
-     f calls as its tail, whichever of f and g comes to light first. *)
+     right past a jump, so x itself shows no function start, and nothing else
+     tells that one starts there. The jump of f to x goes past g, so f builds
+     x as a fragment of its own, whichever of f and g comes to light first. *)
   [<TestMethod>]
   [<Timeout(10000)>]
-  member _.``Code past a function that a jump leaves for starts one``() =
+  member _.``Code past a function that a jump leaves for is a fragment``() =
     let code =
       [ "61000008" (* main: bsr.w f *)
         "6100000a" (* bsr.w g *)
@@ -448,8 +447,8 @@ type M68KBinaryBrewTests() =
         "4e75" (* rts *) ]
     let fns = recoverCode code
     let kinds = edgeKindsFrom fns[0xaUL] 0xaUL
-    CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x12UL)
-    CollectionAssert.AreEqual([| TailCallEdge |], kinds)
+    CollectionAssert.DoesNotContain(Seq.toArray fns.Addresses, 0x12UL)
+    CollectionAssert.AreEqual([| InterJmpEdge |], kinds)
 
   (* x lies right past the return of f, and nothing refers to it, as a
      function that a linker keeps though nothing uses it. *)

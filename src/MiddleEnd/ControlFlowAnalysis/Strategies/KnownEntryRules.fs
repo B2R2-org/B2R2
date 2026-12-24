@@ -44,12 +44,11 @@ module private KnownEntryRules =
 /// every function: the given rules of its architecture, except that where
 /// functions start follows from the symbols alone. A jump, on a condition or
 /// not, calls a function as its tail exactly where it leaves for the entry of
-/// another, as no other code starts one, so no jump guesses a function. That
-/// leaves no guess to refute, and no function to build again for a function
-/// that comes to light only later. A part that a compiler split off a
-/// function starts none, so a jump there stays within its function, and a
-/// jump into the middle of another function shares its code, as hand-written
-/// code shares the rest of its code with the next function. Likewise,
+/// another, as no other code starts one, and no function comes to light only
+/// later. Any other jump goes on within its function, or into a part that a
+/// compiler split off the function, or else enters a fragment, such as the
+/// middle of another function, whose code it shares, as hand-written code
+/// shares the rest of its code with the next function. Likewise,
 /// a call enters a function only where one starts: a call into the code of
 /// its own function reads the PC and goes on there, as 32-bit x86 code does
 /// that calls the instruction right past the call, and a call anywhere else
@@ -60,16 +59,15 @@ type internal KnownEntryRules<'FnCtx, 'GlCtx>(archRules) =
   interface ICFGRecoveryRules<'FnCtx, 'GlCtx> with
     member _.ToCalleeAddr(ctx, target) = rules.ToCalleeAddr(ctx, target)
 
-    member _.JudgeTailCall(ctx, _, target) =
-      if isOtherEntry ctx target then TailCall else NotTailCall
-
-    member _.RefutesTailCall(_, _) = false
-
-    member _.RefutesEntry _ = false
+    member _.JudgeTailCall(ctx, jmpAddr, target) =
+      if isOtherEntry ctx target then TailCall
+      else judgeWithin ctx jmpAddr target
 
     member _.RefutesCallee(ctx, callee) = rules.RefutesCallee(ctx, callee)
 
-    member _.IsCondTailCall(ctx, _, target) = isOtherEntry ctx target
+    member _.JudgeCondTailCall(ctx, jmpAddr, target) =
+      if isOtherEntry ctx target then TailCall
+      else judgeWithin ctx jmpAddr target
 
     member _.JudgeCallee(ctx, _, callee) =
       if isFuncEntryPoint ctx callee then EntersFunction
@@ -106,6 +104,10 @@ type internal KnownEntryRules<'FnCtx, 'GlCtx>(archRules) =
 
     member _.RefutesGap(ctx, gapAddr) = rules.RefutesGap(ctx, gapAddr)
 
+    member _.IsPadding ins = rules.IsPadding ins
+
+    member _.FindReadData ctx = rules.FindReadData ctx
+
     member _.EndsJumpTableBefore(ctx, jmptbl, idx) =
       rules.EndsJumpTableBefore(ctx, jmptbl, idx)
 
@@ -121,9 +123,6 @@ type internal KnownEntryRules<'FnCtx, 'GlCtx>(archRules) =
     member _.RequiresRebuild ctx = rules.RequiresRebuild ctx
 
     member _.FindFunctionsMissingTailCalls _ = [||]
-
-    member _.FindFunctionsSharingCode builders =
-      rules.FindFunctionsSharingCode builders
 
     (* The rules of an architecture may read every function as they find
        those that share code, and the recovery of known functions revises

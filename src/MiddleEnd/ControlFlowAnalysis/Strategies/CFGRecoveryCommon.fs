@@ -107,18 +107,27 @@ module internal CFGRecoveryCommon =
 
   /// Scans the blocks of the function from its entry, cutting them first at
   /// the entries of the functions that it ran on into, as a function that
-  /// starts over has no block cut there.
+  /// starts over has no block cut there, and at those of the other fragments
+  /// where a fragment stops, as FragmentStops tells.
   let scanFromEntry (ctx: CFGBuildingContext<_, _>) =
-    if ctx.EntriesCutAt.Count = 0 then ()
-    else ctx.ScanBBLs(Seq.sort ctx.EntriesCutAt) |> ignore
+    let cuts = Seq.append ctx.EntriesCutAt ctx.FragmentStops |> Seq.distinct
+    if Seq.isEmpty cuts then () else ctx.ScanBBLs(Seq.sort cuts) |> ignore
     ctx.ScanBBLs [ ctx.FunctionAddress ]
 
   /// Notes where the next function starts as the function starts to be built
-  /// from scratch, with no block yet, rather than as it goes on after a wait.
+  /// from scratch, with no block yet, rather than as it goes on after a wait,
+  /// along with where the other fragments start within the range of a
+  /// fragment, where it stops.
   let noteNextAtStart (ctx: CFGBuildingContext<_, _>) =
     if ctx.Vertices.Count = 0 then
-      ctx.NextFunctionAtStart <-
-        ctx.ManagerChannel.GetNextFunctionAddress ctx.FunctionAddress
+      let ch = ctx.ManagerChannel
+      ctx.NextFunctionAtStart <- ch.GetNextFunctionAddress ctx.FunctionAddress
+      ctx.FragmentStops.Clear()
+      if ctx.IsFragmentUnit then
+        let stops = ch.GetFragmentEntriesWithin ctx.FunctionAddress
+        ctx.FragmentStops.UnionWith stops
+      else
+        ()
     else
       ()
 
@@ -277,15 +286,57 @@ module internal CFGRecoveryCommon =
     | Some nextFnAddr -> dstAddr < nextFnAddr
     | None -> true
 
-  /// Checks if the function shares the code at the given address with another
-  /// function.
-  let private sharesAddr (ctx: CFGBuildingContext<_, _>) addr =
-    ctx.SharedCode |> Seq.exists (fun range -> range.IsIncluding addr)
+  /// Checks if the given address lies within the range of the function of the
+  /// given context, from its entry up to the next function: a function is one
+  /// contiguous piece of code, besides its fragments.
+  let isWithinRange (ctx: CFGBuildingContext<_, _>) addr =
+    let fnAddr = ctx.FunctionAddress
+    addr >= fnAddr && isWithinFunction ctx fnAddr addr
 
-  /// Checks if the function shares the code of the given range with another
-  /// function, whose blocks cover it.
-  let isSharedCode ctx (range: AddrRange) =
-    sharesAddr ctx range.Min && sharesAddr ctx range.Max
+  /// Checks if the jump at jmpAddr stays within the fragments that a compiler
+  /// split off the function of the given context, as the call frame
+  /// information of an ELF image tells: the target lies in a part split off
+  /// the function that runs at the jump, such as a GCC cold part, in code
+  /// whose frame starts amid that of a function, or in the part that the jump
+  /// itself runs in. Such a part runs within the frame of the function, apart
+  /// from its contiguous code, which the CFG of the function holds all the
+  /// same.
+  let staysInFragment (ctx: CFGBuildingContext<_, _>) jmpAddr target =
+    match ctx.BinHandle.File with
+    | :? ELFBinFile as elf ->
+      elf.IsWithinSplitOffPart(jmpAddr, target)
+      || elf.IsWithinFragment target
+      || (not (isWithinRange ctx jmpAddr)
+          && Option.exists (fun (r: AddrRange) -> r.IsIncluding target)
+                           (elf.TryFindFDERange jmpAddr))
+    | _ ->
+      false
+
+  /// Checks if the jump at jmpAddr to the given target leaves the function of
+  /// the given context: the target lies out of its range, as isWithinRange
+  /// tells, and out of its fragments, as staysInFragment tells.
+  let leavesFunction ctx jmpAddr target =
+    not (isWithinRange ctx target) && not (staysInFragment ctx jmpAddr target)
+
+  /// Checks if the fragment of the given context reaches the entry of another
+  /// fragment at the given address, amid its range, where it goes on into
+  /// that fragment, rather than takes in its code, as no two fragments hold
+  /// the same code.
+  let reachesFragment (ctx: CFGBuildingContext<_, _>) addr =
+    ctx.IsFragmentUnit
+    && addr <> ctx.FunctionAddress
+    && ctx.FragmentStops.Contains addr
+
+  /// Judges the jump at jmpAddr to the given target, where no other function
+  /// is known to start: it goes on within the function of the given context,
+  /// unless it leaves the function, as leavesFunction tells, for code that the
+  /// recovery builds as a fragment on its own, or reaches the entry of
+  /// another fragment, as reachesFragment tells, which it enters there.
+  let judgeWithin ctx jmpAddr target =
+    if leavesFunction ctx jmpAddr target || reachesFragment ctx target then
+      EntersFragment
+    else
+      NotTailCall
 
   /// Checks if the given address lies within a reachable vertex, past its
   /// start, while a gap analysis runs. A gap analysis keeps reachable vertices
@@ -302,10 +353,10 @@ module internal CFGRecoveryCommon =
 
   /// Retrieves a vertex (which is either cached or newly created) for the given
   /// program point only if the vertex is valid, i.e., the vertex is within the
-  /// range of the current function, or in code that it shares with another,
-  /// and not within a reachable vertex while a gap analysis runs. This
-  /// function is more expensive than `getVertex`, but needs to be used when
-  /// the target program point is not guaranteed to be valid.
+  /// range of the current function, and not within a reachable vertex while a
+  /// gap analysis runs. This function is more expensive than `getVertex`, but
+  /// needs to be used when the target program point is not guaranteed to be
+  /// valid.
   let getValidVertex (ctx: CFGBuildingContext<_, _>) cfgRec pp =
     match ctx.Vertices.TryGetValue pp with
     | true, v ->
@@ -314,8 +365,7 @@ module internal CFGRecoveryCommon =
       match ctx.BBLFactory.TryFind pp with
       | Ok bbl ->
         let range = bbl.Internals.Range
-        if not (isWithinFunction ctx ctx.FunctionAddress range.Max)
-           && not (isSharedCode ctx range) then
+        if not (isWithinFunction ctx ctx.FunctionAddress range.Max) then
           ctx.BlocksPastBoundary.Add range
           Error ErrorCase.ItemNotFound
         elif isWithinReachables ctx (pp: ProgramPoint).Address then
@@ -367,21 +417,18 @@ module internal CFGRecoveryCommon =
     ctx.BinHandle.File.IsExecutableAddr targetAddr
 
   /// Adds the dependency of the function on the callee of the given action,
-  /// returning the status of the callee. The function notes a callee that it
-  /// calls as its tail only on the guess that a function starts there, which
-  /// it refutes once built if it reaches the code there otherwise.
+  /// returning the status of the callee. A fragment that the function enters
+  /// is built on its own, if no function is built there yet.
   let addDependency (ctx: CFGBuildingContext<_, _>) calleeAddr action =
     let fnAddr = ctx.FunctionAddress
+    let ch = ctx.ManagerChannel
     match action with
+    | MakeTlCall _ when ctx.FragmentEntries.Contains calleeAddr ->
+      ch.AddFragmentDependency(fnAddr, calleeAddr)
     | MakeTlCall _ ->
-      match ctx.ManagerChannel.AddTailCallDependency(fnAddr, calleeAddr) with
-      | KnownTailCallee status ->
-        status
-      | GuessedTailCallee status ->
-        ctx.GuessedTailCallees.Add calleeAddr |> ignore
-        status
+      ch.AddTailCallDependency(fnAddr, calleeAddr)
     | _ ->
-      ctx.ManagerChannel.AddDependency(fnAddr, calleeAddr)
+      ch.AddDependency(fnAddr, calleeAddr)
 
   /// Checks if the given action calls the given callee where the rules refute
   /// that any call leads.
@@ -389,12 +436,23 @@ module internal CFGRecoveryCommon =
     | MakeCall _ -> rules.RefutesCallee(ctx, calleeAddr)
     | _ -> false
 
+  /// Proves that a function starts where the fragment that the given context
+  /// builds starts, as the given action calls its own entry, as any call to
+  /// it would: the fragment builds again as a function. A function that calls
+  /// itself proves nothing new.
+  let proveSelfCall (ctx: CFGBuildingContext<_, _>) = function
+    | MakeCall _ when ctx.IsFragmentUnit ->
+      ctx.ManagerChannel.ProveEntry ctx.FunctionAddress
+    | _ ->
+      ()
+
   let handleResolvedCall ctx cfgRec callerPPoint callsite calleeAddr action =
     let fnAddr = (ctx: CFGBuildingContext<_, _>).FunctionAddress
     let actionQueue = ctx.ActionQueue
     addCallerVertex ctx callsite (getVertex ctx cfgRec callerPPoint)
     ctx.IntraCallTable.AddRegularCall(callsite, calleeAddr)
     if fnAddr = calleeAddr then (* self-recursion *)
+      proveSelfCall ctx action
       actionQueue.Push(action)
     else
       match addDependency ctx calleeAddr action with
@@ -556,9 +614,14 @@ module internal CFGRecoveryCommon =
       ()
 
   let isFuncEntryPoint (ctx: CFGBuildingContext<_, _>) addr =
-    match ctx.ManagerChannel.GetCalleeStatus addr with
-    | Building | Built _ -> true
-    | Failed -> false
+    ctx.ManagerChannel.IsFunctionEntry addr
+
+  /// Checks if a function other than that of the given context starts at the
+  /// given address: a function starts there, out of the range of the function,
+  /// as isWithinRange tells, as an alt entry within the range is code of the
+  /// function itself.
+  let isOtherFunctionEntry ctx addr =
+    not (isWithinRange ctx addr) && isFuncEntryPoint ctx addr
 
   /// Checks if a block that the function has built covers the given address.
   let coversAddr (ctx: CFGBuildingContext<_, _>) addr =
@@ -573,99 +636,57 @@ module internal CFGRecoveryCommon =
     ctx.BlocksPastBoundary
     |> Seq.exists (fun (range: AddrRange) -> range.IsIncluding addr)
 
-  /// Checks if a block that the function has built branches to the given
-  /// address on a condition, but the conditional jumps that the given
-  /// predicate exempts by their addresses.
-  let branchesOnConditionToBut exempts (ctx: CFGBuildingContext<_, _>) addr =
-    ctx.CFG.Vertices
-    |> Array.exists (fun v ->
-      let bbl = v.VData.Internals
-      not bbl.IsAbstract
-      && bbl.LastInstruction.IsCondBranch
-      && bbl.LastInstruction.DirectBranchTarget() = (true, addr)
-      && not (exempts bbl.LastInstruction.Address))
-
-  /// Checks if a block that the function has built runs on into the given
-  /// address, ending right before it in an instruction that does not branch.
-  let runsOnInto (ctx: CFGBuildingContext<_, _>) addr =
-    ctx.CFG.Vertices
-    |> Array.exists (fun v ->
-      let bbl = v.VData.Internals
-      not bbl.IsAbstract
-      && not bbl.LastInstruction.IsBranch
-      && bbl.LastInstruction.Address + uint64 bbl.LastInstruction.Length = addr)
-
-  /// Checks if the function reaches the given address otherwise than by a jump
-  /// that calls a function there as its tail: its code covers the address, or
-  /// branches there on a condition, but by the conditional jumps that the
-  /// given predicate exempts, or runs on into it, right up to it or past where
-  /// the next function starts.
-  let reachesOtherwiseBut exempts ctx addr =
-    coversAddr ctx addr
-    || leavesOutAddr ctx addr
-    || branchesOnConditionToBut exempts ctx addr
-    || runsOnInto ctx addr
-
-  /// Checks if the function reaches the given address otherwise than by a jump
-  /// that calls a function there as its tail, as reachesOtherwiseBut tells,
-  /// exempting no conditional jump.
-  let reachesOtherwise ctx addr = reachesOtherwiseBut (fun _ -> false) ctx addr
+  /// Enters the fragment at the given callee, which the jump at jmpAddr that
+  /// ends the given vertex leaves the function for: the function goes there
+  /// as it would to a tail, and the recovery builds the code there on its own
+  /// as a fragment. A jump to where no code lies goes nowhere.
+  let enterFragment ctx cfgRec rules srcVertex jmpAddr callee =
+    if isExecutableAddr ctx callee then
+      let callsite = LeafCallSite jmpAddr
+      let act = MakeTlCall(callsite, callee, CalleeInfo.Unknown)
+      (ctx: CFGBuildingContext<_, _>).FragmentEntries.Add callee |> ignore
+      handleCall ctx cfgRec rules srcVertex callsite callee act
+    else
+      MoveOn
 
   /// Connects the given vertex to the true target of the conditional jump that
-  /// ends it, or calls the function there when the jump is a tail call.
+  /// ends it, or calls the function there when the jump is a tail call, or
+  /// enters a fragment there.
   let connectTrueTarget ctx cfgRec rules queue useTCHeuristic srcVertex tpp =
     let bbl = (srcVertex: IVertex<LowUIRBasicBlock>).VData.Internals
     let jmpAddr = bbl.LastInstruction.Address
     let target = (tpp: ProgramPoint).Address
     let callee = (rules: ICFGRecoveryRules<_, _>).ToCalleeAddr(ctx, target)
-    if useTCHeuristic && rules.IsCondTailCall(ctx, jmpAddr, callee) then
+    let judgment =
+      if useTCHeuristic then rules.JudgeCondTailCall(ctx, jmpAddr, callee)
+      else NotTailCall
+    match judgment with
+    | TailCall ->
       let callsite = LeafCallSite jmpAddr
       let act = MakeTlCall(callsite, callee, CalleeInfo.Unknown)
       handleCall ctx cfgRec rules srcVertex callsite callee act
-    else
+    | EntersFragment ->
+      enterFragment ctx cfgRec rules srcVertex jmpAddr callee
+    | Unfollowed ->
+      MoveOn
+    | NotTailCall ->
       connectEdgeIfValid ctx cfgRec queue srcVertex InterCJmpTrueEdge tpp
       MoveOn
 
-  /// Checks if the given instruction branches back into the function of the
-  /// given context on no condition, as a veneer that GNU ld puts past the
-  /// code does, which redirects a branch of the function.
-  let private branchesBackInto ctx (ins: IInstruction) =
-    match ins.DirectBranchTarget() with
-    | true, dst ->
-      not ins.IsCall
-      && not ins.IsCondBranch
-      && dst >= (ctx: CFGBuildingContext<_, _>).FunctionAddress
-      && isWithinFunction ctx ctx.FunctionAddress dst
-    | false, _ ->
-      false
+  /// Judges the jump at jmpAddr to the given target, as the rules judge the
+  /// jump to the function that it enters there.
+  let judgeTailCall ctx (rules: ICFGRecoveryRules<_, _>) jmpAddr target =
+    rules.JudgeTailCall(ctx, jmpAddr, rules.ToCalleeAddr(ctx, target))
 
-  /// Takes in the block at the given target as the function's own, though it
-  /// lies past where the next function starts, as no function starts there,
-  /// if it branches back into the function. A block that goes on elsewhere
-  /// stays out, as taking in the block alone would leave a dead end.
-  let private keepsCodeAt (ctx: CFGBuildingContext<_, _>) target =
-    match ctx.ScanBBLs [ target ] with
-    | Ok _ ->
-      let bbl = ctx.BBLFactory.Find(ProgramPoint(target, 0)).Internals
-      if isWithinFunction ctx ctx.FunctionAddress bbl.Range.Max
-         || isSharedCode ctx bbl.Range
-         || not (branchesBackInto ctx bbl.LastInstruction) then ()
-      else ctx.SharedCode.Add bbl.Range
-    | Error _ ->
+  /// Notes that the callee of a call that keeps the instruction set starts in
+  /// that of the caller, as in code of 32-bit ARM, so that the manager builds
+  /// the callee in that set, even in place of a guess that failed in the
+  /// other one.
+  let noteCalleeMode (ctx: CFGBuildingContext<_, _>) callee =
+    if ctx.BinHandle.File.ISA.Arch = Architecture.ARMv7 then
+      ctx.ManagerChannel.NoteEntryMode(callee, ctx.EntryMode)
+    else
       ()
-
-  /// Checks if the jump at jmpAddr to the given target calls the function
-  /// there as its tail: the rules tell so, or they guess so and no guess that
-  /// a function starts there has been refuted. Once one has, the code there
-  /// is the function's own, which it takes in even past where the next
-  /// function starts if the code branches right back, as a veneer does.
-  let isTailCall ctx (rules: ICFGRecoveryRules<_, _>) jmpAddr target =
-    let callee = rules.ToCalleeAddr(ctx, target)
-    match rules.JudgeTailCall(ctx, jmpAddr, callee) with
-    | TailCall -> true
-    | TentativeTailCall when ctx.ManagerChannel.GuessTailCallee callee -> true
-    | TentativeTailCall -> keepsCodeAt ctx target; false
-    | NotTailCall -> false
 
   /// Calls the function that the call ending the given vertex enters at target.
   let handleDirectCall ctx cfgRec rules srcVertex target =
@@ -677,9 +698,13 @@ module internal CFGRecoveryCommon =
 
   /// Checks if the code that goes on to the given address runs into the entry
   /// of another function, as code written by hand does that shares the rest
-  /// of a function, such as __subdf3 of libgcc, which runs into __adddf3.
+  /// of a function, such as __subdf3 of libgcc, which runs into __adddf3. An
+  /// alt entry within the range of the function is no other function, as
+  /// isWithinRange tells.
   let runsIntoOtherFunction (ctx: CFGBuildingContext<_, _>) addr =
-    addr <> ctx.FunctionAddress && isFuncEntryPoint ctx addr
+    addr <> ctx.FunctionAddress
+    && not (isWithinRange ctx addr)
+    && isFuncEntryPoint ctx addr
 
   /// Calls the function that the code ending the given vertex runs into at the
   /// given entry as its tail.
@@ -688,6 +713,19 @@ module internal CFGRecoveryCommon =
     let callsite = LeafCallSite bbl.LastInstruction.Address
     let act = MakeTlCall(callsite, entry, CalleeInfo.Unknown)
     handleCall ctx cfgRec rules srcVertex callsite entry act
+
+  /// Connects the given vertex to the false target of the conditional jump
+  /// that ends it, or enters the fragment there, where the fragment of the
+  /// context reaches the entry of another one, as reachesFragment tells,
+  /// returning what entering it results in.
+  let connectFalseTarget ctx cfgRec rules queue useTCHeuristic srcVertex fpp =
+    if useTCHeuristic && reachesFragment ctx (fpp: ProgramPoint).Address then
+      let bbl = (srcVertex: IVertex<LowUIRBasicBlock>).VData.Internals
+      let jmpAddr = bbl.LastInstruction.Address
+      enterFragment ctx cfgRec rules srcVertex jmpAddr fpp.Address
+    else
+      connectEdgeIfValid ctx cfgRec queue srcVertex InterCJmpFalseEdge fpp
+      MoveOn
 
   /// Matches the kind of a call that switches 32-bit ARM to the other
   /// instruction set, telling the one the callee starts in.
@@ -732,11 +770,19 @@ module internal CFGRecoveryCommon =
     let bbl = (srcVertex: IVertex<LowUIRBasicBlock>).VData.Internals
     let jmpAddr = bbl.LastInstruction.Address
     let callee = (rules: ICFGRecoveryRules<_, _>).ToCalleeAddr(ctx, target)
-    if useTCHeuristic && isTailCall ctx rules jmpAddr target then
+    let judgment =
+      if useTCHeuristic then judgeTailCall ctx rules jmpAddr target
+      else NotTailCall
+    match judgment with
+    | TailCall ->
       let callsite = LeafCallSite jmpAddr
       let act = MakeTlCall(callsite, callee, CalleeInfo.Unknown)
       handleCall ctx cfgRec rules srcVertex callsite callee act
-    else
+    | EntersFragment ->
+      enterFragment ctx cfgRec rules srcVertex jmpAddr callee
+    | Unfollowed ->
+      MoveOn
+    | NotTailCall ->
       match scanBBLsAndConnect ctx cfgRec srcVertex target InterJmpEdge with
       | Error _ when leavesOutAddr ctx target -> MoveOn
       | result -> toCFGResult result
@@ -761,6 +807,8 @@ module internal CFGRecoveryCommon =
     let queue = Queue<ProgramPoint>(collection = initPPs)
     let connectTrue =
       connectTrueTarget ctx cfgRec rules queue useTailcallHeuristic
+    let connectFalse =
+      connectFalseTarget ctx cfgRec rules queue useTailcallHeuristic
     let jumpToResolved =
       jumpToResolvedTarget ctx cfgRec rules useTailcallHeuristic
     let mutable result = MoveOn
@@ -779,6 +827,9 @@ module internal CFGRecoveryCommon =
           let nextAddr = last.Address + uint64 last.Length
           if useTailcallHeuristic && runsIntoOtherFunction ctx nextAddr then
             result <- handleRunInto ctx cfgRec rules srcVertex nextAddr
+          elif useTailcallHeuristic && reachesFragment ctx nextAddr then
+            let enter = enterFragment ctx cfgRec rules srcVertex
+            result <- enter last.Address nextAddr
           else
             let nextPPoint = ProgramPoint(nextAddr, 0)
             match tryGetVertex ctx cfgRec nextPPoint with
@@ -815,16 +866,24 @@ module internal CFGRecoveryCommon =
         | InterJmp(Target = Num(Value = n); Kind = InterJmpKind.Base) ->
           let target = n.ToUInt64()
           let lastInsAddr = srcData.LastInstruction.Address
-          if useTailcallHeuristic then
-            let callee = rules.ToCalleeAddr(ctx, target)
-            if not <| isTailCall ctx rules lastInsAddr target then
-              jmpToDstAddr ctx cfgRec queue srcVertex target InterJmpEdge
+          let judgment =
+            if useTailcallHeuristic then
+              judgeTailCall ctx rules lastInsAddr target
             else
-              let callSite = LeafCallSite lastInsAddr
-              let act = MakeTlCall(callSite, callee, CalleeInfo.Unknown)
-              result <-
-                handleCall ctx cfgRec rules srcVertex callSite callee act
-          else
+              NotTailCall
+          match judgment with
+          | TailCall ->
+            let callee = rules.ToCalleeAddr(ctx, target)
+            let callSite = LeafCallSite lastInsAddr
+            let act = MakeTlCall(callSite, callee, CalleeInfo.Unknown)
+            result <- handleCall ctx cfgRec rules srcVertex callSite callee act
+          | EntersFragment ->
+            let callee = rules.ToCalleeAddr(ctx, target)
+            let enter = enterFragment ctx cfgRec rules srcVertex
+            result <- enter lastInsAddr callee
+          | Unfollowed ->
+            ()
+          | NotTailCall ->
             jmpToDstAddr ctx cfgRec queue srcVertex target InterJmpEdge
         | InterJmp(Target = BinOp(Op = BinOpType.ADD
                                   Left = PCVar _
@@ -834,8 +893,10 @@ module internal CFGRecoveryCommon =
           let callsite = LeafCallSite lastInsAddr
           let target = lastInsAddr + n.ToUInt64()
           let act = MakeCall(callsite, target, CalleeInfo.Unknown)
+          noteCalleeMode ctx target
           result <- handleCall ctx cfgRec rules srcVertex callsite target act
         | InterJmp(Target = Num(Value = n); Kind = InterJmpKind.IsCall) ->
+          noteCalleeMode ctx (n.ToUInt64())
           result <- handleDirectCall ctx cfgRec rules srcVertex (n.ToUInt64())
         | InterJmp(Target = Num(Value = n); Kind = ModeSwitchingCall mode) ->
           ctx.ManagerChannel.NoteEntryMode(n.ToUInt64(), mode)
@@ -850,7 +911,8 @@ module internal CFGRecoveryCommon =
           let tpp = maskedPPoint ctx (lastAddr + tv.ToUInt64())
           let fpp = maskedPPoint ctx (lastAddr + fv.ToUInt64())
           result <- connectTrue srcVertex tpp
-          connectEdgeIfValid ctx cfgRec queue srcVertex InterCJmpFalseEdge fpp
+          let falseResult = connectFalse srcVertex fpp
+          if result = MoveOn then result <- falseResult else ()
         | InterCJmp(TrueTarget = BinOp(Op = BinOpType.ADD
                                        Left = PCVar _
                                        Right = Num(Value = tv))
@@ -870,13 +932,14 @@ module internal CFGRecoveryCommon =
           let fpp = maskedPPoint ctx (lastAddr + fv.ToUInt64())
           let tVertex = getVertex ctx cfgRec tpp
           connectEdge ctx cfgRec srcVertex tVertex InterCJmpTrueEdge
-          connectEdgeIfValid ctx cfgRec queue srcVertex InterCJmpFalseEdge fpp
+          result <- connectFalse srcVertex fpp
         | InterCJmp(TrueTarget = Num(Value = tv)
                     FalseTarget = Num(Value = fv)) ->
           let tpp = maskedPPoint ctx (tv.ToUInt64())
           let fpp = maskedPPoint ctx (fv.ToUInt64())
           result <- connectTrue srcVertex tpp
-          connectEdgeIfValid ctx cfgRec queue srcVertex InterCJmpFalseEdge fpp
+          let falseResult = connectFalse srcVertex fpp
+          if result = MoveOn then result <- falseResult else ()
         | InterJmp(Kind = SameModeJump ctx)
           when srcData.LastInstruction.IsRET ->
           ()
@@ -1308,10 +1371,52 @@ module internal CFGRecoveryCommon =
     else
       MoveOn (* We ignore this indirect branch. *)
 
+  /// Returns the lowest address that a case of a table of the given context
+  /// may send its jump to: the entry of its function, or, for a fragment, the
+  /// entry of the closest function below it, as the fragment lies amid the
+  /// code of a function that starts anywhere down to there, whose cases lie
+  /// below the fragment as well.
+  let findTableFloor (ctx: CFGBuildingContext<_, _>) =
+    if ctx.IsFragmentUnit then
+      ctx.ManagerChannel.GetPreviousFunctionAddress ctx.FunctionAddress
+      |> Option.defaultValue 0UL
+    else
+      ctx.FunctionAddress
+
+  /// Checks if the entry at the given index of the given table sends the jump
+  /// below the range of the function of the given context, to code that no
+  /// fragment of the function holds and where no function that the recovery
+  /// knows of starts: a function is one contiguous piece of code, so the entry
+  /// is no case of the table. A fragment goes on below its entry as far as
+  /// findTableFloor tells. A table of handlers, which the code jumps through
+  /// as it calls one as its tail, sends the jump to other functions, and a
+  /// hole or an empty entry holds no case.
+  let leadsBelowRangeAt ctx (rules: ICFGRecoveryRules<_, _>) jmptbl idx =
+    let hdl = (ctx: CFGBuildingContext<_, _>).BinHandle
+    match JmpTableInfo.tryReadTarget hdl jmptbl idx with
+    | Some target when target < findTableFloor ctx ->
+      not (staysInFragment ctx jmptbl.InsAddr target)
+      && not (isFuncEntryPoint ctx target)
+      && not (rules.IsJumpTableHole(ctx, target))
+      && not (rules.IsEmptyJumpTableEntry(ctx, jmptbl, target))
+    | _ ->
+      false
+
+  /// Checks if the entry at the given index of the given table, past the
+  /// first one, sends the jump below the function, as leadsBelowRangeAt
+  /// tells, so that the table ends before it. The first entry starts the table
+  /// all the same, as a table whose address has its first cases folded in
+  /// starts amid the table of another function, which the recovery then cuts
+  /// short, unless the rules of the architecture end the table there.
+  let leadsBelowRange ctx rules (jmptbl: JmpTableInfo) idx =
+    idx > 0 && leadsBelowRangeAt ctx rules jmptbl idx
+
   /// Reads the target of the entry at the given index of the given table,
-  /// unless the rules of the architecture end the table before it.
+  /// unless the entry sends the jump below the function, as leadsBelowRange
+  /// tells, or the rules of the architecture end the table before it.
   let tryReadTableTarget ctx (rules: ICFGRecoveryRules<_, _>) jmptbl idx =
-    if rules.EndsJumpTableBefore(ctx, jmptbl, idx) then None
+    if leadsBelowRange ctx rules jmptbl idx
+       || rules.EndsJumpTableBefore(ctx, jmptbl, idx) then None
     else JmpTableInfo.tryReadTarget ctx.BinHandle jmptbl idx
 
   /// Starts recovering the given table from its first entry, unless the slot
@@ -1438,13 +1543,6 @@ module internal CFGRecoveryCommon =
     | Failed -> true
     | _ -> false
 
-  /// Checks if the function calls the callee as its tail on the guess that a
-  /// function starts there, which has been given up since. Built again, the
-  /// function takes the jump there to stay within.
-  let isGivenUpGuess (ctx: CFGBuildingContext<_, _>) calleeAddr =
-    ctx.GuessedTailCallees.Contains calleeAddr
-    && isFailedBuilding ctx calleeAddr
-
   let popOffJmpTblRecoveryAction (ctx: CFGBuildingContext<_, _>) =
     match ctx.ActionQueue.Pop() with
     | EndTblRec _ -> ()
@@ -1532,11 +1630,22 @@ module internal CFGRecoveryCommon =
     && (isOwnDispatchBase srcVertex jmptbl dstAddr
         || pointsIntoOwnTable jmptbl idx dstAddr)
 
+  /// Connects the jump of the given table to its case at the given target, or
+  /// enters a fragment there if the case lies below the fragment of the given
+  /// context, as a jump below the fragment does.
+  let connectCase ctx cfgRec rules srcVertex (jmptbl: JmpTableInfo) dstAddr =
+    let fnAddr = (ctx: CFGBuildingContext<_, _>).FunctionAddress
+    if ctx.IsFragmentUnit && dstAddr < fnAddr then
+      enterFragment ctx cfgRec rules srcVertex jmptbl.InsAddr dstAddr
+    else
+      scanBBLsAndConnect ctx cfgRec srcVertex dstAddr IndirectJmpEdge
+      |> toCFGResult
+
   let recoverJumpTableEntry ctx cfgRec rules idx jmptbl dstAddr =
     let callsite = LeafCallSite (jmptbl: JmpTableInfo).InsAddr
     let srcVertex = getCallerVertex ctx callsite
     let fnAddr = (ctx: CFGBuildingContext<_, _>).FunctionAddress
-    let isDstFuncEntry = isFuncEntryPoint ctx dstAddr
+    let isDstFuncEntry = isOtherFunctionEntry ctx dstAddr
     if idx = 0 && isDstFuncEntry then jmptbl.IsFunctionPointerTable <- true
     else ()
     if isEmptyEntry ctx rules jmptbl idx dstAddr then
@@ -1573,8 +1682,7 @@ module internal CFGRecoveryCommon =
          still part of the table, so we move on to the next one. *)
       MoveOn
     else
-      scanBBLsAndConnect ctx cfgRec srcVertex dstAddr IndirectJmpEdge
-      |> toCFGResult
+      connectCase ctx cfgRec rules srcVertex jmptbl dstAddr
 
   /// Reads the target of the first entry of the given table, from the given
   /// index on, that the rules of the architecture take for no empty one, as
@@ -1750,7 +1858,7 @@ module internal CFGRecoveryCommon =
     | true, jmptbl ->
       match tryReadTableTarget ctx rules jmptbl idx with
       | Some target ->
-        isHoleTarget ctx rules (isFuncEntryPoint ctx target) target
+        isHoleTarget ctx rules (isOtherFunctionEntry ctx target) target
         && ctx.EntriesPastBoundary.Add((tblAddr, idx))
       | None ->
         false
@@ -1765,7 +1873,7 @@ module internal CFGRecoveryCommon =
   /// jumps to it. Built again, the function calls that one as its tail there,
   /// which tells nothing wrong of the entry.
   let firstLeadsToFunction ctx (v: IVertex<LowUIRBasicBlock>) entry =
-    isFuncEntryPoint ctx v.VData.Internals.PPoint.Address
+    isOtherFunctionEntry ctx v.VData.Internals.PPoint.Address
     && (ctx: CFGBuildingContext<_, _>).EntriesPastBoundary.Add entry
 
   /// Finalizes the recovery, unless the function runs into the next one
@@ -1801,29 +1909,44 @@ module internal CFGRecoveryCommon =
       finalizeRecovery ctx cfgRec rules postAnalysis
 
   /// Checks if a block that the function of the given context has built lies
-  /// past where the given next function starts, outside the code it shares.
-  let holdsCodePast (ctx: CFGBuildingContext<_, _>) next =
+  /// past where the given next function starts, within its old range, which
+  /// ended at the given old next function, if any did, or if a block that it
+  /// left out starts there: a block past the old range lies in a fragment of
+  /// the function, wherever the range ends, and a jump within the old range
+  /// to a block that it left out, as the block ran past where a function
+  /// that came to light meanwhile starts, leaves the range now.
+  let reachesCodePast (ctx: CFGBuildingContext<_, _>) oldNext next =
+    let isWithinOld addr =
+      addr >= ctx.FunctionAddress && Option.forall (fun n -> addr < n) oldNext
     ctx.CFG.Vertices
     |> Array.exists (fun v ->
       let bbl = v.VData.Internals
-      not bbl.IsAbstract
-      && bbl.Range.Max >= next
-      && not (isSharedCode ctx bbl.Range))
+      not bbl.IsAbstract && bbl.Range.Max >= next && isWithinOld bbl.Range.Min)
+    || ctx.BlocksPastBoundary
+       |> Seq.exists (fun range -> range.Min >= next && isWithinOld range.Min)
 
-  /// Checks if the function of the given context holds code past where the
-  /// next function starts, as that function came to light in between after
-  /// the function had started to be built from scratch.
-  let holdsCodePastNewNext (ctx: CFGBuildingContext<_, _>) =
+  /// Checks if the function of the given context holds code, or left out
+  /// code, past where the next function starts, as that function came to
+  /// light in between after the function had started to be built from
+  /// scratch.
+  let reachesCodePastNewNext (ctx: CFGBuildingContext<_, _>) =
     let next = ctx.ManagerChannel.GetNextFunctionAddress ctx.FunctionAddress
     match ctx.NextFunctionAtStart, next with
-    | None, Some next -> holdsCodePast ctx next
-    | Some atStart, Some next when next < atStart -> holdsCodePast ctx next
-    | _ -> false
+    | None, Some next ->
+      reachesCodePast ctx None next
+    | Some atStart, Some next when next < atStart ->
+      reachesCodePast ctx (Some atStart) next
+    | _ ->
+      false
 
-  /// Checks if the building followed the jump that ends the given vertex
-  /// within its function, rather than took it for a tail call.
-  let isFollowedWithin (ctx: CFGBuildingContext<_, _>) v =
-    ctx.CFG.GetSuccEdges v |> Array.exists (fun e -> e.Label = InterJmpEdge)
+  /// Checks if the building followed the jump that ends the given vertex to
+  /// the given target within its function, rather than took it for a tail
+  /// call.
+  let isFollowedWithin (ctx: CFGBuildingContext<_, _>) v target =
+    ctx.CFG.GetSuccEdges v
+    |> Array.exists (fun e ->
+      (e.Label = InterJmpEdge || e.Label = InterCJmpTrueEdge)
+      && e.Second.VData.Internals.PPoint.Address = target)
 
   /// Checks if the building left out the code at the given address, which the
   /// jump that ends the given vertex leads to, as it lies past where the next
@@ -1835,7 +1958,8 @@ module internal CFGRecoveryCommon =
     && ctx.BlocksPastBoundary |> Seq.exists (fun range -> range.Min = addr)
 
   /// Returns where the jump that ends the given vertex goes: the address that
-  /// it names, or the one that the rules resolve it to if it names none.
+  /// it names, on a condition or not, or the one that the rules resolve it to
+  /// if it names none.
   let tryFindJumpTarget rules ctx (v: IVertex<LowUIRBasicBlock>) =
     let bbl = v.VData.Internals
     match bbl.Terminator with
@@ -1843,6 +1967,10 @@ module internal CFGRecoveryCommon =
       Some(n.ToUInt64())
     | InterJmp(Kind = InterJmpKind.Base) when not bbl.LastInstruction.IsRET ->
       (rules: ICFGRecoveryRules<_, _>).TryResolveIndirectJump(ctx, v)
+    | InterCJmp _ ->
+      match bbl.LastInstruction.DirectBranchTarget() with
+      | true, target -> Some target
+      | false, _ -> None
     | _ ->
       None
 
@@ -1855,7 +1983,7 @@ module internal CFGRecoveryCommon =
     | Some target ->
       let callee = (rules: ICFGRecoveryRules<_, _>).ToCalleeAddr(ctx, target)
       if callee <> ctx.FunctionAddress
-         && (isFollowedWithin ctx v || isLeftOut ctx v target) then
+         && (isFollowedWithin ctx v target || isLeftOut ctx v target) then
         Some(v.VData.Internals.LastInstruction.Address, callee)
       else
         None
@@ -1904,67 +2032,119 @@ module internal CFGRecoveryCommon =
   let callsEntryAsTail ctx rules (jmp, callee) =
     isFuncEntryPoint ctx callee && judgeJump ctx rules (jmp, callee) = TailCall
 
-  /// Checks if the function of the given context took in code that a jump
-  /// leads to, which the rules now take for a call of a function there as the
-  /// tail of the jump, as callsEntryAsTail tells, as the function there came
-  /// to light after the jump was built.
-  let missesEntryTailCall rules ctx =
-    findUncalledJumps rules ctx |> Array.exists (callsEntryAsTail ctx rules)
+  /// Returns the blocks that the function of the given context has built
+  /// within its range, up to the given next function, in the order of their
+  /// addresses.
+  let getBlocksWithin (ctx: CFGBuildingContext<_, _>) next =
+    ctx.CFG.Vertices
+    |> Array.filter (fun v ->
+      let bbl = v.VData.Internals
+      let addr = bbl.PPoint.Address
+      not bbl.IsAbstract && addr >= ctx.FunctionAddress && addr < next)
+    |> Array.sortBy (fun v -> v.VData.Internals.PPoint.Address)
 
-  /// Checks if the built function would refute a guess, as refutesGuesses
-  /// does, while it took in code that a jump leads to before a function there
-  /// came to light, as missesEntryTailCall tells. Built again first, it calls
-  /// that function as its tail, which leaves the guess to what the rest of
-  /// its code tells. The revision builds again the functions that refute
-  /// nothing, once every builder is done.
-  let refutesOnStaleCode (ctx: CFGBuildingContext<_, _>) rules =
-    ctx.GuessedTailCallees
-    |> Seq.exists (fun callee ->
-      (rules: ICFGRecoveryRules<_, _>).RefutesTailCall(ctx, callee))
-    && missesEntryTailCall rules ctx
+  /// Returns the data amid code that the function of the given context reads:
+  /// its jump tables, and what the rules find it reads.
+  let findFill (rules: ICFGRecoveryRules<_, _>) ctx =
+    (ctx: CFGBuildingContext<_, _>).JumpTables.Values
+    |> Seq.filter (fun tbl -> tbl.NumEntries > 0)
+    |> Seq.map (fun tbl ->
+      let size = uint64 (tbl.NumEntries * tbl.EntrySize)
+      AddrRange.create tbl.TableAddress (tbl.TableAddress + size - 1UL))
+    |> Seq.toArray
+    |> Array.append (rules.FindReadData ctx)
 
-  /// Refutes the guesses that the built function finds wrong: it calls the code
-  /// at an address as its tail on the guess that a function starts there, yet
-  /// it reaches the code there otherwise. Telling the manager so, it tells
-  /// whether it refuted any, which builds it again with its jumps there
-  /// staying within.
-  let refutesGuesses (ctx: CFGBuildingContext<_, _>) rules =
-    let refuted =
-      ctx.GuessedTailCallees
-      |> Seq.filter (fun callee ->
-        (rules: ICFGRecoveryRules<_, _>).RefutesTailCall(ctx, callee))
-      |> Seq.toArray
-    Array.iter ctx.ManagerChannel.RefuteTailCallee refuted
-    not (Array.isEmpty refuted)
+  /// Checks if two bytes of zeros lie at the given address, as they pad code.
+  let isZeroPadAt (ctx: CFGBuildingContext<_, _>) (addr: Addr) =
+    match ctx.BinHandle.TryReadUInt(addr, 2) with
+    | Ok 0UL -> true
+    | _ -> false
 
-  /// Refutes the guess that the built function starts where it does, if it
-  /// starts only on that guess and its own code tells otherwise.
-  let refuteOwnGuess (ctx: CFGBuildingContext<_, _>) rules =
-    if ctx.IsGuessedEntry
-       && (rules: ICFGRecoveryRules<_, _>).RefutesEntry ctx then
-      ctx.ManagerChannel.RefuteTailCallee ctx.FunctionAddress
+  /// Skips the fill from the given address on, up to the given limit: the
+  /// given data that the function of the given context reads, the zeros that
+  /// pad code, and what the rules take for padding. This returns where code
+  /// that is no fill starts, or the limit.
+  let rec skipFill rules ctx (fill: AddrRange[]) limit (addr: Addr) =
+    if addr >= limit then
+      limit
     else
-      ()
+      match fill |> Array.tryFind (fun range -> range.IsIncluding addr) with
+      | Some range ->
+        skipFill rules ctx fill limit (range.Max + 1UL)
+      | None ->
+        let bblFactory = (ctx: CFGBuildingContext<_, _>).BBLFactory
+        match bblFactory.PeekInstruction addr with
+        | Ok ins when (rules: ICFGRecoveryRules<_, _>).IsPadding ins ->
+          skipFill rules ctx fill limit (addr + uint64 ins.Length)
+        | _ when isZeroPadAt ctx addr ->
+          skipFill rules ctx fill limit (addr + 2UL)
+        | _ ->
+          addr
+
+  /// Returns where the code of the given block ends: past its last
+  /// instruction, along with the delay slot that the instruction runs, if it
+  /// has one.
+  let codeEndOf (v: IVertex<LowUIRBasicBlock>) =
+    let bbl = v.VData.Internals
+    let last = bbl.LastInstruction
+    max (bbl.Range.Max + 1UL) (last.Address + uint64 last.Extent)
+
+  /// Returns the pieces of the code of the given blocks, in the order of
+  /// their addresses, as where each starts and ends: blocks with only the
+  /// given fill between them make one piece, and code that is no fill, a
+  /// hole, lies between one piece and the next.
+  let findPieces rules ctx fill (blocks: IVertex<LowUIRBasicBlock>[]) =
+    blocks
+    |> Array.fold (fun pieces v ->
+      let start = v.VData.Internals.PPoint.Address
+      let codeEnd = codeEndOf v
+      match pieces with
+      | (lo, hi) :: rest when start <= skipFill rules ctx fill start hi ->
+        (lo, max hi codeEnd) :: rest
+      | _ ->
+        (start, codeEnd) :: pieces) []
+    |> List.rev
+    |> List.toArray
+
+  /// Finds the ranges of the blocks of the function of the given context that
+  /// lie out of its range, which ends at the given limit: the code that it
+  /// jumps to where no function starts, which it builds as its own.
+  let findCodeOutOfRange (ctx: CFGBuildingContext<_, _>) limit =
+    ctx.CFG.Vertices
+    |> Array.choose (fun v ->
+      let bbl = v.VData.Internals
+      let addr = bbl.Range.Min
+      let isOut = addr < ctx.FunctionAddress || addr >= limit
+      if not bbl.IsAbstract && isOut then
+        Some(AddrRange.create addr (codeEndOf v - 1UL))
+      else
+        None)
+
+  /// Measures the code of the function of the given context as it has been
+  /// built through, as Fragments keeps: the pieces of its code within its
+  /// range past the first, and the blocks out of its range.
+  let measureCode (ctx: CFGBuildingContext<_, _>) rules =
+    let next = ctx.ManagerChannel.GetNextFunctionAddress ctx.FunctionAddress
+    let limit = Option.defaultValue System.UInt64.MaxValue next
+    let fill = findFill rules ctx
+    let pieces = getBlocksWithin ctx limit |> findPieces rules ctx fill
+    let pastHoles =
+      pieces[1..] |> Array.map (fun (lo, hi) -> AddrRange.create lo (hi - 1UL))
+    ctx.Fragments <- Array.append pastHoles (findCodeOutOfRange ctx limit)
 
   /// Finishes building the function, or builds it again, as it does when it
-  /// holds code past where a function that came to light in between starts,
-  /// or would refute a guess while it holds code that a jump to such a
-  /// function leads to, before anything that the code tells, such as which
-  /// guesses are wrong, outlives it.
+  /// holds code, or left out code, past where a function that came to light
+  /// in between starts, before anything that the code tells outlives it.
   let onFinish (ctx: CFGBuildingContext<_, _>) cfgRec rules postAnalysis =
     assert (ctx.JumpTableRecoveryStatus.Count = 0)
     if (rules: ICFGRecoveryRules<_, _>).RequiresRebuild ctx then
       StopAndReload
-    elif holdsCodePastNewNext ctx then
-      StopAndReload
-    elif refutesOnStaleCode ctx rules then
-      StopAndReload
-    elif refutesGuesses ctx rules then
+    elif reachesCodePastNewNext ctx then
       StopAndReload
     elif cutsAtNextEntry ctx then
       StopAndReload
     else
-      refuteOwnGuess ctx rules
+      measureCode ctx rules
       checkOverlap ctx cfgRec rules postAnalysis
 
   let onCyclicDependency (deps: (Addr * ICFGBuildable<_, _>)[]) =
@@ -2007,56 +2187,33 @@ module internal CFGRecoveryCommon =
     | _ ->
       ()
 
-  /// Checks if the rules take the given jump of the function of the given
-  /// context for one that may call a function at the given callee as its
-  /// tail, past the given next function, where the manager may take the code
-  /// for a function on the guess that the jump calls it so. Code past the
-  /// next function is all that the rules may take so only now, as the next
-  /// function came to light after the jump was built.
-  let callsGuessAsTail ctx rules next (jmp, callee) =
-    callee > next
-    && judgeJump ctx rules (jmp, callee) = TentativeTailCall
-    && ctx.ManagerChannel.MayGuessTailCallee callee
-
-  /// Checks if the function of the given context jumps to code past the next
-  /// function without calling it as its tail, while the rules now take one of
-  /// the given jumps for one that may do so on a guess.
-  let missesGuessedTailCall rules (ctx: CFGBuildingContext<_, _>) jumps =
-    match ctx.ManagerChannel.GetNextFunctionAddress ctx.FunctionAddress with
-    | Some next -> Array.exists (callsGuessAsTail ctx rules next) jumps
-    | None -> false
-
   /// Checks if the function that the given builder has built jumps to code
   /// without calling it as its tail, while the rules now take the jump for a
-  /// tail call, to a function, or on a guess where guesses count. The rules
-  /// may keep a jump to an entry within its function on purpose, as one to a
-  /// part that a compiler split off the function, which building the
-  /// function again would keep so.
-  let missesTailCall rules guesses (builder: ICFGBuildable<_, _>) =
+  /// tail call to a function there. The rules may keep a jump to an entry
+  /// within its function on purpose, as one to a part that a compiler split
+  /// off the function, which building the function again would keep so.
+  let missesTailCall rules (builder: ICFGBuildable<_, _>) =
     let ctx = builder.Context
-    let jumps = findUncalledJumps rules ctx
-    Array.exists (callsEntryAsTail ctx rules) jumps
-    || (guesses && missesGuessedTailCall rules ctx jumps)
+    findUncalledJumps rules ctx |> Array.exists (callsEntryAsTail ctx rules)
 
   /// Finds the functions that jump to code without calling it as their tail,
-  /// as they jumped there before the code past which it lies came to light:
-  /// they took its code for their own, or left it out as lying past the next
-  /// function. Built again, they call it as their tail, as the rules take the
-  /// jump for a tail call now, as a call has told that a function starts
-  /// there, or, where guesses count, that one starts between the jump and the
-  /// code. Without the call frame information of every function, a function
-  /// comes to light only as code calls it, which may be after a jump there
-  /// has been built. The manager finds them once every builder is done,
-  /// answering itself what the rules ask it, and checks the functions in
-  /// parallel, as each check reads only its own function and what the
-  /// manager answers, which no builder changes then. Each check tells its
-  /// function whatever the other given builders are, as findRevisionInputs
-  /// names what it reads.
-  let findFunctionsMissingTailCalls rules guesses builders =
+  /// as they jumped there before a function came to light there: they took
+  /// its code for their own, within their range or in a fragment out of it,
+  /// or left it out as lying past the next function. Built again, they call
+  /// it as their tail, as the rules take the jump for a tail call now, as a
+  /// call has told that a function starts there. Without the call frame
+  /// information of every function, a function comes to light only as code
+  /// calls it, which may be after a jump there has been built. The manager
+  /// finds them once every builder is done, answering itself what the rules
+  /// ask it, and checks the functions in parallel, as each check reads only
+  /// its own function and what the manager answers, which no builder changes
+  /// then. Each check tells its function whatever the other given builders
+  /// are, as findRevisionInputs names what it reads.
+  let findFunctionsMissingTailCalls rules builders =
     let isToRebuild (builder: IFunctionBuilder) =
       match builder with
       | :? ICFGBuildable<'FnCtx, 'GlCtx> as built ->
-        built.BuilderState = Finished && missesTailCall rules guesses built
+        built.BuilderState = Finished && missesTailCall rules built
       | _ ->
         false
     builders
@@ -2071,76 +2228,17 @@ module internal CFGRecoveryCommon =
   let findRevisionInputs rules ctx =
     findUncalledJumps rules ctx |> Array.map snd |> Array.distinct
 
-  /// Returns the ranges of the blocks of the given function from its entry on.
-  let private findOwnRanges (builder: ICFGBuildable<_, _>) =
-    builder.Context.CFG.Vertices
-    |> Array.choose (fun v ->
-      let bbl = v.VData.Internals
-      if bbl.IsAbstract || bbl.Range.Min < builder.EntryPoint then None
-      else Some bbl.Range)
-
-  /// Returns the ranges of the code of the function, among the given ones in
-  /// the order of their entries, that the given address lies in the middle of,
-  /// past its entry, unless it is the given one: the last one to start below
-  /// the address, once built with a block that covers the address, where no
-  /// function starts.
-  let private tryFindCodeAround (sorted: ICFGBuildable<_, _>[]) self addr =
-    let startsBelow (built: ICFGBuildable<_, _>) = built.EntryPoint < addr
-    let isEntry = sorted |> Array.exists (fun built -> built.EntryPoint = addr)
-    match Array.tryFindBack startsBelow sorted with
-    | Some holder when holder.EntryPoint <> self
-                       && holder.BuilderState = Finished
-                       && coversAddr holder.Context addr
-                       && not isEntry ->
-      Some(findOwnRanges holder)
-    | _ ->
-      None
-
-  /// Makes the given function share the code of the others that it jumps into
-  /// the middle of, past where the next function starts, telling whether it
-  /// shares any code that it did not before.
-  let private sharesNewCode sorted (builder: ICFGBuildable<_, _>) =
-    let ctx = builder.Context
-    let found =
-      ctx.BlocksPastBoundary
-      |> Seq.filter (fun range -> not (sharesAddr ctx range.Min))
-      |> Seq.choose (fun range ->
-        tryFindCodeAround sorted builder.EntryPoint range.Min)
-      |> Seq.toArray
-    for ranges in found do ctx.SharedCode.AddRange ranges done
-    not (Array.isEmpty found)
-
-  /// Finds the functions that jump past where the next function starts into
-  /// the middle of the code of another, which the building of that one shows
-  /// to be code, as hand-written code shares the rest of its code with the
-  /// next function, as libgcc does. Built again, each takes the code there in
-  /// as its own, rather than leaves it out, where compiled code would call a
-  /// function as its tail.
-  let findFunctionsSharingCode<'FnCtx, 'GlCtx> (builders: IFunctionBuilder[]) =
-    let sorted =
-      builders
-      |> Array.choose (function
-        | :? ICFGBuildable<'FnCtx, 'GlCtx> as built
-          when built.BuilderState <> Invalid ->
-          Some built
-        | _ ->
-          None)
-      |> Array.sortBy (fun built -> built.EntryPoint)
-    sorted
-    |> Array.filter (fun built ->
-      built.BuilderState = Finished && sharesNewCode sorted built)
-    |> Array.map (fun built -> built.EntryPoint)
-
-  /// Finds the functions that hold code past where the next function starts,
-  /// as they built the code before that function came to light in between,
-  /// whether they had finished by then or not. Built again, each ends where
-  /// that function starts, as it would, had that function come to light
-  /// first, so that what it builds does not depend on which came first.
+  /// Finds the functions that hold code, or left out code, past where the
+  /// next function starts, as they built the code before that function came
+  /// to light in between, whether they had finished by then or not. Built
+  /// again, each ends where that function starts, as it would, had that
+  /// function come to light first, so that what it builds does not depend on
+  /// which came first.
   let findFunctionsPastNewNext<'FnCtx, 'GlCtx> (builders: IFunctionBuilder[]) =
     let isToRebuild (builder: IFunctionBuilder) =
       match builder with
       | :? ICFGBuildable<'FnCtx, 'GlCtx> as built ->
-        built.BuilderState = Finished && holdsCodePastNewNext built.Context
+        built.BuilderState = Finished && reachesCodePastNewNext built.Context
       | _ ->
         false
     builders

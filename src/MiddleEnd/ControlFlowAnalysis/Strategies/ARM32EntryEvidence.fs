@@ -466,8 +466,13 @@ type internal ARM32EntryEvidence(memo, recovered, toCalleeAddr, argJumpsOf) =
   let callsUnconditionally (ins: IInstruction) =
     ins.IsCall && not (ARM32Code.isConditional (ins :?> ARM32.Instruction))
 
+  /// The entries of the recovered functions, in order, but those of the
+  /// fragments, at which no function starts.
   let entries =
-    recovered |> Array.map (fun fn -> fn.EntryPoint) |> Array.sort
+    recovered
+    |> Array.filter (fun fn -> not fn.IsFragment)
+    |> Array.map (fun fn -> fn.EntryPoint)
+    |> Array.sort
 
   let isEntry (addr: Addr) = System.Array.BinarySearch(entries, addr) >= 0
 

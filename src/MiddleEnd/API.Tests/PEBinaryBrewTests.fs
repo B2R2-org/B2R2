@@ -308,6 +308,83 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(false, Seq.contains 0x40103dUL fns.Addresses)
 
   [<TestMethod>]
+  member _.``A table in a fragment below the entry is read through``() =
+    (* The function at 0x401028, which the one at 0x401000 calls, jumps below
+       its entry to the switch at 0x401007, which the caller jumps over, so
+       the callee builds the switch as a fragment of its own, and owns its
+       table, all of whose cases lie below its entry, where no call frame
+       information of a PE image tells a fragment. *)
+    let fns =
+      [ "e823000000" (* 0x401000: call 0x401028 *)
+        "eb15" (* jmp 0x40101c *)
+        "83f902" (* 0x401007: cmp ecx,2 *)
+        "7710" (* ja 0x40101c *)
+        "ff248d34104000" (* jmp [ecx*4+0x401034] *)
+        "b80a000000c3" (* 0x401013: mov eax,10; ret *)
+        "b00bc3" (* 0x401019: mov al,11; ret *)
+        "33c0c3" (* 0x40101c: xor eax,eax; ret *)
+        String.replicate 9 "cc" (* int3 *)
+        "8b442404" (* 0x401028: mov eax,[esp+4] *)
+        "e9d6ffffff" (* jmp 0x401007 *)
+        "cccccc" (* int3 *)
+        "13104000191040001c104000" (* 0x401034: the cases *)
+        String.replicate 0x90 "cc" ] (* int3, up to 0x4010d0 *)
+      |> recoverWith "pe_x86" "x86" 0x400
+    let jmptbl = Array.exactlyOne fns[0x401028UL].JumpTables
+    Assert.AreEqual<bool>(false, Seq.contains 0x401007UL fns.Addresses)
+    Assert.AreEqual<int>(3, jmptbl.NumEntries)
+
+  [<TestMethod>]
+  member _.``A function past the padding of a fragment starts there``() =
+    (* The function at 0x401000 jumps past the one at 0x401020, which it
+       calls, to the code at 0x401030, which the recovery builds as a
+       fragment, and the int3 that pads the code there ends it, so a function
+       that nothing calls starts at 0x401040. *)
+    let fns =
+      [ "55" (* 0x401000: push ebp *)
+        "8bec" (* mov ebp,esp *)
+        "e818000000" (* call 0x401020 *)
+        "85c0" (* test eax,eax *)
+        "0f8420000000" (* je 0x401030 *)
+        "33c0" (* xor eax,eax *)
+        "5dc3" (* pop ebp; ret *)
+        String.replicate 12 "cc" (* int3 *)
+        "b801000000c3" (* 0x401020: mov eax,1; ret *)
+        String.replicate 10 "cc" (* int3 *)
+        "b8020000005dc3" (* 0x401030: mov eax,2; pop ebp; ret *)
+        String.replicate 9 "cc" (* int3 *)
+        "b803000000c3" (* 0x401040: mov eax,3; ret *)
+        String.replicate 0x8a "cc" ] (* int3, up to 0x4010d0 *)
+      |> recoverWith "pe_x86" "x86" 0x400
+    Assert.AreEqual<bool>(true, Seq.contains 0x401040UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``A function that enters a fragment where a guess failed fails``() =
+    (* The identification guesses functions past the padding of those at
+       0x401000 and 0x401040, the one at 0x401010 of which fails to build, as
+       it calls where nothing is mapped, and then one past the padding of the
+       one at 0x401060, which jumps below its entry to 0x401010. The jump
+       enters a fragment there, which fails as well, and so does the function
+       that enters it, as one that calls broken code does. *)
+    let fns =
+      [ "e83b000000" (* 0x401000: call 0x401040 *)
+        "33c0c3" (* xor eax,eax; ret *)
+        String.replicate 8 "cc" (* int3 *)
+        "e80000ff7f" (* 0x401010: call 0x803f1015 *)
+        "c3" (* ret *)
+        String.replicate 0x2a "cc" (* int3 *)
+        "b801000000c3" (* 0x401040: mov eax,1; ret *)
+        String.replicate 0x1a "cc" (* int3 *)
+        "b802000000c3" (* 0x401060: mov eax,2; ret *)
+        String.replicate 0x1a "cc" (* int3 *)
+        "55" (* 0x401080: push ebp *)
+        "8bec" (* mov ebp,esp *)
+        "e988ffffff" (* jmp 0x401010 *)
+        String.replicate 0x48 "cc" ] (* int3, up to 0x4010d0 *)
+      |> recoverWith "pe_x86" "x86" 0x400
+    Assert.AreEqual<bool>(false, Seq.contains 0x401080UL fns.Addresses)
+
+  [<TestMethod>]
   member _.``A function past a jump through the IAT starts there``() =
     (* The function at 0x401020 calls puts as its tail through its slot of
        the IAT, which tells where the jump goes, so it reaches none of the
@@ -409,10 +486,11 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(false, Seq.contains 0x401030UL fns.Addresses)
 
   [<TestMethod>]
-  member _.``A jump below its function to padded code may call one``() =
+  member _.``A jump below its function to padded code goes on into it``() =
     (* As mainCRTStartup of MSVC jumps to __scrt_common_main_seh, which lies
        below it, the function at 0x401040 jumps to the code at 0x401030, past
-       the int3 that pads the function before it, which nothing calls. *)
+       the int3 that pads the function before it, which nothing calls, so it
+       builds that code as a fragment of its own. *)
     let fns =
       [ "e81b000000" (* 0x401020: call 0x401040 *)
         "c3" (* ret *)
@@ -422,7 +500,7 @@ type PEBinaryBrewTests() =
         "8b4c2404" (* 0x401040: mov ecx,[esp+4] *)
         "ebea" ] (* jmp 0x401030 *)
       |> recoverWith "pe_x86" "x86" 0x420
-    Assert.AreEqual<bool>(true, Seq.contains 0x401030UL fns.Addresses)
+    Assert.AreEqual<bool>(false, Seq.contains 0x401030UL fns.Addresses)
 
   [<TestMethod>]
   member _.``A function past a jump that REX.W marks starts there``() =
@@ -491,11 +569,12 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Array.contains TailCallEdge kinds)
 
   [<TestMethod>]
-  member _.``A jcc from leaf code to code below it may be a tail call``() =
+  member _.``A jcc from leaf code to code below it goes on into it``() =
     (* As write_reloc of BFD jumps to bfd_putb24 on a condition, the leaf
        function at 0x140001680 jumps on a condition to the leaf code at
        0x14000167b, which lies below it, right past the ret of the function
-       before it, and which nothing else reaches. *)
+       before it, and which nothing else reaches, so it builds that code as a
+       fragment of its own. *)
     let bytes =
       [ "85c9" (* 0x140001680: test ecx,ecx *)
         "74f7" (* je 0x14000167b *)
@@ -503,7 +582,7 @@ type PEBinaryBrewTests() =
       |> withLeafCode <| readZippedPE "pe_x64"
     (ByteArray.ofHexString "b001c3").CopyTo(bytes, 0xa7b) (* mov al,1; ret *)
     let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
-    Assert.AreEqual<bool>(true, Seq.contains 0x14000167bUL fns.Addresses)
+    Assert.AreEqual<bool>(false, Seq.contains 0x14000167bUL fns.Addresses)
 
   [<TestMethod>]
   member _.``An x86 jcc to a function with the stack as entered is a call``() =
@@ -575,12 +654,12 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(false, Array.contains 0x401027UL starts)
 
   [<TestMethod>]
-  member _.``A jump over a function found later is a tail call``() =
+  member _.``A jump over a function found later goes on past it``() =
     (* As __security_check_cookie of MSVC jumps to __report_gsfailure past
        __raise_securityfailure, the function at 0x401020 jumps to the code at
-       0x40102d past the function at 0x40102a, which only that code calls, so
-       that the jump looks within its function until the call comes to light.
-       *)
+       0x40102d past the function at 0x40102a, which only that code calls.
+       Nothing tells that a function starts at 0x40102d, so the function at
+       0x401020 builds the code there as a fragment of its own. *)
     let fns =
       [ "85c9" (* 0x401020: test ecx,ecx *)
         "7501" (* jne 0x401025 *)
@@ -594,16 +673,16 @@ type PEBinaryBrewTests() =
         "5d" (* pop ebp *)
         "c3" ] (* ret *)
       |> recoverWith "pe_x86" "x86" 0x420
-    Assert.AreEqual<bool>(true, Seq.contains 0x40102dUL fns.Addresses)
+    Assert.AreEqual<bool>(false, Seq.contains 0x40102dUL fns.Addresses)
 
   [<TestMethod>]
-  member _.``A table left out past a function found later is no phantom``() =
+  member _.``A table in a fragment past a function found later is read``() =
     (* As parse_datetime2 of gnulib jumps to parse_datetime_body, the function
        at 0x401020 jumps over the function at 0x401030 to the code at
-       0x401040, which it takes in, switch and all, until the code calls the
-       function at 0x401030 past a call to the one at 0x401090. The switch
-       then lies past where the function at 0x401020 ends, which tells
-       nothing of its table, so the function at 0x401040 recovers it. *)
+       0x401040, which it builds as a fragment of its own, switch and all,
+       though the code calls the function at 0x401030 past a call to the one
+       at 0x401090. The table of the switch leads to code around its jump,
+       out of the range of the function. *)
     let fns =
       [ "e91b000000" (* 0x401020: jmp 0x401040 *)
         String.replicate 11 "cc" (* int3 *)
@@ -626,24 +705,7 @@ type PEBinaryBrewTests() =
         String.replicate 16 "cc" (* int3 *)
         "33c0c3" ] (* 0x401090: xor eax,eax; ret *)
       |> recoverWith "pe_x86" "x86" 0x420
-    Assert.AreEqual<int>(1, fns[0x401040UL].JumpTables.Length)
-
-  [<TestMethod>]
-  member _.``A near jump past nothing but int3 is a tail call``() =
-    (* As coff_find_nearest_line of BFD does, the function at 0x401020 ends
-       with a near jump past its padding to the code at 0x401030, which only
-       the linker makes, as a compiler takes the short form for a jump that
-       goes as near within its function. *)
-    let fns =
-      [ "85c9" (* 0x401020: test ecx,ecx *)
-        "7401" (* je 0x401025 *)
-        "49" (* dec ecx *)
-        "e906000000" (* 0x401025: jmp 0x401030 *)
-        "cccccccccccc" (* int3 *)
-        "8bc1" (* 0x401030: mov eax,ecx *)
-        "c3" ] (* ret *)
-      |> recoverWith "pe_x86" "x86" 0x420
-    Assert.AreEqual<bool>(true, Seq.contains 0x401030UL fns.Addresses)
+    Assert.AreEqual<int>(1, fns[0x401020UL].JumpTables.Length)
 
   [<TestMethod>]
   member _.``A call to a fail-fast routine of the CRT never returns``() =

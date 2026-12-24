@@ -63,21 +63,25 @@ type internal InternalFnCFGBuilder<'FnCtx, 'GlCtx>
           manager.PostAndReply(fun _ ch ->
             AddDependency(caller, callee, ch))
 
-        member _.GuessTailCallee(callee) =
-          manager.PostAndReply(fun _ ch -> GuessTailCallee(callee, ch))
-
-        member _.MayGuessTailCallee(callee) =
-          manager.PostAndReply(fun _ ch -> MayGuessTailCallee(callee, ch))
-
         member _.AddTailCallDependency(caller, callee) =
           manager.PostAndReply(fun _ ch ->
             AddTailCallDependency(caller, callee, ch))
 
-        member _.RefuteTailCallee(callee) =
-          manager.Post <| RefuteTailCallee callee
+        member _.AddFragmentDependency(caller, entry) =
+          manager.PostAndReply(fun _ ch ->
+            AddFragmentDependency(caller, entry, ch))
+
+        member _.ProveEntry(addr) =
+          manager.PostAndReply(fun _ ch -> ProveEntry(addr, ch))
 
         member _.GetCalleeStatus(addr) =
           manager.PostAndReply(fun _ ch -> GetCalleeStatus(addr, ch))
+
+        member _.IsFunctionEntry(addr) =
+          manager.PostAndReply(fun _ ch -> IsFunctionEntry(addr, ch))
+
+        member _.GetFragmentEntriesWithin(addr) =
+          manager.PostAndReply(fun _ ch -> GetFragmentEntriesWithin(addr, ch))
 
         member _.GetExternalCalleeStatus(reference, name) =
           manager.PostAndReply(fun _ ch ->
@@ -85,6 +89,9 @@ type internal InternalFnCFGBuilder<'FnCtx, 'GlCtx>
 
         member _.GetNextFunctionAddress(addr) =
           manager.PostAndReply(fun _ ch -> GetNextFunctionAddress(addr, ch))
+
+        member _.GetPreviousFunctionAddress(addr) =
+          manager.PostAndReply(fun _ ch -> GetPreviousFunctionAddress(addr, ch))
 
         member _.GetGlobalContext accessor =
           let mutable v = Unchecked.defaultof<_>
@@ -168,6 +175,7 @@ type internal InternalFnCFGBuilder<'FnCtx, 'GlCtx>
     member _.Authorize() =
       assert (state <> InProgress)
       state <- InProgress
+      ctx.Fragments <- [||]
 
     member _.Stop() =
       assert (state = InProgress)

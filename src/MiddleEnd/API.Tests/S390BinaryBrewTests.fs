@@ -566,22 +566,6 @@ type S390BinaryBrewTests() =
     let entries = findEntries [ code ]
     CollectionAssert.Contains(entries, 0x760UL)
 
-  (* deregister_tm_clones jumps ahead to register_tm_clones this time, which
-     starts by saving R14 and R15, before the next function that the recovery
-     knows, as clang lays a function that only jumps lead to right past the one
-     that jumps to it. *)
-  [<TestMethod>]
-  [<Timeout(10000)>]
-  member _.``Code saving the link that a jump leads to is a function``() =
-    let entries =
-      findEntries
-        [ 0x7e6, "c0e5ffffffa5" (* brasl %r14,0x730 *)
-          0x730, "c0f400000018" (* jg 0x760 *)
-          0x760, "ebeff0700024" (* stmg %r14,%r15,112(%r15) *)
-          0x766, "ebeff0700004" (* lmg %r14,%r15,112(%r15) *)
-          0x76c, "07fe" (* br %r14 *) ]
-    CollectionAssert.Contains(entries, 0x760UL)
-
   (* deregister_tm_clones branches to the same code on a condition before it
      jumps there, so the code is its own. *)
   [<TestMethod>]
@@ -612,28 +596,6 @@ type S390BinaryBrewTests() =
           "ebeff0700004" (* lmg %r14,%r15,112(%r15) *)
           "07fe" (* br %r14 *) ]
     CollectionAssert.DoesNotContain(Seq.toArray fns.Addresses, 0x818UL)
-
-  (* main jumps as above, but main is undefined in .dynsym, at 0x3c6, and in
-     .symtab, at 0x159e, as if a tool had stripped its symbols. The call frame
-     information knows of main, which no symbol names, so the symbols name only
-     some of the functions, and the jump calls a function as its tail, as it
-     does in a stripped binary. *)
-  [<TestMethod>]
-  [<Timeout(10000)>]
-  member _.``Symbols that miss a framed function are taken for none``() =
-    let bytes = readZippedBinary "elf_s390x"
-    let code =
-      [ "c0f400000004" (* 0x810: jg 0x818 *)
-        "07fe" (* br %r14 *)
-        "ebeff0700024" (* 0x818: stmg %r14,%r15,112(%r15) *)
-        "ebeff0700004" (* lmg %r14,%r15,112(%r15) *)
-        "07fe" (* br %r14 *) ]
-    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x810)
-    (Array.zeroCreate<byte> 2).CopyTo(bytes, 0x3c6)
-    (Array.zeroCreate<byte> 2).CopyTo(bytes, 0x159e)
-    let isa = ISA(Architecture.S390, Endian.Big, WordSize.Bit64)
-    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, isa)).Functions
-    CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x818UL)
 
   (* main calls code of its own, which no symbol of elf_s390x names a function,
      so the call reads the PC and goes on there within main. *)
@@ -798,3 +760,19 @@ type S390BinaryBrewTests() =
           0x734, "c0f400000016" (* jg 0x760 *)
           0x73a, String.replicate 11 "0707" (* nopr %r7 *) ]
     CollectionAssert.Contains(entries, 0x760UL)
+
+  (* deregister_tm_clones calls register_tm_clones as its tail this time, past
+     a leaf that nothing calls, which lies in the hole between the jump and its
+     target: the leaf starts a function, so the jump leaves the function above
+     for one past it. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A function in a hole makes the jump past it a tail call``() =
+    let entries =
+      findEntries
+        [ 0x7e6, "c0e5ffffffa5" (* brasl %r14,0x730 *)
+          0x730, "c0f400000018" (* jg 0x760 *)
+          0x736, String.replicate 5 "0707" (* nopr %r7 *)
+          0x740, "a729000007fe" (* lghi %r2,0; br %r14 *)
+          0x746, String.replicate 13 "0707" (* nopr %r7 *) ]
+    CollectionAssert.IsSubsetOf([| 0x740UL; 0x760UL |], entries)

@@ -126,6 +126,9 @@ type internal SPARCCFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
   override _.ForgetsWrittenSlots _ = true
 
+  /// Takes a nop, or ILLTRAP, for padding, as SPARCCode tells.
+  override _.IsPadding ins = SPARCCode.isFiller ins
+
   override _.JudgeTailCall(ctx, jmpAddr, target) =
     if target <> ctx.FunctionAddress && passesReturnAddress ctx jmpAddr then
       TailCall

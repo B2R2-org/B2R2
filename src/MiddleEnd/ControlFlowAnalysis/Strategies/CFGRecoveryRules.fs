@@ -35,25 +35,20 @@ open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies.CFGRecoveryCommon
 
 [<AutoOpen>]
 module private CFGRecoveryRules =
-  /// Checks if the given address is the entry of a function other than the
-  /// current one. A jump to the entry of the current function loops rather
-  /// than calls it.
-  let isOtherFuncEntry (ctx: CFGBuildingContext<_, _>) target =
-    target <> ctx.FunctionAddress && isFuncEntryPoint ctx target
-
-  /// Checks if the jump at jmpAddr enters a part split off the current
-  /// function, such as a GCC cold part, which the FDEs tell even when the
-  /// function runs without a frame and a symbol names the part a function.
-  let entersSplitOffPart (ctx: CFGBuildingContext<_, _>) jmpAddr target =
-    match ctx.BinHandle.File with
-    | :? BinFile.ELFBinFile as elf -> elf.IsWithinSplitOffPart(jmpAddr, target)
-    | _ -> false
-
-  /// Checks if the jump at jmpAddr calls the function at target as its tail: it
-  /// leaves for the entry of another function rather than for a part split off
-  /// the current one.
-  let isTailCall ctx jmpAddr target =
-    isOtherFuncEntry ctx target && not (entersSplitOffPart ctx jmpAddr target)
+  /// Judges the jump at jmpAddr to the given target by the functions known so
+  /// far: a jump to the entry of another function calls that function as its
+  /// tail, a jump within the range of the function, or within the parts that
+  /// a compiler split off it, goes on within the function, and one that
+  /// leaves both for code where no function is known to start enters a
+  /// fragment there, as judgeWithin tells. A jump to the entry of the
+  /// function itself loops.
+  let judgeByRange (ctx: CFGBuildingContext<_, _>) jmpAddr target =
+    if target = ctx.FunctionAddress then
+      NotTailCall
+    else
+      match judgeWithin ctx jmpAddr target with
+      | EntersFragment when isFuncEntryPoint ctx target -> TailCall
+      | judgment -> judgment
 
   /// Finds how deep in its frame the code at the given address runs, which is
   /// how far its canonical frame address lies above the stack pointer.
@@ -63,28 +58,6 @@ module private CFGRecoveryRules =
       Some offset
     | _ ->
       None
-
-  /// Checks if the code at the given address runs as deep in its frame as the
-  /// entry of the current function does, which means the frame is torn down.
-  /// The code of a PE image that keeps the stack pointer where its function
-  /// entered, with [RSP] still the return address as the x64 ABI makes it in
-  /// a leaf function, runs where every function enters.
-  let runsAtEntryDepth (ctx: CFGBuildingContext<_, _>) addr =
-    let hdl = ctx.BinHandle
-    match hdl.File with
-    | :? BinFile.ELFBinFile as elf ->
-      let entryDepth = tryFindFrameDepth hdl elf ctx.FunctionAddress
-      entryDepth.IsSome && entryDepth = tryFindFrameDepth hdl elf addr
-    | :? BinFile.PEBinFile as pe ->
-      pe.KeepsEntryStackPointer addr
-    | _ ->
-      false
-
-  /// Checks if the conditional jump at jmpAddr calls the function at target as
-  /// its tail: it leaves for the entry of another function with its own frame
-  /// torn down, so that the callee returns to its caller.
-  let isCondTailCall ctx jmpAddr target =
-    runsAtEntryDepth ctx jmpAddr && isTailCall ctx jmpAddr target
 
   let rec skipNops (instrs: IInstruction list) addr =
     match instrs with
@@ -157,18 +130,6 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     * target: Addr
     -> TailCallJudgment
 
-  /// Checks if the function that the given context has built refutes the guess
-  /// that it calls a function at callee as its tail.
-  abstract RefutesTailCall:
-       CFGBuildingContext<'FnCtx, 'GlCtx>
-    * callee: Addr
-    -> bool
-
-  /// Checks if the function that the given context has built, which starts
-  /// only on the guess that a jump calls it as its tail, refutes the guess:
-  /// its own code shows that no function starts there.
-  abstract RefutesEntry: CFGBuildingContext<'FnCtx, 'GlCtx> -> bool
-
   /// Checks if what the function of the given context reads as a call to the
   /// given callee refutes itself: no function starts at the callee, so no
   /// instruction that calls it starts where the call reads.
@@ -177,13 +138,13 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     * callee: Addr
     -> bool
 
-  /// Checks if the conditional jump at jmpAddr calls the function at target as
-  /// its tail.
-  abstract IsCondTailCall:
+  /// Judges whether the conditional jump at jmpAddr calls a function at target
+  /// as its tail.
+  abstract JudgeCondTailCall:
        CFGBuildingContext<'FnCtx, 'GlCtx>
     * jmpAddr: Addr
     * target: Addr
-    -> bool
+    -> TailCallJudgment
 
   /// Judges what the call that ends the given block does with the code at
   /// callee.
@@ -271,6 +232,12 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     * gapAddr: Addr
     -> bool
 
+  /// Checks if the given instruction pads code apart rather than runs.
+  abstract IsPadding: IInstruction -> bool
+
+  /// Finds the data amid code that the function of the given context reads.
+  abstract FindReadData: CFGBuildingContext<'FnCtx, 'GlCtx> -> AddrRange[]
+
   /// Checks if the given jump table ends before its entry at the given index.
   abstract EndsJumpTableBefore:
        CFGBuildingContext<'FnCtx, 'GlCtx>
@@ -308,10 +275,6 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   /// them are done building, as they are to call a function as their tail.
   abstract FindFunctionsMissingTailCalls: IFunctionBuilder[] -> Addr[]
 
-  /// Finds the functions to build again among the given builders, once all of
-  /// them are done building, as they share the code of another.
-  abstract FindFunctionsSharingCode: IFunctionBuilder[] -> Addr[]
-
   /// Returns the addresses of the builders that finding whether to build the
   /// function of the given context again reads, besides its own and where the
   /// next function starts, or None if it reads more.
@@ -321,25 +284,17 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   /// Returns the target itself.
   default _.ToCalleeAddr(_, target) = target
 
-  /// Judges a jump that leaves for the entry of another function, rather than
-  /// for a part split off the current one, a tail call, and any other jump
-  /// one that stays within, guessing none.
+  /// Judges a jump by the range of the function, as judgeByRange does.
   default _.JudgeTailCall(ctx, jmpAddr, target) =
-    if isTailCall ctx jmpAddr target then TailCall else NotTailCall
-
-  /// Refutes the guess if the function reaches callee otherwise.
-  default _.RefutesTailCall(ctx, callee) = reachesOtherwise ctx callee
-
-  /// Refutes no guess on what the guessed function itself shows.
-  default _.RefutesEntry _ = false
+    judgeByRange ctx jmpAddr target
 
   /// Refutes no call.
   default _.RefutesCallee(_, _) = false
 
-  /// Checks if the jump leaves for the entry of another function with its own
-  /// frame torn down.
-  default _.IsCondTailCall(ctx, jmpAddr, target) =
-    isCondTailCall ctx jmpAddr target
+  /// Judges a conditional jump by the range of the function, as judgeByRange
+  /// does.
+  default _.JudgeCondTailCall(ctx, jmpAddr, target) =
+    judgeByRange ctx jmpAddr target
 
   /// Takes every call for one that enters a function.
   default _.JudgeCallee(_, _, _) = EntersFunction
@@ -385,6 +340,12 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   /// Takes every gap for code.
   default _.RefutesGap(_, _) = false
 
+  /// Takes a nop for padding.
+  default _.IsPadding ins = ins.IsNop
+
+  /// Finds none, as the code of most architectures reads no data amid it.
+  default _.FindReadData _ = [||]
+
   /// Ends no table, leaving its end to its entries and to the data past them,
   /// as a range check may admit fewer entries than a compiler emits.
   default _.EndsJumpTableBefore(_, _, _) = false
@@ -408,14 +369,14 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   /// Finds nothing in a built function that calls for building it again.
   default _.RequiresRebuild _ = false
 
-  /// Finds none.
-  default _.FindFunctionsMissingTailCalls _ = [||]
+  /// Finds the functions that jump to code where a function has come to light
+  /// since, as findFunctionsMissingTailCalls finds them.
+  default this.FindFunctionsMissingTailCalls builders =
+    findFunctionsMissingTailCalls this builders
 
-  /// Finds none.
-  default _.FindFunctionsSharingCode _ = [||]
-
-  /// Reads nothing, as the two above find none.
-  default _.TryFindRevisionInputs _ = Some [||]
+  /// Reads where the jumps of the function go that call no function as their
+  /// tail, as findRevisionInputs tells.
+  default this.TryFindRevisionInputs ctx = Some(findRevisionInputs this ctx)
 
   interface ICFGRecoveryRules<'FnCtx, 'GlCtx> with
     member this.ToCalleeAddr(ctx, target) = this.ToCalleeAddr(ctx, target)
@@ -423,15 +384,10 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     member this.JudgeTailCall(ctx, jmpAddr, target) =
       this.JudgeTailCall(ctx, jmpAddr, target)
 
-    member this.RefutesTailCall(ctx, callee) =
-      this.RefutesTailCall(ctx, callee)
-
-    member this.RefutesEntry ctx = this.RefutesEntry ctx
-
     member this.RefutesCallee(ctx, callee) = this.RefutesCallee(ctx, callee)
 
-    member this.IsCondTailCall(ctx, jmpAddr, target) =
-      this.IsCondTailCall(ctx, jmpAddr, target)
+    member this.JudgeCondTailCall(ctx, jmpAddr, target) =
+      this.JudgeCondTailCall(ctx, jmpAddr, target)
 
     member this.JudgeCallee(ctx, bbl, callee) =
       this.JudgeCallee(ctx, bbl, callee)
@@ -467,6 +423,10 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
     member this.RefutesGap(ctx, gapAddr) = this.RefutesGap(ctx, gapAddr)
 
+    member this.IsPadding ins = this.IsPadding ins
+
+    member this.FindReadData ctx = this.FindReadData ctx
+
     member this.EndsJumpTableBefore(ctx, jmptbl, idx) =
       this.EndsJumpTableBefore(ctx, jmptbl, idx)
 
@@ -484,8 +444,5 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
     member this.FindFunctionsMissingTailCalls builders =
       this.FindFunctionsMissingTailCalls builders
-
-    member this.FindFunctionsSharingCode builders =
-      this.FindFunctionsSharingCode builders
 
     member this.TryFindRevisionInputs ctx = this.TryFindRevisionInputs ctx
