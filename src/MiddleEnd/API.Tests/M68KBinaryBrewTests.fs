@@ -429,6 +429,28 @@ type M68KBinaryBrewTests() =
         "4e75" (* rts *) ]
     CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x12UL)
 
+  (* x, which f calls as its tail past g, saves a3 by MOVE, which sets the
+     condition codes by the value that it stores, as bfd_section_init of
+     binutils does, before it loads a3 with its argument. Saving a register
+     is no read of what the caller left in it, so x keeps the calling
+     convention and is a function. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A function may save a register by a move that sets flags``() =
+    let code =
+      [ "61000008" (* main: bsr.w f *)
+        "6100000a" (* bsr.w g *)
+        "4e75" (* rts *)
+        "60000006" (* 0xa: f: bra.w x *)
+        "4e71" (* nop *)
+        "4e75" (* 0x10: g: rts *)
+        "2f0b" (* 0x12: x: move.l %a3,-(%sp) *)
+        "266f0008" (* movea.l (8,%sp),%a3 *)
+        "2013" (* move.l (%a3),%d0 *)
+        "265f" (* movea.l (%sp)+,%a3 *)
+        "4e75" (* rts *) ]
+    CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x12UL)
+
   (* x clears d3 first this time, as code in the middle of a function does
      right past a jump, so x itself shows no function start, and nothing else
      tells that one starts there. The jump of f to x goes past g, so f builds

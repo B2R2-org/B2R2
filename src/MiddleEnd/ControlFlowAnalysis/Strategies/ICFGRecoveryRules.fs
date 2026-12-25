@@ -47,6 +47,13 @@ type internal TailCallJudgment =
   /// recovery joins the fragment to the function or finds that a function
   /// starts there.
   | EntersFragment
+  /// The jump leaves its function for code within its range, where no
+  /// function is known to start, as the rules of the architecture tell that
+  /// a function starts there, which the recovery builds on its own as a
+  /// fragment, as EntersFragment does. The promotion of fragments takes the
+  /// jump for one that leaves the range of its function, which ends where
+  /// the fragment starts.
+  | LeavesWithinRange
   /// The jump is data that decodes as one, so the recovery follows it nowhere.
   | Unfollowed
 

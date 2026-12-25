@@ -220,6 +220,20 @@ module private ARM32CFGRecoveryRules =
     | _ ->
       false
 
+  /// Checks if the jump at jmpAddr starts the function and branches to the
+  /// instruction right past it on no condition. No function starts with a jump
+  /// that does nothing, so the function only calls the code there as its tail,
+  /// which a compiler lays right past it.
+  let jumpsPastEntry (ctx: CFGBuildingContext<_, _>) jmpAddr target =
+    if jmpAddr <> ctx.FunctionAddress then
+      false
+    else
+      match ctx.BBLFactory.PeekInstruction jmpAddr with
+      | Ok ins ->
+        target = jmpAddr + uint64 ins.Length && branchesTo ctx jmpAddr target
+      | Error _ ->
+        false
+
   /// Checks if the code at the given address looks like the start of a
   /// function: code that the function has not built, which saves a preserved
   /// register before it leaves, starting with an instruction that runs on no
@@ -252,6 +266,32 @@ module private ARM32CFGRecoveryRules =
     let lu = scanningUnitOf ctx
     ctx.EntryMode = ARM32Mode.ARM
     && ARM32Code.isLoadedNearby (fun a -> lu.TryParseInstruction(a: Addr)) addr
+
+  /// Checks if a literal lies right above the given address: one that the
+  /// function loads, wherever it has built code, or one that ARM code nearby
+  /// loads, as isLiteralNearby tells, which tells nothing in Thumb.
+  let followsLiteral ctx (addr: Addr) =
+    addr >= 4UL
+    && (loadsBuiltLiteral ctx (addr - 4UL) || isLiteralNearby ctx (addr - 4UL))
+
+  /// Checks if the jump at jmpAddr leaves its function for the target within
+  /// its range, as code of 32-bit ARM tells that a function starts there: the
+  /// function starts with a jump right past itself, as jumpsPastEntry tells,
+  /// or the jump branches there on no condition to code that saves a
+  /// preserved register first, as looksLikeEntry tells, as no code within a
+  /// function saves what its caller keeps, unless a literal lies right above
+  /// the code, as followsLiteral tells: a function lays its literal pool past
+  /// its code, so the code past a pool that it jumps over is its own, where
+  /// Clang saves registers late. A jump that the function loads as a literal
+  /// is no jump, and code that ARM code nearby loads as a literal is no code.
+  let leavesWithinRange (ctx: CFGBuildingContext<_, _>) jmpAddr target =
+    target <> ctx.FunctionAddress
+    && (jumpsPastEntry ctx jmpAddr target
+        || (branchesTo ctx jmpAddr target
+            && looksLikeEntry ctx target
+            && not (followsLiteral ctx target)))
+    && not (loadsBuiltLiteral ctx jmpAddr)
+    && not (isLiteralNearby ctx target)
 
   /// Checks if the code right above the address ends there rather than runs on
   /// into it: an instruction that leaves for good, a nop that pads, or a
@@ -332,13 +372,19 @@ type internal ARM32CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     liesPastBuiltCode ctx target && isLoadedLiteral ctx target
 
   /// Judges a jump by the range of the function, as every architecture does,
-  /// but for one that leaves the function to where no function is known, if
-  /// it decodes from a literal that the function loads, or goes to a literal
-  /// that code loads: a literal is data whatever it decodes as, so the jump is
-  /// none, which the recovery follows nowhere.
+  /// but for one within the range that leaves the function all the same, as
+  /// leavesWithinRange tells, and for one that leaves the function to where
+  /// no function is known, if it decodes from a literal that the function
+  /// loads, or goes to a literal that code loads: a literal is data whatever
+  /// it decodes as, so the jump is none, which the recovery follows nowhere.
   override _.JudgeTailCall(ctx, jmpAddr, target) =
-    base.JudgeTailCall(ctx, jmpAddr, target)
-    |> refuteByLiteral ctx jmpAddr target
+    let judgment =
+      match base.JudgeTailCall(ctx, jmpAddr, target) with
+      | NotTailCall when leavesWithinRange ctx jmpAddr target ->
+        LeavesWithinRange
+      | judgment ->
+        judgment
+    refuteByLiteral ctx jmpAddr target judgment
 
   /// Judges a conditional jump as JudgeTailCall judges a jump.
   override _.JudgeCondTailCall(ctx, jmpAddr, target) =

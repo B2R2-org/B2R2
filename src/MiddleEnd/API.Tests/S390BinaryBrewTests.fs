@@ -566,6 +566,30 @@ type S390BinaryBrewTests() =
     let entries = findEntries [ code ]
     CollectionAssert.Contains(entries, 0x760UL)
 
+  (* As bfd_check_format_lto of binutils calls bfd_check_format_matches_lto
+     as its tail, a jumps to b, which a compiler lays right past a, padding
+     between them, and which saves R14 and R15 first, as a function does.
+     Nothing else reaches b, so it lies within the range of a, yet the jump
+     leaves a for it. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A jump within a function to code that saves the link calls it``() =
+    let fns =
+      recoverCode
+        [ "ebeff0700024" (* 0x00: main: stmg %r14,%r15,112(%r15) *)
+          "a7fbff60" (* aghi %r15,-160 *)
+          "c0e500000007" (* brasl %r14,a *)
+          "ebeff1100004" (* lmg %r14,%r15,272(%r15) *)
+          "07fe" (* br %r14 *)
+          "a7490000" (* 0x18: a: lghi %r4,0 *)
+          "c0f400000004" (* jg b *)
+          "0707" (* nopr %r7 *)
+          "eb6ff0300024" (* 0x24: b: stmg %r6,%r15,48(%r15) *)
+          "eb6ff0300004" (* lmg %r6,%r15,48(%r15) *)
+          "07fe" (* br %r14 *) ]
+    let expected = [| 0x0UL; 0x18UL; 0x24UL |]
+    CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
+
   (* deregister_tm_clones branches to the same code on a condition before it
      jumps there, so the code is its own. *)
   [<TestMethod>]

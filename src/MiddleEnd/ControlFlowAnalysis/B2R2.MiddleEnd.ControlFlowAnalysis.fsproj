@@ -38,6 +38,7 @@
     <Compile Include="CFGBuilderTable.fs" />
     <Compile Include="FunctionDependenceMap.fs" />
     <Compile Include="FunctionCollection.fs" />
+    <Compile Include="FragmentPromotion.fs" />
     <Compile Include="TaskWorkerCommand.fs" />
     <Compile Include="TaskWorkerCommandStream.fs" />
     <Compile Include="JumpTableCoordinator.fs" />

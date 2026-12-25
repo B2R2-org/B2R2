@@ -31,6 +31,21 @@ open B2R2.MiddleEnd.BinGraph
 open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.MiddleEnd.DataFlow
 
+/// Represents how the code of a function goes on into a fragment: by a jump
+/// that names its entry, directly or as the rules resolve it, by a
+/// conditional jump that names it, by running on into its entry, as code
+/// without a branch and the false way of a conditional jump do, or by an
+/// entry of a jump table.
+type internal FragmentWayKind =
+  /// A jump that always goes to the entry of the fragment.
+  | Jump = 0
+  /// A conditional jump that goes to the entry of the fragment if it jumps.
+  | CondJump = 1
+  /// Code that runs on into the entry of the fragment.
+  | RunOn = 2
+  /// An entry of a jump table that leads to the entry of the fragment.
+  | TableCase = 3
+
 /// Represents the context for building a control flow graph of a function. This
 /// exists per function, and it can include a user-defined context, too. A
 /// strategy sees only what it may use to analyze the function; the rest is the
@@ -73,6 +88,16 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   let blocksPastBoundary = List<AddrRange>()
 
   let fragmentEntries = HashSet<Addr>()
+
+  let fragmentWays = HashSet<struct (Addr * Addr * FragmentWayKind)>()
+
+  let waysKeepingEntryStack = HashSet<Addr>()
+
+  let waysLeavingWithinRange = HashSet<Addr>()
+
+  let mutable breaksCallingConvention = false
+
+  let mutable isTrampoline = false
 
   let fragmentStops = HashSet<Addr>()
 
@@ -252,6 +277,44 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   /// range for code where no function is known to start, which the recovery
   /// builds on its own, while the function goes there as it would to a tail.
   member internal _.FragmentEntries with get() = fragmentEntries
+
+  /// The ways that the function goes on into the fragments that it enters,
+  /// each as the address of the instruction that goes there, the entry of the
+  /// fragment, and how the instruction goes there.
+  member internal _.FragmentWays with get() = fragmentWays
+
+  /// Addresses of the instructions going on into fragments, of those that
+  /// FragmentWays holds, that leave the stack pointer where the function
+  /// entered, as the data flow of the function tells once it is built
+  /// through: the function goes there with its frame torn down.
+  member internal _.WaysKeepingEntryStack with get() = waysKeepingEntryStack
+
+  /// Addresses of the jumps going on into fragments, of those that
+  /// FragmentWays holds, that leave the function for code within its range,
+  /// as the rules of the architecture tell that a function starts there.
+  member internal _.WaysLeavingWithinRange with get() = waysLeavingWithinRange
+
+  /// Whether the code that this context builds, as a fragment, breaks the
+  /// calling convention as no function does, as the data flow tells once the
+  /// fragment is built through: it reads what a register that the callers of
+  /// a function keep held on entry other than to save it, which is what the
+  /// code that goes on into it left there, or it returns with such a register
+  /// holding a constant that it put there. No function starts at the entry of
+  /// such a fragment.
+  member internal _.BreaksCallingConvention
+    with get() = breaksCallingConvention
+     and set v = breaksCallingConvention <- v
+
+  /// Whether the code that this context builds, as a fragment, is a
+  /// trampoline, as its statements tell once the fragment is built through:
+  /// one block that builds no more than the target of the indirect jump that
+  /// ends it, as a stub that a linker lays between a jump and a function out
+  /// of its reach does, or the thunk of an import. A jump to it calls the
+  /// function where the trampoline goes as its tail, so no function starts
+  /// at the entry of the trampoline.
+  member internal _.IsTrampoline
+    with get() = isTrampoline
+     and set v = isTrampoline <- v
 
   /// Where the other fragments start within the range of the fragment that
   /// this context builds, as the fragment started to be built from scratch:
@@ -495,6 +558,11 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     this.JumpReturns.Clear()
     this.BlocksPastBoundary.Clear()
     this.FragmentEntries.Clear()
+    this.FragmentWays.Clear()
+    this.WaysKeepingEntryStack.Clear()
+    this.WaysLeavingWithinRange.Clear()
+    this.BreaksCallingConvention <- false
+    this.IsTrampoline <- false
     this.FragmentStops.Clear()
     this.Fragments <- [||]
     this.UnwindingBytes <- 0

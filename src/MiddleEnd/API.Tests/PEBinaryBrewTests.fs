@@ -310,10 +310,10 @@ type PEBinaryBrewTests() =
   [<TestMethod>]
   member _.``A table in a fragment below the entry is read through``() =
     (* The function at 0x401028, which the one at 0x401000 calls, jumps below
-       its entry to the switch at 0x401007, which the caller jumps over, so
-       the callee builds the switch as a fragment of its own, and owns its
-       table, all of whose cases lie below its entry, where no call frame
-       information of a PE image tells a fragment. *)
+       its entry with esi still pushed to the switch at 0x401007, which the
+       caller jumps over, so the callee builds the switch as a fragment of its
+       own, and owns its table, all of whose cases lie below its entry, where
+       no call frame information of a PE image tells a fragment. *)
     let fns =
       [ "e823000000" (* 0x401000: call 0x401028 *)
         "eb15" (* jmp 0x40101c *)
@@ -324,7 +324,7 @@ type PEBinaryBrewTests() =
         "b00bc3" (* 0x401019: mov al,11; ret *)
         "33c0c3" (* 0x40101c: xor eax,eax; ret *)
         String.replicate 9 "cc" (* int3 *)
-        "8b442404" (* 0x401028: mov eax,[esp+4] *)
+        "56909090" (* 0x401028: push esi; nop; nop; nop *)
         "e9d6ffffff" (* jmp 0x401007 *)
         "cccccc" (* int3 *)
         "13104000191040001c104000" (* 0x401034: the cases *)
@@ -486,11 +486,12 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(false, Seq.contains 0x401030UL fns.Addresses)
 
   [<TestMethod>]
-  member _.``A jump below its function to padded code goes on into it``() =
+  member _.``A jump below its function to padded code calls one``() =
     (* As mainCRTStartup of MSVC jumps to __scrt_common_main_seh, which lies
        below it, the function at 0x401040 jumps to the code at 0x401030, past
-       the int3 that pads the function before it, which nothing calls, so it
-       builds that code as a fragment of its own. *)
+       the int3 that pads the function before it, which nothing calls, with
+       the stack pointer where it entered, so it calls the code there as its
+       tail. *)
     let fns =
       [ "e81b000000" (* 0x401020: call 0x401040 *)
         "c3" (* ret *)
@@ -500,7 +501,7 @@ type PEBinaryBrewTests() =
         "8b4c2404" (* 0x401040: mov ecx,[esp+4] *)
         "ebea" ] (* jmp 0x401030 *)
       |> recoverWith "pe_x86" "x86" 0x420
-    Assert.AreEqual<bool>(false, Seq.contains 0x401030UL fns.Addresses)
+    Assert.AreEqual<bool>(true, Seq.contains 0x401030UL fns.Addresses)
 
   [<TestMethod>]
   member _.``A function past a jump that REX.W marks starts there``() =
@@ -558,6 +559,41 @@ type PEBinaryBrewTests() =
     let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
     let kinds = edgeKindsFrom fns[0x140001660UL] 0x140001676UL
     Assert.AreEqual<bool>(true, Array.contains TailCallEdge kinds)
+
+  [<TestMethod>]
+  member _.``A jump to an import thunk calls the import through it``() =
+    (* As a function of coreutils sync jumps to the thunk of an import that
+       nothing calls, the function at 0x401040 jumps to the thunk at 0x401030,
+       which jumps through the slot of IsProcessorFeaturePresent. The linker
+       makes the thunk, which starts no function of the image. *)
+    let fns =
+      [ "e81b000000" (* 0x401020: call 0x401040 *)
+        "c3" (* ret *)
+        String.replicate 10 "cc" (* int3 *)
+        "ff251c204000" (* 0x401030: jmp [IsProcessorFeaturePresent] *)
+        String.replicate 10 "cc" (* int3 *)
+        "8b4c2404" (* 0x401040: mov ecx,[esp+4] *)
+        "ebea" ] (* jmp 0x401030 *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(false, Seq.contains 0x401030UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``Code that passes an import an argument is a function``() =
+    (* As xzalloc of gnulib passes calloc its second argument before it calls
+       calloc as its tail, the code at 0x401030 that the function at 0x401040
+       jumps to sets ecx before it jumps through the slot of an import, which
+       no thunk of a linker does, so the jump calls a function there. *)
+    let fns =
+      [ "e81b000000" (* 0x401020: call 0x401040 *)
+        "c3" (* ret *)
+        String.replicate 10 "cc" (* int3 *)
+        "b917000000" (* 0x401030: mov ecx,0x17 *)
+        "ff251c204000" (* jmp [IsProcessorFeaturePresent] *)
+        String.replicate 5 "cc" (* int3 *)
+        "8b4c2404" (* 0x401040: mov ecx,[esp+4] *)
+        "ebea" ] (* jmp 0x401030 *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(true, Seq.contains 0x401030UL fns.Addresses)
 
   [<TestMethod>]
   member _.``A jcc from leaf code to a function is a tail call``() =
@@ -654,12 +690,12 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(false, Array.contains 0x401027UL starts)
 
   [<TestMethod>]
-  member _.``A jump over a function found later goes on past it``() =
+  member _.``A jump over a function found later is a tail call``() =
     (* As __security_check_cookie of MSVC jumps to __report_gsfailure past
        __raise_securityfailure, the function at 0x401020 jumps to the code at
-       0x40102d past the function at 0x40102a, which only that code calls.
-       Nothing tells that a function starts at 0x40102d, so the function at
-       0x401020 builds the code there as a fragment of its own. *)
+       0x40102d past the function at 0x40102a, which only that code calls,
+       with the stack pointer where it entered, so it calls the code there as
+       its tail. *)
     let fns =
       [ "85c9" (* 0x401020: test ecx,ecx *)
         "7501" (* jne 0x401025 *)
@@ -673,16 +709,16 @@ type PEBinaryBrewTests() =
         "5d" (* pop ebp *)
         "c3" ] (* ret *)
       |> recoverWith "pe_x86" "x86" 0x420
-    Assert.AreEqual<bool>(false, Seq.contains 0x40102dUL fns.Addresses)
+    Assert.AreEqual<bool>(true, Seq.contains 0x40102dUL fns.Addresses)
 
   [<TestMethod>]
-  member _.``A table in a fragment past a function found later is read``() =
+  member _.``A table past a function found later is the callee's``() =
     (* As parse_datetime2 of gnulib jumps to parse_datetime_body, the function
        at 0x401020 jumps over the function at 0x401030 to the code at
-       0x401040, which it builds as a fragment of its own, switch and all,
-       though the code calls the function at 0x401030 past a call to the one
-       at 0x401090. The table of the switch leads to code around its jump,
-       out of the range of the function. *)
+       0x401040 with the stack pointer where it entered, so it calls the code
+       there as its tail, switch and all, though the code calls the function
+       at 0x401030 past a call to the one at 0x401090. The function there
+       recovers the table of the switch. *)
     let fns =
       [ "e91b000000" (* 0x401020: jmp 0x401040 *)
         String.replicate 11 "cc" (* int3 *)
@@ -705,7 +741,7 @@ type PEBinaryBrewTests() =
         String.replicate 16 "cc" (* int3 *)
         "33c0c3" ] (* 0x401090: xor eax,eax; ret *)
       |> recoverWith "pe_x86" "x86" 0x420
-    Assert.AreEqual<int>(1, fns[0x401020UL].JumpTables.Length)
+    Assert.AreEqual<int>(1, fns[0x401040UL].JumpTables.Length)
 
   [<TestMethod>]
   member _.``A call to a fail-fast routine of the CRT never returns``() =

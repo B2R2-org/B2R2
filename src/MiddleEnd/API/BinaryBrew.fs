@@ -80,6 +80,7 @@ type BinaryBrew<'FnCtx, 'GlCtx>
                                   numThreads,
                                   incrementalIdentification)
     manager.StartAndWait candidates
+    FragmentPromotion(builders).Run() |> ignore
     buildersToFunctions builders, manager.Failures, manager.GlobalContext
 
   let funcs, failures, glCtx = recoverFunctions ()

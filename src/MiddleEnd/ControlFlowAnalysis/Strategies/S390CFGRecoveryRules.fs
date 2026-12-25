@@ -151,6 +151,20 @@ module private S390CFGRecoveryRules =
     else
       false
 
+  /// Checks if the code at the given address looks like the start of a
+  /// function: it starts by saving R14 and R15 in the area that the caller
+  /// keeps for them, as a function does to save the address that it returns
+  /// to and the stack pointer of its caller, and no code runs into it. GCC
+  /// saves them amid a function past code that may return early, which runs
+  /// into the saving otherwise.
+  let startsLikeFunction (ctx: CFGBuildingContext<_, _>) addr =
+    match ctx.BBLFactory.PeekInstruction addr with
+    | Ok ins ->
+      storesLinkAndStack (ins :?> S390.Instruction)
+      && S390Code.liesPastFlowEnd ctx.ScanningUnit addr
+    | Error _ ->
+      false
+
 /// Represents the rules of the CFG recovery for S390: the rules of every
 /// architecture, except that an indirect jump returns where it goes to the
 /// address that the caller left in R14, and that a jump table ends where the
@@ -174,9 +188,23 @@ module private S390CFGRecoveryRules =
 /// pool lies. A call right before code that
 /// saves R14 and R15 never returns there, whatever its callee does, as clang
 /// lays a function right past a call to error with a status that it knows is
-/// not zero, where the recovery may not tell.
+/// not zero, where the recovery may not tell. A jump within the range of its
+/// function to code that starts like a function leaves the function for it,
+/// as clang lays a function that only such jumps lead to right past the one
+/// that jumps to it, before the recovery knows of the next function.
 type internal S390CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
+
+  /// Judges a jump by the range of the function, as every architecture does,
+  /// but for one within the range to code that starts like a function, as
+  /// startsLikeFunction tells, which leaves the function for it.
+  override _.JudgeTailCall(ctx, jmpAddr, target) =
+    match base.JudgeTailCall(ctx, jmpAddr, target) with
+    | NotTailCall when target <> ctx.FunctionAddress
+                       && startsLikeFunction ctx target ->
+      LeavesWithinRange
+    | judgment ->
+      judgment
 
   override _.ReturnsThroughLink(ctx, v: IVertex<LowUIRBasicBlock>) =
     jumpsToLink ctx v

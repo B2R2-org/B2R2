@@ -478,8 +478,9 @@ type BinaryBrewTests() =
 
   /// Checks that a jump over a function that the recovery knows goes on into
   /// the code past it, which nothing else tells a function starts at. f jumps
-  /// to t past g, and h lies between them, so f builds t as a fragment of its
-  /// own, whichever of f and g comes to light first.
+  /// to t past g with rbx still pushed, its frame in use, and h lies between
+  /// them, so f builds t as a fragment of its own, whichever of f and g comes
+  /// to light first.
   [<TestMethod>]
   member _.``A jump over a known function goes on into code past it``() =
     let code =
@@ -487,7 +488,7 @@ type BinaryBrewTests() =
         "e816000000" (* call g *)
         "c3" (* ret *)
         "cccccccccc" (* int3 *)
-        "85ff" (* 0x10: f: test edi,edi *)
+        "fff3" (* 0x10: f: push rbx *)
         "e929000000" (* jmp t *)
         "cccccccccccccccccc" (* int3 *)
         "b801000000" (* 0x20: g: mov eax,1 *)
@@ -510,6 +511,187 @@ type BinaryBrewTests() =
     CollectionAssert.DoesNotContain(Seq.toArray fns.Addresses, 0x40UL)
     CollectionAssert.AreEqual([| InterJmpEdge |], kinds)
     CollectionAssert.AreEqual([| (0x40UL, 0x42UL) |], fragments)
+
+  /// Checks that the parts that a compiler splits off functions, which GNU ld
+  /// lays together ahead of the rest of the code, stay fragments, even where
+  /// no call frame information tells them: f1, f2 and f3 branch on a
+  /// condition to a part of its own, c1, c2 and c3, as code goes to its cold
+  /// part, and f4 jumps to c4 with the stack pointer where it entered, as
+  /// hash_get_first of gnulib does to its cold part, all of which lie one
+  /// after another below them.
+  [<TestMethod>]
+  member _.``Parts split off functions together stay fragments``() =
+    let code =
+      [ "e83b000000" (* 0x00: main: call f1 *)
+        "e846000000" (* call f2 *)
+        "e851000000" (* call f3 *)
+        "e85c000000" (* call f4 *)
+        "c3" (* ret *)
+        String.replicate 11 "cc" (* int3 *)
+        "31c0ffc8c3" (* 0x20: c1: xor eax,eax; dec eax; ret *)
+        "31c0ffc8c3" (* 0x25: c2: xor eax,eax; dec eax; ret *)
+        "31c0ffc8c3" (* 0x2a: c3: xor eax,eax; dec eax; ret *)
+        "31c0ffc8c3" (* 0x2f: c4: xor eax,eax; dec eax; ret *)
+        String.replicate 12 "cc" (* int3 *)
+        "85ff74dcb801000000c3" (* 0x40: f1: test edi,edi; je c1; ... *)
+        String.replicate 6 "cc" (* int3 *)
+        "85ff74d1b801000000c3" (* 0x50: f2: test edi,edi; je c2; ... *)
+        String.replicate 6 "cc" (* int3 *)
+        "85ff74c6b801000000c3" (* 0x60: f3: test edi,edi; je c3; ... *)
+        String.replicate 6 "cc" (* int3 *)
+        "85ff7505" (* 0x70: f4: test edi,edi; jne 0x79 *)
+        "e9b6ffffff" (* jmp c4 *)
+        "b801000000c3" ] (* 0x79: mov eax,1; ret *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let expected = [| 0x0UL; 0x40UL; 0x50UL; 0x60UL; 0x70UL |]
+    CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
+
+  /// Checks that functions that lie one after another, as parts split off
+  /// functions do, are functions all the same where each function apart
+  /// jumps to one of them with the stack pointer where it entered, as
+  /// bfd_putb24 and bfd_putl24 lie together with the functions that read
+  /// relocations call as their tails: few parts that a compiler splits off
+  /// are entered that way, as code goes to its cold part on a condition.
+  [<TestMethod>]
+  member _.``Functions that functions apart jump to one each are ones``() =
+    let code =
+      [ "e83b000000" (* 0x00: main: call f1 *)
+        "e846000000" (* call f2 *)
+        "e851000000" (* call f3 *)
+        "c3" (* ret *)
+        String.replicate 16 "cc" (* int3 *)
+        "31c0ffc8c3" (* 0x20: w1: xor eax,eax; dec eax; ret *)
+        "31c0ffc8c3" (* 0x25: w2: xor eax,eax; dec eax; ret *)
+        "31c0ffc8c3" (* 0x2a: w3: xor eax,eax; dec eax; ret *)
+        String.replicate 17 "cc" (* int3 *)
+        "85ff" (* 0x40: f1: test edi,edi *)
+        "7505" (* jne 0x49 *)
+        "e9d7ffffff" (* jmp w1 *)
+        "b801000000c3cc" (* 0x49: mov eax,1; ret *)
+        "85ff" (* 0x50: f2: test edi,edi *)
+        "7505" (* jne 0x59 *)
+        "e9ccffffff" (* jmp w2 *)
+        "b801000000c3cc" (* 0x59: mov eax,1; ret *)
+        "85ff" (* 0x60: f3: test edi,edi *)
+        "7505" (* jne 0x69 *)
+        "e9c1ffffff" (* jmp w3 *)
+        "b801000000c3" ] (* 0x69: mov eax,1; ret *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let expected =
+      [| 0x0UL; 0x20UL; 0x25UL; 0x2aUL; 0x40UL; 0x50UL; 0x60UL |]
+    CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
+
+  /// Checks that a constant that a function loads back from its frame into a
+  /// register that its caller keeps tells nothing of the convention: the
+  /// data flow does not see every save, as __SEH_prolog4 of MSVC saves the
+  /// registers of its caller in the frame that it builds for it, so a slot
+  /// that holds a constant may hold what the function restores. f calls x
+  /// as its tail past g, and x pops EBX off a slot that it writes zero to.
+  [<TestMethod>]
+  member _.``A constant loaded back into a kept register breaks nothing``() =
+    let code =
+      [ "e80b000000" (* 0x00: main: call f *)
+        "e816000000" (* call g *)
+        "c3" (* ret *)
+        String.replicate 5 "cc" (* int3 *)
+        "e91b000000" (* 0x10: f: jmp x *)
+        String.replicate 11 "cc" (* int3 *)
+        "c3" (* 0x20: g: ret *)
+        String.replicate 15 "cc" (* int3 *)
+        "53" (* 0x30: x: push ebx *)
+        "c7042400000000" (* mov dword ptr [esp],0 *)
+        "5b" (* pop ebx *)
+        "c3" ] (* ret *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x86")).Functions
+    CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x30UL)
+
+  /// Checks that a function that writes the low byte of a register that it
+  /// saved keeps the calling convention, though the lifted code reads the
+  /// register to keep its other bits, as code of binutils for 32-bit Windows
+  /// writes BL: f calls x as its tail past g, and x saves EBX, writes BL,
+  /// and restores EBX.
+  [<TestMethod>]
+  member _.``A function may write part of a register that it saved``() =
+    let code =
+      [ "e80b000000" (* 0x00: main: call f *)
+        "e816000000" (* call g *)
+        "c3" (* ret *)
+        String.replicate 5 "cc" (* int3 *)
+        "e91b000000" (* 0x10: f: jmp x *)
+        String.replicate 11 "cc" (* int3 *)
+        "c3" (* 0x20: g: ret *)
+        String.replicate 15 "cc" (* int3 *)
+        "53" (* 0x30: x: push ebx *)
+        "b301" (* mov bl,1 *)
+        "0fb6c3" (* movzx eax,bl *)
+        "5b" (* pop ebx *)
+        "c3" ] (* ret *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x86")).Functions
+    CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x30UL)
+
+  /// Checks that functions that lie one after another, as parts split off
+  /// functions do, are functions all the same where a single function jumps
+  /// to them all, as the digest selection of cksum jumps to sha3_224_stream,
+  /// sha3_256_stream and the others: the parts that a compiler splits off
+  /// belong to functions of their own, one each.
+  [<TestMethod>]
+  member _.``Functions that one function jumps to together are ones``() =
+    let code =
+      [ "e83b000000" (* 0x00: main: call d *)
+        "c3" (* ret *)
+        String.replicate 26 "cc" (* int3 *)
+        "b801000000c3" (* 0x20: w1: mov eax,1; ret *)
+        "b802000000c3" (* 0x26: w2: mov eax,2; ret *)
+        "b803000000c3" (* 0x2c: w3: mov eax,3; ret *)
+        String.replicate 14 "cc" (* int3 *)
+        "85ff" (* 0x40: d: test edi,edi *)
+        "7505" (* jne 0x49 *)
+        "e9d7ffffff" (* jmp w1 *)
+        "83ff01" (* 0x49: cmp edi,1 *)
+        "7505" (* jne 0x53 *)
+        "e9d3ffffff" (* jmp w2 *)
+        "e9d4ffffff" ] (* 0x53: jmp w3 *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let expected = [| 0x0UL; 0x20UL; 0x26UL; 0x2cUL; 0x40UL |]
+    CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
+
+  /// Checks that functions that lie one after another, as parts split off
+  /// functions do, are functions all the same where several functions jump
+  /// to each, as the comparisons of ls jump to cmp_ctime, cmp_mtime and
+  /// cmp_atime: a part that a compiler splits off a function belongs to that
+  /// function alone. f1, f2 and f3 each jump to w1, w2 and w3.
+  [<TestMethod>]
+  member _.``Functions that several functions jump to together are ones``() =
+    let code =
+      [ "e83b000000" (* 0x00: main: call f1 *)
+        "e856000000" (* call f2 *)
+        "e871000000" (* call f3 *)
+        "c3" (* ret *)
+        String.replicate 16 "cc" (* int3 *)
+        "b801000000c3" (* 0x20: w1: mov eax,1; ret *)
+        "b802000000c3" (* 0x26: w2: mov eax,2; ret *)
+        "b803000000c3" (* 0x2c: w3: mov eax,3; ret *)
+        String.replicate 14 "cc" (* int3 *)
+        "85ff7505e9d7ffffff" (* 0x40: f1: test edi,edi; jne; jmp w1 *)
+        "83ff017505e9d3ffffff" (* cmp edi,1; jne; jmp w2 *)
+        "e9d4ffffff" (* jmp w3 *)
+        String.replicate 8 "cc" (* int3 *)
+        "85ff7505e9b7ffffff" (* 0x60: f2: test edi,edi; jne; jmp w1 *)
+        "83ff017505e9b3ffffff" (* cmp edi,1; jne; jmp w2 *)
+        "e9b4ffffff" (* jmp w3 *)
+        String.replicate 8 "cc" (* int3 *)
+        "85ff7505e997ffffff" (* 0x80: f3: test edi,edi; jne; jmp w1 *)
+        "83ff017505e993ffffff" (* cmp edi,1; jne; jmp w2 *)
+        "e994ffffff" ] (* jmp w3 *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let expected = [| 0x0UL; 0x20UL; 0x26UL; 0x2cUL; 0x40UL; 0x60UL; 0x80UL |]
+    CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
 
   /// Checks that a case of a jump table that jumps past the next function
   /// tells nothing wrong of the table: pick in elf_x64_jmptbl rewritten jumps
@@ -759,8 +941,8 @@ type BinaryBrewTests() =
     Assert.AreEqual<CFGEdgeKind list>(expected, kinds)
 
   /// Checks that code that a jump goes on into may call the function of the
-  /// jump back: f jumps to t past g, and t calls f, which recurses within f,
-  /// as f builds t as a fragment of its own.
+  /// jump back: f jumps to t past g with rbx still pushed, and t calls f,
+  /// which recurses within f, as f builds t as a fragment of its own.
   [<TestMethod>]
   member _.``A fragment that calls its function back recurses``() =
     let code =
@@ -768,7 +950,7 @@ type BinaryBrewTests() =
         "e816000000" (* call g *)
         "c3" (* ret *)
         "cccccccccc" (* int3 *)
-        "85ff" (* 0x10: f: test edi,edi *)
+        "fff3" (* 0x10: f: push rbx *)
         "7405" (* je 0x19 *)
         "e927000000" (* jmp t *)
         "c3" (* 0x19: ret *)
@@ -796,16 +978,17 @@ type BinaryBrewTests() =
     CollectionAssert.AreEqual([| InterJmpEdge |], kinds)
 
   /// Checks that the code that jumps past a function go on into is one
-  /// fragment of their function: f jumps to X past g, X runs on to t, right
-  /// past it, and f jumps to t past g as well. Nothing tells that a function
-  /// starts at X or t, so f builds both as one fragment of its own.
+  /// fragment of their function: f jumps to X past g with rbx still pushed, X
+  /// runs on to t, right past it, and f jumps to t past g as well. Nothing
+  /// tells that a function starts at X or t, so f builds both as one fragment
+  /// of its own.
   [<TestMethod>]
   member _.``Jumps past a function go on into one fragment``() =
     let code =
       [ "e80b000000" (* 0x00: main: call f *)
         "c3" (* ret *)
         "cccccccccccccccccccc" (* int3 *)
-        "85ff" (* 0x10: f: test edi,edi *)
+        "fff3" (* 0x10: f: push rbx *)
         "740a" (* je 0x1e *)
         "e817000000" (* call g *)
         "e932000000" (* 0x19: jmp t *)
@@ -831,16 +1014,16 @@ type BinaryBrewTests() =
     CollectionAssert.AreEqual([| (0x45UL, 0x52UL) |], fragments)
 
   /// Checks that a fragment that jumps on takes the code there in as well: f
-  /// jumps to X past g, X jumps to t, right past it, and f jumps to t past g
-  /// as well. Nothing tells that a function starts at X or t, so f builds both
-  /// as fragments of its own, apart from each other.
+  /// jumps to X past g with rbx still pushed, X jumps to t, right past it, and
+  /// f jumps to t past g as well. Nothing tells that a function starts at X or
+  /// t, so f builds both as fragments of its own, apart from each other.
   [<TestMethod>]
   member _.``A fragment that jumps on takes the code there in``() =
     let code =
       [ "e80b000000" (* 0x00: main: call f *)
         "c3" (* ret *)
         "cccccccccccccccccccc" (* int3 *)
-        "85ff" (* 0x10: f: test edi,edi *)
+        "fff3" (* 0x10: f: push rbx *)
         "740a" (* je 0x1e *)
         "e817000000" (* call g *)
         "e932000000" (* 0x19: jmp t *)
@@ -1004,8 +1187,9 @@ type BinaryBrewTests() =
 
   /// Checks that code below its entry that a function jumps to is a fragment
   /// of it, though a function that it calls jumps there as well: f calls g
-  /// and jumps to t, and g jumps to t over h. Nothing tells that a function
-  /// starts at t, so f builds t as a fragment of its own, as g does.
+  /// and jumps to t, and g jumps to t over h, both with rbx still pushed.
+  /// Nothing tells that a function starts at t, so f builds t as a fragment
+  /// of its own, as g does.
   [<TestMethod>]
   member _.``Code below the entry that a callee jumps to is a fragment``() =
     let code =
@@ -1013,7 +1197,7 @@ type BinaryBrewTests() =
         "e836000000" (* call f *)
         "c3" (* ret *)
         "cccccccccc" (* int3 *)
-        "85f6" (* 0x10: g: test esi,esi *)
+        "fff3" (* 0x10: g: push rbx *)
         "e919000000" (* jmp t *)
         "cccccccccccccccccc" (* int3 *)
         "b801000000" (* 0x20: h: mov eax,1 *)
@@ -1022,7 +1206,7 @@ type BinaryBrewTests() =
         "31c0" (* 0x30: t: xor eax,eax *)
         "c3" (* ret *)
         "cccccccccccccccccccccccccc" (* int3 *)
-        "85ff" (* 0x40: f: test edi,edi *)
+        "fff3" (* 0x40: f: push rbx *)
         "740a" (* je 0x4e *)
         "e8c7ffffff" (* call g *)
         "e9e2ffffff" (* 0x49: jmp t *)
