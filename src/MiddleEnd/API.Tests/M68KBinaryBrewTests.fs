@@ -158,6 +158,32 @@ type M68KBinaryBrewTests() =
         "4e75" (* 0x60: rts *) ]
     CollectionAssert.AreEqual([| 2 |], countEntries code)
 
+  (* As _bfd_dwarf1_find_nearest_line of binutils calls the function right
+     past parse_die, which jumps through a table, as its tail, g jumps to t,
+     right past the code of the entry function, which jumps through a table.
+     The code of t is no gap of the entry function, which nothing of it
+     reaches, as g has jumped there, so g calls t as its tail. *)
+  [<TestMethod>]
+  member _.``A gap past a table where a fragment starts is none``() =
+    let code =
+      [ "61000026" (* bsr.w g *)
+        "0c8000000001" (* cmpi.l #1,d0 *)
+        "62000016" (* bhi.w 0x22 *)
+        "303b0a06" (* move.w (6,pc,d0.l*2),d0 *)
+        "4efb0002" (* jmp (2,pc,d0.w) *)
+        "0004" (* 0x16: .word 0x1a - 0x16 *)
+        "0008" (* .word 0x1e - 0x16 *)
+        "7000" (* 0x1a: moveq #0,d0 *)
+        "4e75" (* rts *)
+        "7001" (* 0x1e: moveq #1,d0 *)
+        "4e75" (* rts *)
+        "4e75" (* 0x22: rts *)
+        "7002" (* 0x24: t: moveq #2,d0 *)
+        "4e75" (* rts *)
+        "6000fffa" (* 0x28: g: bra.w t *) ]
+    let entries = Seq.toArray (recoverCode code).Addresses
+    CollectionAssert.AreEqual([| 0x0UL; 0x24UL; 0x28UL |], entries)
+
   (* A switch over every value of an enum has no range check, and the code of
      its first case follows the table, whose first word reads as an entry
      that points into the function. *)
@@ -447,6 +473,26 @@ type M68KBinaryBrewTests() =
         "2f0b" (* 0x12: x: move.l %a3,-(%sp) *)
         "266f0008" (* movea.l (8,%sp),%a3 *)
         "2013" (* move.l (%a3),%d0 *)
+        "265f" (* movea.l (%sp)+,%a3 *)
+        "4e75" (* rts *) ]
+    CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x12UL)
+
+  (* x clears a3, which it saved, by subtracting it from itself, as GCC
+     clears an address register, which reads nothing of what the caller left
+     in it, so x keeps the calling convention and is a function. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A function may clear a saved register by subtracting it``() =
+    let code =
+      [ "61000008" (* main: bsr.w f *)
+        "6100000a" (* bsr.w g *)
+        "4e75" (* rts *)
+        "60000006" (* 0xa: f: bra.w x *)
+        "4e71" (* nop *)
+        "4e75" (* 0x10: g: rts *)
+        "2f0b" (* 0x12: x: move.l %a3,-(%sp) *)
+        "97cb" (* suba.l %a3,%a3 *)
+        "200b" (* move.l %a3,%d0 *)
         "265f" (* movea.l (%sp)+,%a3 *)
         "4e75" (* rts *) ]
     CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x12UL)

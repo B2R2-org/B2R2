@@ -786,12 +786,22 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     | _ ->
       findPostProcessingCandidates ()
 
+  /// Returns where the gaps of the function of the given builder end: where
+  /// the first fragment in its range starts, as code there is what another
+  /// function jumps to, rather than code that only a table of this function
+  /// may reach, or else where the next function starts.
+  let findGapEnd (builder: ICFGBuildable<_, _>) =
+    let next = builder.NextFunctionAddress
+    match builders.FindFragmentEntriesWithin(builder.EntryPoint, next) with
+    | [||] -> next
+    | entries -> Some entries[0]
+
   /// Finds the first gap of the function that is worth analyzing, if any. Only
   /// a function with a jump table has one, as its table may reach code that
   /// nothing else leads to.
   let tryFindGap (builder: ICFGBuildable<_, _>) =
     if builder.Context.JumpTables.Count > 0 then
-      let gaps = builder.Context.AnalyzeGap builder.NextFunctionAddress
+      let gaps = builder.Context.AnalyzeGap(findGapEnd builder)
 #if CFGDEBUG
       if List.isEmpty gaps then
         dbglog ManagerTid "Gap" $"none @ {builder.EntryPoint:x}"
@@ -1069,13 +1079,27 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     | _ ->
       false
 
+  /// Promotes the fragments that turn out functions once the recovery has
+  /// nothing more to build, telling whether it promoted any. The functions
+  /// that it promotes change what the identification tells of the code that
+  /// goes on into them, which no builder state tells.
+  let promoteFragments () =
+    if Array.isEmpty (FragmentPromotion(builders).Run()) then
+      false
+    else
+      noteGuessChange ()
+      true
+
   /// Builds the functions that turn up once every builder is done, or ends the
-  /// recovery when none does.
+  /// recovery when none does. Once nothing more turns up, the promotion of
+  /// fragments runs, and the identification reads the functions that it
+  /// promotes, which may lead to more functions to build.
   let buildMoreOrTerminate () =
     match findMoreCandidates () with
     | [||] ->
       if isIdentifying && stopIdentifying () then ()
       elif not isIdentifying && resumeIdentifying () then ()
+      elif promoteFragments () && resumeIdentifying () then ()
       else terminateWorkers ()
     | nextCandidates ->
       startBuilding nextCandidates |> ignore

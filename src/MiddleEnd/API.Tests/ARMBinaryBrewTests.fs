@@ -644,6 +644,32 @@ type ARMBinaryBrewTests() =
     let expected = [| 0x0UL; 0x10UL; 0x18UL; 0x24UL |]
     CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
 
+  (* As __divsi3 of libgcc ends with an error path that jumps to
+     __aeabi_idiv0, which __aeabi_idivmod branches to as well, past which
+     __aeabi_idiv0 lies, d ends with l, which jumps to z, and m branches to
+     l. l, a fragment of m, jumps to z within the range of m, yet the jump
+     of d proves z a function, which l calls as the tail of m. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A frameless fragment calls what its function proves one``() =
+    let fns =
+      recoverCode
+        [ "10402de9" (* main: push {r4, lr} *)
+          "010000eb" (* bl d *)
+          "050000eb" (* bl m *)
+          "1080bde8" (* pop {r4, pc} *)
+          "000051e3" (* d: cmp r1, #0 *)
+          "0000000a" (* beq l *)
+          "1eff2fe1" (* bx lr *)
+          "0000a0e3" (* l: mov r0, #0 *)
+          "020000ea" (* b z *)
+          "000051e3" (* m: cmp r1, #0 *)
+          "fbffff0a" (* beq l *)
+          "1eff2fe1" (* bx lr *)
+          "1eff2fe1" (* z: bx lr *) ]
+    let expected = [| 0x0UL; 0x10UL; 0x24UL; 0x30UL |]
+    CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
+
   (* a starts with a jump to the instruction right past it, which does
      nothing unless the code there is a function of its own, as a compiler
      lays the function that a function calls as its tail right past it. c
@@ -961,6 +987,32 @@ type ARMBinaryBrewTests() =
           "faffffea" (* b f *) ]
     let entries = Seq.toArray fns.Addresses
     CollectionAssert.AreEqual([| 0x0UL; 0xcUL; 0x18UL |], entries)
+
+  (* a jumps past f to x, which the recovery builds as a fragment, and which
+     turns out a function only once the recovery is done, as a calls it as
+     its tail. g, which nothing reaches, only sets an argument and jumps to x
+     as its tail, the way a wrapper does, which shows no function starting
+     while x is a fragment. Once x is a function, g calls it as its tail. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A function calling a promoted fragment as its tail is found``() =
+    let fns =
+      recoverCode
+        [ "10402de9" (* main: push {r4, lr} *)
+          "010000eb" (* bl a *)
+          "010000eb" (* bl f *)
+          "1080bde8" (* pop {r4, pc} *)
+          "020000ea" (* a: b x *)
+          "00009fe5" (* f: ldr r0, [pc, #0] *)
+          "1eff2fe1" (* bx lr *)
+          "34120000" (* .word 0x1234 *)
+          "0100a0e3" (* x: mov r0, #1 *)
+          "1eff2fe1" (* bx lr *)
+          "0010a0e3" (* g: mov r1, #0 *)
+          "fbffffea" (* b x *) ]
+    let entries = Seq.toArray fns.Addresses
+    let expected = [| 0x0UL; 0x10UL; 0x14UL; 0x20UL; 0x28UL |]
+    CollectionAssert.AreEqual(expected, entries)
 
   (* f jumps through a register that holds what it loads, which the recovery
      cannot follow, as Clang does for a computed goto with a BX, so the code
@@ -1312,6 +1364,30 @@ type ARMBinaryBrewTests() =
           "1046" (* mov r0, r2 *)
           "80bd" (* pop {r7, pc} *) ]
     CollectionAssert.AreEqual([| 0x0UL; 0x8UL |], Seq.toArray fns.Addresses)
+
+  (* As quotearg_n of gnulib sets the arguments of quotearg_n_options and
+     jumps to it, right past its own literal pool, n runs straight from its
+     entry to a jump over the literal that it loads, to code that saves
+     registers. The code before the jump has no way out but the jump, which
+     no function jumps over its pool for, so the code past the pool is a
+     function that n calls as its tail. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``Code that a function only jumps to past its pool is a callee``() =
+    let fns =
+      recoverCode
+        [ "10402de9" (* main: push {r4, lr} *)
+          "000000eb" (* bl n *)
+          "1080bde8" (* pop {r4, pc} *)
+          "04309fe5" (* n: ldr r3, [pc, #4] *)
+          "0020e0e3" (* mvn r2, #0 *)
+          "000000ea" (* b o *)
+          "34120000" (* .word 0x1234 *)
+          "10402de9" (* o: push {r4, lr} *)
+          "0300a0e1" (* mov r0, r3 *)
+          "1080bde8" (* pop {r4, pc} *) ]
+    let entries = Seq.toArray fns.Addresses
+    CollectionAssert.AreEqual([| 0x0UL; 0xcUL; 0x1cUL |], entries)
 
   (* f jumps back to code that saves registers, which f also runs into. The
      code that a function runs into is its own, so the jump stays within. *)

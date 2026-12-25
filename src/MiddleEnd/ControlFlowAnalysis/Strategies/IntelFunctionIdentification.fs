@@ -547,6 +547,37 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     AddrRangeUnion.containsAddr addr baseCover
     || AddrRangeUnion.containsAddr addr laterCover
 
+  /// Checks if the code at the given address jumps through memory first, as
+  /// the thunk of an import that a linker makes does.
+  let jumpsThroughMemoryAt addr =
+    match lu.Value.TryParseInstruction(addr: Addr) with
+    | Ok ins -> ins.IsIndirectBranch && not ins.IsCall && not ins.IsRET
+    | Error _ -> false
+
+  /// Checks if a fragment that the rounds have gone through starts at the
+  /// given address of a PE image, code that a jump leaves its function for
+  /// where no function is known to start, which the recovery builds on its
+  /// own, where a function may start: MSVC keeps each function in one piece,
+  /// so code that a jump reaches past the int3 that pads a function is
+  /// another function, unless a jump through memory comes first, as in the
+  /// thunk of an import, which stays a fragment.
+  let mayStartAtFragment addr =
+    if file.Format <> FileFormat.PEBinary then
+      false
+    else
+      match roundEntries.BinarySearch addr with
+      | idx when idx >= 0 ->
+        roundFunctions[idx].IsFragment && not (jumpsThroughMemoryAt addr)
+      | _ ->
+        false
+
+  /// Tells whether the code of a function that the rounds have gone through
+  /// covers the given address as more than where it starts, as isCovered
+  /// tells, but where a function may start at a fragment, as
+  /// mayStartAtFragment tells, which the code before it tells as it tells of
+  /// any other code.
+  let isCoveredAsStart addr = isCovered addr && not (mayStartAtFragment addr)
+
   /// Keeps the given recovered functions, each paired with the next entry, in
   /// the order of their entries, along with what they cover, for the rounds
   /// that go through only the functions recovered since.
@@ -644,7 +675,7 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       let pairs = withNextEntries internals
       remember pairs (coverOf internals)
       Array.append (findTakenEntries internals isCovered)
-                   (findNextStarts pairs isCovered)
+                   (findNextStarts pairs isCoveredAsStart)
       |> Array.distinct
 
   /// Goes through the functions recovered since the last round alone: their
@@ -660,5 +691,5 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       let indices = addToRound fresh
       extendCover fresh
       Array.append (findTakenEntries fresh isCovered)
-                   (findNextStarts (pairAround indices) isCovered)
+                   (findNextStarts (pairAround indices) isCoveredAsStart)
       |> Array.distinct

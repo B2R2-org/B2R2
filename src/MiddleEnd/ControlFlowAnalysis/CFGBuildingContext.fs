@@ -45,6 +45,10 @@ type internal FragmentWayKind =
   | RunOn = 2
   /// An entry of a jump table that leads to the entry of the fragment.
   | TableCase = 3
+  /// A conditional jump that goes to the entry of the fragment if it jumps,
+  /// which the rules of the architecture tell may call a function there as
+  /// its tail on the condition.
+  | CondTailCall = 4
 
 /// Represents the context for building a control flow graph of a function. This
 /// exists per function, and it can include a user-defined context, too. A

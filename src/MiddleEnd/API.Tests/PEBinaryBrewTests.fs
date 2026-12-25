@@ -605,12 +605,11 @@ type PEBinaryBrewTests() =
     Assert.AreEqual<bool>(true, Array.contains TailCallEdge kinds)
 
   [<TestMethod>]
-  member _.``A jcc from leaf code to code below it goes on into it``() =
+  member _.``A jcc from leaf code to code below it may be a tail call``() =
     (* As write_reloc of BFD jumps to bfd_putb24 on a condition, the leaf
        function at 0x140001680 jumps on a condition to the leaf code at
        0x14000167b, which lies below it, right past the ret of the function
-       before it, and which nothing else reaches, so it builds that code as a
-       fragment of its own. *)
+       before it, and which nothing else reaches. *)
     let bytes =
       [ "85c9" (* 0x140001680: test ecx,ecx *)
         "74f7" (* je 0x14000167b *)
@@ -618,7 +617,7 @@ type PEBinaryBrewTests() =
       |> withLeafCode <| readZippedPE "pe_x64"
     (ByteArray.ofHexString "b001c3").CopyTo(bytes, 0xa7b) (* mov al,1; ret *)
     let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
-    Assert.AreEqual<bool>(false, Seq.contains 0x14000167bUL fns.Addresses)
+    Assert.AreEqual<bool>(true, Seq.contains 0x14000167bUL fns.Addresses)
 
   [<TestMethod>]
   member _.``An x86 jcc to a function with the stack as entered is a call``() =
@@ -742,6 +741,44 @@ type PEBinaryBrewTests() =
         "33c0c3" ] (* 0x401090: xor eax,eax; ret *)
       |> recoverWith "pe_x86" "x86" 0x420
     Assert.AreEqual<int>(1, fns[0x401040UL].JumpTables.Length)
+
+  [<TestMethod>]
+  member _.``A jcc past a function to padded code may be a tail call``() =
+    (* As md_assemble of GAS jumps to a function far past it on a condition,
+       the function at 0x401020 jumps on a condition past the function at
+       0x401030 to the code at 0x401040, right past the int3 that pads the
+       function before it, which starts a function as the identification
+       tells, though the jump makes a fragment there first. *)
+    let fns =
+      [ "e80b000000" (* 0x401020: call 0x401030 *)
+        "85c0" (* test eax,eax *)
+        "7517" (* jne 0x401040 *)
+        "c3" (* ret *)
+        "cccccccccccc" (* int3 *)
+        "8bc1" (* 0x401030: mov eax,ecx *)
+        "c3" (* ret *)
+        String.replicate 13 "cc" (* int3 *)
+        "33c0" (* 0x401040: xor eax,eax *)
+        "c3" ] (* ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(true, Seq.contains 0x401040UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``A near jump past nothing but int3 is a tail call``() =
+    (* As coff_find_nearest_line of BFD does, the function at 0x401020 ends
+       with a near jump past its padding to the code at 0x401030, which only
+       the linker makes, as a compiler takes the short form for a jump that
+       goes as near within its function. *)
+    let fns =
+      [ "85c9" (* 0x401020: test ecx,ecx *)
+        "7401" (* je 0x401025 *)
+        "49" (* dec ecx *)
+        "e906000000" (* 0x401025: jmp 0x401030 *)
+        "cccccccccccc" (* int3 *)
+        "8bc1" (* 0x401030: mov eax,ecx *)
+        "c3" ] (* ret *)
+      |> recoverWith "pe_x86" "x86" 0x420
+    Assert.AreEqual<bool>(true, Seq.contains 0x401030UL fns.Addresses)
 
   [<TestMethod>]
   member _.``A call to a fail-fast routine of the CRT never returns``() =

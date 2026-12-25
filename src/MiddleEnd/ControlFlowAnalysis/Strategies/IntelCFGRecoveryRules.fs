@@ -48,6 +48,79 @@ module private IntelCFGRecoveryRules =
     | _ ->
       false
 
+  /// Checks if the jump at jmpAddr starts the function and jumps to the
+  /// instruction right past it on no condition. No function starts with a jump
+  /// that does nothing, so the function only calls the code there as its tail,
+  /// as MSVC lays out a function that only jumps to the next one.
+  let jumpsPastEntry (ctx: CFGBuildingContext<_, _>) jmpAddr target =
+    if jmpAddr <> ctx.FunctionAddress then
+      false
+    else
+      match ctx.BBLFactory.PeekInstruction jmpAddr with
+      | Ok ins ->
+        not ins.IsCondBranch
+        && target = jmpAddr + uint64 ins.Length
+        && ins.DirectBranchTarget() = (true, target)
+      | Error _ ->
+        false
+
+  /// Checks if the code from the given address up to the target is int3
+  /// alone, which MSVC pads code with, if any.
+  let rec padsUpTo (ctx: CFGBuildingContext<_, _>) addr target =
+    if addr >= target then
+      addr = target
+    else
+      match ctx.ScanningUnit.TryParseInstruction(addr: Addr) with
+      | Ok ins when (ins :?> Instruction).Opcode = Opcode.INT3 ->
+        padsUpTo ctx (addr + uint64 ins.Length) target
+      | _ ->
+        false
+
+  /// Checks if the jump at jmpAddr reaches the given target of a PE image in
+  /// its near form, which holds a four-byte displacement, past nothing but
+  /// int3. A compiler takes the short form for a jump within its function
+  /// that goes as near as that, as it knows how far the jump goes, so only the
+  /// linker makes a near jump reach the code right past it: a function that
+  /// the jump calls as its tail, as coff_find_nearest_line of BFD does.
+  let jumpsNearPastPadding (ctx: CFGBuildingContext<_, _>) jmpAddr target =
+    if ctx.BinHandle.File.Format <> FileFormat.PEBinary then
+      false
+    else
+      match ctx.BBLFactory.PeekInstruction jmpAddr with
+      | Ok ins ->
+        (ins :?> Instruction).Opcode = Opcode.JMP
+        && ins.Length >= 5u
+        && ins.DirectBranchTarget() = (true, target)
+        && padsUpTo ctx (jmpAddr + uint64 ins.Length) target
+      | Error _ ->
+        false
+
+  /// Checks if the code right before the given address is int3, which MSVC
+  /// pads code with, or a ret, so that no code runs on into the address.
+  let followsFlowEnd (ctx: CFGBuildingContext<_, _>) addr =
+    match ctx.ScanningUnit.TryParseInstruction(addr - 1UL) with
+    | Ok ins ->
+      ins.Length = 1u
+      && (ins.IsRET || (ins :?> Instruction).Opcode = Opcode.INT3)
+    | Error _ ->
+      false
+
+  /// Checks if the conditional jump at jmpAddr may call a function at the
+  /// given target as its tail in a PE image: the target lies below the entry
+  /// of the function, right past int3 or a ret, as followsFlowEnd tells, where
+  /// the code starts cleanly, as IntelCode tells, and the jump runs where no
+  /// frame of the function table covers it, so that RSP holds the return
+  /// address of the function, as the x64 ABI makes it in leaf code.
+  let mayCallAsCondTail (ctx: CFGBuildingContext<_, _>) jmpAddr target =
+    match ctx.BinHandle.File with
+    | :? PEBinFile as pe ->
+      target < ctx.FunctionAddress
+      && pe.KeepsEntryStackPointer jmpAddr
+      && followsFlowEnd ctx target
+      && IntelCode.startsCleanly ctx.BinHandle ctx.ScanningUnit target
+    | _ ->
+      false
+
   /// Checks if the call that ends the given block reads the PC, as 32-bit x86
   /// code does by calling the instruction right after the call, which pops the
   /// address that the call pushes.
@@ -142,9 +215,14 @@ module private IntelCFGRecoveryRules =
 /// or the __finally block, of the block handle, that a gap
 /// that starts with int3 or with data that its function reads holds no code,
 /// that an entry of a jump table of a PE image that holds nothing is empty,
-/// and that a jump from code that a frame of a PE image covers to code that
-/// none covers calls the code there as its tail, as the x64 ABI makes a frame
-/// cover all the code of a function that has one.
+/// that a jump from code that a frame of a PE image covers to code that none
+/// covers calls the code there as its tail, as the x64 ABI makes a frame cover
+/// all the code of a function that has one, that a function that starts
+/// with a jump right past itself, or a near jump of a PE image past nothing
+/// but int3, leaves for the code there, though it lies within the range of
+/// its function, and that a conditional jump of leaf code of a PE image
+/// to code below its function, right past int3 or a ret, may call a function
+/// there as its tail.
 type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
@@ -153,6 +231,21 @@ type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
     | NotTailCall | EntersFragment
       when leavesFrameForLeafCode ctx jmpAddr target ->
       TailCall
+    | NotTailCall
+      when jumpsPastEntry ctx jmpAddr target
+           || jumpsNearPastPadding ctx jmpAddr target ->
+      LeavesWithinRange
+    | judgment ->
+      judgment
+
+  /// Judges a conditional jump as every architecture does, but for one that
+  /// may call a function as its tail in a PE image, as mayCallAsCondTail
+  /// tells, as write_reloc of BFD jumps to bfd_putb24 on a condition and to
+  /// bfd_putl24 otherwise.
+  override _.JudgeCondTailCall(ctx, jmpAddr, target) =
+    match base.JudgeCondTailCall(ctx, jmpAddr, target) with
+    | EntersFragment when mayCallAsCondTail ctx jmpAddr target ->
+      CallsOnCondition
     | judgment ->
       judgment
 

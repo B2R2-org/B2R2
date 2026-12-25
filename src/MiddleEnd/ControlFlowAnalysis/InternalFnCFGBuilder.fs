@@ -223,4 +223,6 @@ type internal InternalFnCFGBuilder<'FnCtx, 'GlCtx>
         finishedFunction <- fn
         fn
       | fn ->
+        (* The promotion of fragments makes a fragment a function as it is. *)
+        fn.IsFragment <- ctx.IsFragmentUnit
         fn

@@ -207,20 +207,27 @@ type FragmentPromotion<'FnCtx, 'GlCtx>
         ancestors
     ancestors |> Seq.forall (fun unit -> liesOutOfRange unit target)
 
-  /// Checks if the given way into the fragment at the given entry calls it as
-  /// its tail, as the given check tells which functions or fragments jump as
-  /// functions do by now: a jump that always goes there, leaving its range,
-  /// or leaving within it as the rules of the architecture tell, with the
-  /// stack pointer where its function entered, and leaving the
-  /// range of what goes on into it, if it is a fragment, as leavesAncestors
-  /// tells. A conditional jump to code where no function is known to start
-  /// is how code enters a part split off its function, or an error path that
-  /// hand-written code shares, so it tells nothing.
-  let callsAsTail jumpsAsFunction entry (way: FragmentWay) =
+  /// Checks if the given way into the fragment at the given entry jumps there
+  /// as a function calls its tail, as the given check tells which functions
+  /// or fragments jump as functions do by now: a jump that always goes there,
+  /// leaving its range, or leaving within it as the rules of the architecture
+  /// tell, with the stack pointer where its function entered. A conditional
+  /// jump to code where no function is known to start is how code enters a
+  /// part split off its function, or an error path that hand-written code
+  /// shares, so it tells nothing, unless the rules of the architecture tell
+  /// that it may call a function there as its tail.
+  let jumpsAsTail jumpsAsFunction entry (way: FragmentWay) =
     jumpsAsFunction way.Unit
-    && way.Kind = FragmentWayKind.Jump
+    && (way.Kind = FragmentWayKind.Jump
+        || way.Kind = FragmentWayKind.CondTailCall)
     && way.KeepsEntryStack
     && (way.LeavesWithinRange || liesOutOfRange way.Unit entry)
+
+  /// Checks if the given way into the fragment at the given entry calls it as
+  /// its tail, as jumpsAsTail tells, leaving the range of what goes on into
+  /// it as well, if it is a fragment, as leavesAncestors tells.
+  let callsAsTail jumpsAsFunction entry (way: FragmentWay) =
+    jumpsAsTail jumpsAsFunction entry way
     && (not (builders.IsFragment way.Unit) || leavesAncestors way.Unit entry)
 
   /// Checks if the code of the function whose range holds the given entry
@@ -271,13 +278,18 @@ type FragmentPromotion<'FnCtx, 'GlCtx>
   /// Checks if the evidence of the ways into the fragment at the given entry
   /// and of its code tells a function there, as the given check tells which
   /// functions or fragments jump as functions do by now: every way into it
-  /// calls it as its tail, no function reaches its entry within its range, it
-  /// keeps the calling convention, it is no trampoline, and it goes back into
-  /// the range of nothing that goes on into it.
+  /// jumps there as a function calls its tail, and one at least calls it as
+  /// its tail, out of the range of what goes on into it, which proves that a
+  /// function starts there, even if another way goes there from a fragment
+  /// within the range of what goes on into that, as an error path that both
+  /// __divsi3 and __aeabi_idivmod of libgcc go to jumps to __aeabi_idiv0,
+  /// which lies past __aeabi_idivmod. No function reaches its entry within
+  /// its range, it keeps the calling convention, it is no trampoline, and it
+  /// goes back into the range of nothing that goes on into it.
   let isTailCallTarget jumpsAsFunction entry =
     let into = ways[entry]
-    into.Count > 0
-    && Seq.forall (callsAsTail jumpsAsFunction entry) into
+    Seq.forall (jumpsAsTail jumpsAsFunction entry) into
+    && Seq.exists (callsAsTail jumpsAsFunction entry) into
     && not (isReachedWithinRange entry)
     && not contexts[entry].BreaksCallingConvention
     && not contexts[entry].IsTrampoline

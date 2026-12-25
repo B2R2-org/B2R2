@@ -633,6 +633,27 @@ type BinaryBrewTests() =
     let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x86")).Functions
     CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x30UL)
 
+  /// Checks that a function that starts with a jump right past itself calls
+  /// the code there as its tail, as MSVC lays out a function that only jumps
+  /// to the next one in binutils for 32-bit Windows: no function starts with
+  /// a jump that does nothing, though no other function bounds the range of
+  /// f.
+  [<TestMethod>]
+  member _.``A function that jumps right past itself calls the next one``() =
+    let code =
+      [ "e80b000000" (* 0x00: main: call f *)
+        "c3" (* ret *)
+        String.replicate 10 "cc" (* int3 *)
+        "e900000000" (* 0x10: f: jmp x *)
+        "8b442404" (* 0x15: x: mov eax,dword ptr [esp+4] *)
+        "53" (* push ebx *)
+        "5b" (* pop ebx *)
+        "c3" ] (* ret *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x86")).Functions
+    let expected = [| 0x0UL; 0x10UL; 0x15UL |]
+    CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
+
   /// Checks that functions that lie one after another, as parts split off
   /// functions do, are functions all the same where a single function jumps
   /// to them all, as the digest selection of cksum jumps to sha3_224_stream,

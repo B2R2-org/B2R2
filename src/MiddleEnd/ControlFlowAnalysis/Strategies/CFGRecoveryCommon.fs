@@ -693,6 +693,9 @@ module internal CFGRecoveryCommon =
       let kind = FragmentWayKind.CondJump
       noteLeaving ctx judgment jmpAddr
       enterFragment ctx cfgRec rules srcVertex kind jmpAddr callee
+    | CallsOnCondition ->
+      let kind = FragmentWayKind.CondTailCall
+      enterFragment ctx cfgRec rules srcVertex kind jmpAddr callee
     | Unfollowed ->
       MoveOn
     | NotTailCall ->
@@ -805,7 +808,7 @@ module internal CFGRecoveryCommon =
       let callsite = LeafCallSite jmpAddr
       let act = MakeTlCall(callsite, callee, CalleeInfo.Unknown)
       handleCall ctx cfgRec rules srcVertex callsite callee act
-    | EntersFragment | LeavesWithinRange ->
+    | EntersFragment | LeavesWithinRange | CallsOnCondition ->
       let kind = FragmentWayKind.Jump
       noteLeaving ctx judgment jmpAddr
       enterFragment ctx cfgRec rules srcVertex kind jmpAddr callee
@@ -907,7 +910,7 @@ module internal CFGRecoveryCommon =
             let callSite = LeafCallSite lastInsAddr
             let act = MakeTlCall(callSite, callee, CalleeInfo.Unknown)
             result <- handleCall ctx cfgRec rules srcVertex callSite callee act
-          | EntersFragment | LeavesWithinRange ->
+          | EntersFragment | LeavesWithinRange | CallsOnCondition ->
             let callee = rules.ToCalleeAddr(ctx, target)
             let kind = FragmentWayKind.Jump
             let enter = enterFragment ctx cfgRec rules srcVertex kind
@@ -2165,19 +2168,53 @@ module internal CFGRecoveryCommon =
       pieces[1..] |> Array.map (fun (lo, hi) -> AddrRange.create lo (hi - 1UL))
     ctx.Fragments <- Array.append pastHoles (findCodeOutOfRange ctx limit)
 
+  /// Checks if the statement at the given program point stores what the stack
+  /// pointer holds as the function of the given context enters.
+  let savesEntryStackPointer (ctx: CFGBuildingContext<_, _>) sp pp =
+    let state = ctx.CP.State
+    match state.StmtOfBBLs.TryGetValue pp with
+    | true, (Store(Value = Var _ as value), _)
+      when VarKind.ofIRExpr value = sp ->
+      state.TryFindReachingDef { ProgramPoint = pp; VarKind = sp }
+      |> Option.exists (fun def -> def.ProgramPoint.IsFake)
+    | _ ->
+      false
+
+  /// Checks if the given definition of the stack pointer loads it back from
+  /// the memory where the function of the given context saved it on entry, as
+  /// an epilogue does that restores the stack pointer along with the registers
+  /// that its function saved. The data flow follows no address on the stack
+  /// through memory, so it tells nothing of the value itself.
+  let reloadsEntryStackPointer (ctx: CFGBuildingContext<_, _>) sp def =
+    let state = ctx.CP.State
+    let pp = (def: VarPoint).ProgramPoint
+    match state.StmtOfBBLs.TryGetValue pp with
+    | true, (Put(Src = Load(Addr = addr)), _) ->
+      state.EvaluateAddressExpr(pp, addr)
+      |> LowUIRAddress.tryGetMemoryVarKind
+      |> Option.bind (fun slot ->
+        state.TryFindReachingDef { ProgramPoint = pp; VarKind = slot })
+      |> Option.exists (fun store ->
+        savesEntryStackPointer ctx sp store.ProgramPoint)
+    | _ ->
+      false
+
   /// Checks if the stack pointer points where it pointed as the function of
   /// the given context entered, on exit from the given vertex, as the data
   /// flow of the function tells: it joins every path to the vertex, through
-  /// the summaries of the callees on the way. No definition on the way means
-  /// that the stack pointer holds what the function got.
+  /// the summaries of the callees on the way, or the stack pointer is loaded
+  /// back from where the function saved it on entry. No definition on the way
+  /// means that the stack pointer holds what the function got.
   let keepsEntryStackPointer (ctx: CFGBuildingContext<_, _>) v =
     let cp = ctx.CP
     (cp :> IDataFlowComputable<_, _, _>).Compute ctx.CFG |> ignore
     match LowUIRAddress.initialValue ctx.BinHandle with
     | Some(Regular _ as sp, entry) ->
       match cp.State.TryGetOutgoingDef(v, sp) with
-      | Some def -> cp.State.ReadAddress def = entry
-      | None -> true
+      | Some def ->
+        cp.State.ReadAddress def = entry || reloadsEntryStackPointer ctx sp def
+      | None ->
+        true
     | _ ->
       false
 
@@ -2239,32 +2276,94 @@ module internal CFGRecoveryCommon =
     | _ ->
       src
 
+  /// Checks if the given expression cancels out what it reads: it subtracts a
+  /// register from itself, or XORs a register with itself, which a compiler
+  /// does to clear the register, reading nothing of its value.
+  let cancelsOut src =
+    match src with
+    | BinOp(Op = BinOpType.SUB | BinOpType.XOR
+            Left = Var(RegisterID = lhs)
+            Right = Var(RegisterID = rhs)) ->
+      lhs = rhs
+    | _ ->
+      false
+
+  /// Counts the registers among which the given expression picks one by the
+  /// value of a temporary, comparing it with one constant after another.
+  let rec countPicks e =
+    match e with
+    | Ite(Cond = RelOp(Op = RelOpType.EQ; Left = TempVar _; Right = Num _)
+          TrueExpr = Var _ | Num _
+          FalseExpr = rest) ->
+      1 + countPicks rest
+    | Var _ ->
+      1
+    | _ ->
+      0
+
+  /// The fewest registers among which an expression picks one, as countPicks
+  /// tells, for it to pick by a register number rather than on a condition.
+  let [<Literal>] MinPicks = 4
+
+  /// Checks if the given expression picks a register by its number, which the
+  /// code computes, as the lifted EX and EXRL of S390 pick the registers that
+  /// the instruction that they run names: it reads one register of many,
+  /// which tells nothing of any of them.
+  let picksRegisterByNumber src = countPicks src >= MinPicks
+
+  /// Adds the registers that the given expression reads to the given set, as
+  /// AST.updateRegsUses does, but for those that it picks by their number, as
+  /// picksRegisterByNumber tells.
+  let rec updateReadRegisters rset e =
+    match e with
+    | _ when picksRegisterByNumber e ->
+      ()
+    | BinOp(Left = l; Right = r)
+    | RelOp(Left = l; Right = r) ->
+      updateReadRegisters rset l
+      updateReadRegisters rset r
+    | UnOp(Operand = operand)
+    | Cast(Operand = operand)
+    | Extract(Operand = operand)
+    | Load(Addr = operand) ->
+      updateReadRegisters rset operand
+    | Ite(Cond = c; TrueExpr = t; FalseExpr = f) ->
+      updateReadRegisters rset c
+      updateReadRegisters rset t
+      updateReadRegisters rset f
+    | _ ->
+      AST.updateRegsUses rset e
+
   /// Returns the registers whose values the given statement reads, but for a
   /// register that it stores as it is, which the store saves, a register that
-  /// it copies to itself, of which it reads nothing, and the bits of a
-  /// register that it keeps as it writes part of it, as stripKeptBits tells.
+  /// it copies to itself, of which it reads nothing, what it cancels out, as
+  /// cancelsOut tells, a register that it picks by its number, as
+  /// updateReadRegisters tells, and the bits of a register that it keeps as
+  /// it writes part of it, as stripKeptBits tells.
   let collectReadRegisters stmt =
     let rset = Collections.RegisterSet()
     match stmt with
     | Put(Dst = Var(RegisterID = dst); Src = Var(RegisterID = src))
       when dst = src ->
       ()
+    | Put(Src = src) when cancelsOut src ->
+      ()
     | Put(Dst = Var(RegisterID = dst); Src = src) ->
-      AST.updateRegsUses rset (stripKeptBits dst src)
+      updateReadRegisters rset (stripKeptBits dst src)
     | Put(Src = src) ->
-      AST.updateRegsUses rset src
+      updateReadRegisters rset src
     | Store(Addr = addr; Value = value) ->
-      AST.updateRegsUses rset addr
-      if isRegisterAsItIs value then () else AST.updateRegsUses rset value
+      updateReadRegisters rset addr
+      if isRegisterAsItIs value then () else updateReadRegisters rset value
     | Jmp(Target = target)
     | InterJmp(Target = target)
     | ExternalCall(Call = target) ->
-      AST.updateRegsUses rset target
+      updateReadRegisters rset target
     | CJmp(Cond = cond; TrueTarget = t; FalseTarget = f)
     | InterCJmp(Cond = cond; TrueTarget = t; FalseTarget = f) ->
-      AST.updateRegsUses rset cond
-      AST.updateRegsUses rset t
-      AST.updateRegsUses rset f
+      updateReadRegisters rset cond
+      updateReadRegisters rset t
+      updateReadRegisters rset f
     | _ ->
       ()
     rset

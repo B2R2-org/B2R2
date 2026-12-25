@@ -590,6 +590,60 @@ type S390BinaryBrewTests() =
     let expected = [| 0x0UL; 0x18UL; 0x24UL |]
     CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
 
+  (* As bfd_hash_insert of binutils copies bytes by EXRL, b runs an MVC as
+     EXRL makes it, whose registers the lifted EXRL picks by the fields of
+     the MVC that it loads, reading one register of many, which tells
+     nothing of the registers that b reads. b keeps the calling convention,
+     so the jump of a calls it as its tail. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A function may run an instruction by EXRL``() =
+    let fns =
+      recoverCode
+        [ "ebeff0700024" (* 0x00: main: stmg %r14,%r15,112(%r15) *)
+          "a7fbff60" (* aghi %r15,-160 *)
+          "c0e500000007" (* brasl %r14,a *)
+          "ebeff1100004" (* lmg %r14,%r15,272(%r15) *)
+          "07fe" (* br %r14 *)
+          "a7490000" (* 0x18: a: lghi %r4,0 *)
+          "c0f400000004" (* jg b *)
+          "0707" (* nopr %r7 *)
+          "eb6ff0300024" (* 0x24: b: stmg %r6,%r15,48(%r15) *)
+          "c61000000007" (* exrl %r1,0x38 *)
+          "eb6ff0300004" (* lmg %r6,%r15,48(%r15) *)
+          "07fe" (* br %r14 *)
+          "d20010002000" (* 0x38: mvc 0(1,%r1),0(%r2) *) ]
+    let expected = [| 0x0UL; 0x18UL; 0x24UL |]
+    CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
+
+  (* As Clang tears the frame of a function down before it calls its tail,
+     with no call frame information to tell where R15 points, a reloads R15
+     along with the registers that it saved on entry, from the slot where it
+     saved R15, and jumps to b, which saves R14 and R15 first. R15 then
+     points where it pointed as a entered, so the jump calls b as the tail
+     of a. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A jump past a reload of the frame calls as its function does``() =
+    let fns =
+      recoverCode
+        [ "ebeff0700024" (* 0x00: main: stmg %r14,%r15,112(%r15) *)
+          "a7fbff60" (* aghi %r15,-160 *)
+          "c0e500000007" (* brasl %r14,a *)
+          "ebeff1100004" (* lmg %r14,%r15,272(%r15) *)
+          "07fe" (* br %r14 *)
+          "ebcff0600024" (* 0x18: a: stmg %r12,%r15,96(%r15) *)
+          "a7fbff60" (* aghi %r15,-160 *)
+          "a7490000" (* lghi %r4,0 *)
+          "ebcff1000004" (* lmg %r12,%r15,256(%r15) *)
+          "c0f400000004" (* jg b *)
+          "0707" (* nopr %r7 *)
+          "eb6ff0300024" (* 0x34: b: stmg %r6,%r15,48(%r15) *)
+          "eb6ff0300004" (* lmg %r6,%r15,48(%r15) *)
+          "07fe" (* br %r14 *) ]
+    let expected = [| 0x0UL; 0x18UL; 0x34UL |]
+    CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
+
   (* deregister_tm_clones branches to the same code on a condition before it
      jumps there, so the code is its own. *)
   [<TestMethod>]

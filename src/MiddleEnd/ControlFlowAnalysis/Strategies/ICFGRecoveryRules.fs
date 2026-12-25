@@ -54,6 +54,12 @@ type internal TailCallJudgment =
   /// jump for one that leaves the range of its function, which ends where
   /// the fragment starts.
   | LeavesWithinRange
+  /// The conditional jump leaves its function for code where no function is
+  /// known to start, as the rules of the architecture tell that it may call a
+  /// function there as its tail on the condition, which the recovery builds
+  /// on its own as a fragment, as EntersFragment does. The promotion of
+  /// fragments takes the jump for one that goes there on no condition.
+  | CallsOnCondition
   /// The jump is data that decodes as one, so the recovery follows it nowhere.
   | Unfollowed
 

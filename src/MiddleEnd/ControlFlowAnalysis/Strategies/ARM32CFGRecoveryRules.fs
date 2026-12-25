@@ -274,22 +274,49 @@ module private ARM32CFGRecoveryRules =
     addr >= 4UL
     && (loadsBuiltLiteral ctx (addr - 4UL) || isLiteralNearby ctx (addr - 4UL))
 
+  /// Checks if the code of the function runs from its entry to the jump at
+  /// jmpAddr with no branch or return on the way, so that the jump is its only
+  /// way out.
+  let runsStraightToJump (ctx: CFGBuildingContext<_, _>) jmpAddr =
+    let lu = scanningUnitOf ctx
+    let rec runsFrom (addr: Addr) count =
+      if addr = jmpAddr then
+        true
+      elif addr > jmpAddr || count = MaxPrologueLength then
+        false
+      else
+        match lu.TryParseInstruction addr with
+        | Ok ins when not ins.IsBranch || ins.IsCall ->
+          runsFrom (addr + uint64 ins.Length) (count + 1)
+        | _ ->
+          false
+    runsFrom ctx.FunctionAddress 0
+
+  /// Checks if the code at the target is the rest of the function that jumps
+  /// there over its literal pool: a literal lies right above it, as
+  /// followsLiteral tells, and the function has another way out before the
+  /// jump. A function lays its literal pool past its code, so the code past a
+  /// pool that it jumps over is its own, where Clang saves registers late,
+  /// past an early return. A function whose only way out is the jump has no
+  /// code of its own to jump to.
+  let skipsOwnPool ctx jmpAddr target =
+    followsLiteral ctx target && not (runsStraightToJump ctx jmpAddr)
+
   /// Checks if the jump at jmpAddr leaves its function for the target within
   /// its range, as code of 32-bit ARM tells that a function starts there: the
   /// function starts with a jump right past itself, as jumpsPastEntry tells,
   /// or the jump branches there on no condition to code that saves a
   /// preserved register first, as looksLikeEntry tells, as no code within a
-  /// function saves what its caller keeps, unless a literal lies right above
-  /// the code, as followsLiteral tells: a function lays its literal pool past
-  /// its code, so the code past a pool that it jumps over is its own, where
-  /// Clang saves registers late. A jump that the function loads as a literal
-  /// is no jump, and code that ARM code nearby loads as a literal is no code.
+  /// function saves what its caller keeps, unless the function skips its own
+  /// literal pool to get there, as skipsOwnPool tells. A jump that the
+  /// function loads as a literal is no jump, and code that ARM code nearby
+  /// loads as a literal is no code.
   let leavesWithinRange (ctx: CFGBuildingContext<_, _>) jmpAddr target =
     target <> ctx.FunctionAddress
     && (jumpsPastEntry ctx jmpAddr target
         || (branchesTo ctx jmpAddr target
             && looksLikeEntry ctx target
-            && not (followsLiteral ctx target)))
+            && not (skipsOwnPool ctx jmpAddr target)))
     && not (loadsBuiltLiteral ctx jmpAddr)
     && not (isLiteralNearby ctx target)
 
