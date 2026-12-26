@@ -144,18 +144,26 @@ module CrossReferenceItem =
     | None ->
       [], 0
 
-  /// Lists all the references to the given address that have come so far,
-  /// each as where its instruction is, along with how it accesses the memory
-  /// if it reads or writes, and the reference itself.
-  let listAllTo (functions: Map<Addr, FunctionItem>) state (addr: Addr) =
+  /// Lists all the references to any of the given addresses, all of which
+  /// stand for the same thing, that have come so far, each as where its
+  /// instruction is, along with how it accesses the memory if it reads or
+  /// writes, and the reference itself.
+  let listAllToAny (functions: Map<Addr, FunctionItem>) state addrs =
     let nameOf addr = Map.tryFind addr functions |> Option.map (fun f -> f.Name)
     let locate (xref, mark) =
       match mark with
       | Some mark -> $"{labelWith nameOf xref} {mark}", xref
       | None -> labelWith nameOf xref, xref
     match CrossReferenceState.tryGetCrossReferences state with
-    | Some xrefs -> merge sourceOf (xrefs.To(addr)) |> Array.map locate
-    | None -> [||]
+    | Some xrefs ->
+      addrs |> Array.collect xrefs.To |> merge sourceOf |> Array.map locate
+    | None ->
+      [||]
+
+  /// Lists all the references to the given address that have come so far, as
+  /// listAllToAny does.
+  let listAllTo functions state (addr: Addr) =
+    listAllToAny functions state [| addr |]
 
   let [<Literal>] private MaxCommentReferences = 3
 

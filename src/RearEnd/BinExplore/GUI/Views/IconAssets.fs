@@ -142,6 +142,10 @@ let private loadIcon (name: string): IImage =
     SvgSource.Load $"avares://B2R2.RearEnd.BinExplore/Assets/{name}.svg"
   svgImage :> IImage
 
+let private importIconDarkSource = loadIcon "import-dark"
+
+let private importIconLightSource = loadIcon "import-light"
+
 /// Loads the four icons of the given name: dark and light, each in full and
 /// then dimmed.
 let private loadIconSet name =
@@ -218,6 +222,12 @@ let syncIcon model =
 let linearIcon model =
   if isBrightPrimaryText model then linearIconDarkSource
   else linearIconLightSource
+
+/// Returns the appropriate import icon based on the current theme mode and text
+/// color.
+let importIcon model =
+  if isBrightPrimaryText model then importIconDarkSource
+  else importIconLightSource
 
 /// Returns the one of the given four icons, dark and light each in full and
 /// dimmed, that suits the current theme mode and text color, dimmed unless it

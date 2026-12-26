@@ -295,6 +295,9 @@ type Model with
   member this.ExpandedSections =
     Model.getSelectedValue Set.empty (fun b -> b.ExpandedSections) this
 
+  member this.ImportList =
+    Model.getSelectedValue ImportListState.empty (fun b -> b.ImportList) this
+
   member this.WorkspacePanel =
     Model.getSelectedValue FunctionPanel (fun b -> b.WorkspacePanel) this
 

@@ -159,6 +159,12 @@ type MainWindow<'FnCtx, 'GlCtx>
       Update.selectWorkspacePanel model panel
     | ToggleSection address ->
       Update.toggleSection model address
+    | SetImportFilter text ->
+      Update.setImportFilter model text
+    | SelectImportRow row ->
+      Update.selectImportRow model row
+    | ToggleImportRow row ->
+      Update.toggleImportRow model row
     | SetSearchText(context, text) ->
       Update.setSearchText model context text
     | SelectSearchResult index ->

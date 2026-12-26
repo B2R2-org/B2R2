@@ -157,11 +157,7 @@ let onDoubleClick dispatch (e: TappedEventArgs) =
 
 let private listBoxView model dispatch =
   let filteredFunctions = filterFunctions model
-  let themeViewKey =
-    match model.ThemeMode with
-    | Builtin Dark -> "builtin-dark"
-    | Builtin Light -> "builtin-light"
-    | Custom(ThemeId themeId) -> $"custom-{themeId}"
+  let themeViewKey = ThemeMode.viewKey model.ThemeMode
   let selectedFunction =
     match Model.tryGetFocusedActiveTab model with
     | Some { Content = CFGContent(func, _) } ->

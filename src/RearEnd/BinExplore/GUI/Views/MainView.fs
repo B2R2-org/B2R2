@@ -61,6 +61,8 @@ let private cfgMenuIconView model = menuIconView IconAssets.cfgIcon model
 
 let private sectionMenuIconView model = menuIconView IconAssets.listIcon model
 
+let private importMenuIconView model = menuIconView IconAssets.importIcon model
+
 let private functionNavButtonView model dispatch =
   navButton
     model
@@ -76,6 +78,14 @@ let private sectionNavButtonView model dispatch =
     (sectionMenuIconView model)
     "Sections"
     (fun _ -> dispatch (SelectWorkspacePanel SectionPanel))
+
+let private importNavButtonView model dispatch =
+  navButton
+    model
+    (fun wp -> wp = ImportPanel)
+    (importMenuIconView model)
+    "Imports"
+    (fun _ -> dispatch (SelectWorkspacePanel ImportPanel))
 
 let private sideMenuSeparatorView model =
   Border.create [
@@ -101,6 +111,7 @@ let private sideMenuView model dispatch =
             StackPanel.children [
               functionNavButtonView model dispatch
               sectionNavButtonView model dispatch
+              importNavButtonView model dispatch
               sideMenuSeparatorView model
             ]
           ]

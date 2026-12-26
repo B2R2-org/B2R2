@@ -28,3 +28,4 @@ namespace B2R2.RearEnd.BinExplore.GUI
 type WorkspacePanel =
   | FunctionPanel
   | SectionPanel
+  | ImportPanel

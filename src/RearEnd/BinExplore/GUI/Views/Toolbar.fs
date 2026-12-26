@@ -201,31 +201,12 @@ module internal SearchBox = begin
       ]
     ]
 
-  let searchResultColor model isMatch =
-    if isMatch then model.Theme.Text.Highlight
-    else model.Theme.Search.Foreground
-
-  let searchResultFontWeight isMatch =
-    if isMatch then FontWeight.Bold else FontWeight.Regular
-
-  let searchResultInlines model query result =
-    let inlines = InlineCollection()
-    for isMatch, segment in StringUtils.splitByMatch query result do
-      let brush = Brush.Parse(searchResultColor model isMatch)
-      let weight = searchResultFontWeight isMatch
-      inlines.Add(Run(segment, Foreground = brush, FontWeight = weight))
-    AttrBuilder<TextBlock>.CreateProperty<InlineCollection>(
-      TextBlock.InlinesProperty,
-      inlines,
-      ValueNone
-    )
-
   let searchResultItemView model query result expanded =
     TextBlock.create [
       TextBlock.fontFamily model.Theme.Font.Monospace.FontFamily
       TextBlock.fontSize model.Theme.Font.Monospace.FontSize
       TextBlock.verticalAlignment VerticalAlignment.Center
-      searchResultInlines model query result
+      HighlightedText.inlines model model.Theme.Search.Foreground query result
       if expanded then TextBlock.textWrapping TextWrapping.Wrap
       else TextBlock.textTrimming TextTrimming.CharacterEllipsis
     ]

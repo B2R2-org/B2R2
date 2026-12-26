@@ -380,8 +380,30 @@ let private watchCrossReferencesCmd id (job: CrossReferenceJob) =
         report (CrossReferenceState.Failed e.Message)
     }))
 
+/// Gives each import of the given binary the references to it that have come
+/// so far, in the order of the instructions that make them.
+let private referToImports (binary: BinaryModel) =
+  let state = binary.CrossReferences
+  let referencesOf item =
+    ImportItem.addresses item
+    |> CrossReferenceItem.listAllToAny binary.FunctionsByAddress state
+    |> Array.sortBy (fun (_, xref) -> xref.Source)
+  let imports = binary.ImportList
+  { binary with
+      ImportList = ImportListState.withReferences referencesOf state imports }
+
+(* Only the count of the functions done differs between two states that come one
+   after the other in the middle of the collection. *)
 let private setCrossReferenceState id state model =
-  Model.mapBinary id (fun b -> { b with CrossReferences = state }) model
+  let set (binary: BinaryModel) =
+    let last = binary.CrossReferences
+    let binary = { binary with CrossReferences = state }
+    match last, state with
+    | CrossReferenceState.CallsReady(last, _, _),
+      CrossReferenceState.CallsReady(xrefs, _, _)
+      when Object.ReferenceEquals(last, xrefs) -> binary
+    | _ -> referToImports binary
+  Model.mapBinary id set model
 
 /// Starts collecting the cross references of the given binary in the
 /// background, unless it already has.
@@ -610,6 +632,7 @@ let private buildLoadedBinaryModel source model info =
       fns |> Array.map (FunctionItem.ofFunction file) |> List.ofArray
     { BinaryModel.withFunctions functionItems externalNames binary with
         Sections = sections
+        ImportList = ImportListState.create (ImportItem.ofFile file)
         Hexdump = Some hexdump
         StatusBarState = FileLoaded(info.Target.Path, formatOf info file) }
   | Error reason, _, _
@@ -2025,6 +2048,22 @@ let toggleSection model address =
     Model.mapSelectedBinary
       (fun b -> { b with ExpandedSections = toggle b.ExpandedSections }) model
   model, Cmd.none
+
+let private mapImportList update model =
+  let mapOf (binary: BinaryModel) =
+    { binary with ImportList = update binary.ImportList }
+  Model.mapSelectedBinary mapOf model, Cmd.none
+
+/// Shows only the imports whose names or libraries contain the given text.
+let setImportFilter model text =
+  mapImportList (ImportListState.filter text) model
+
+/// Selects the given row of the list of imports.
+let selectImportRow model row = mapImportList (ImportListState.select row) model
+
+/// Opens the library or the import of the given row, or closes it if it is
+/// open.
+let toggleImportRow model row = mapImportList (ImportListState.toggle row) model
 
 let selectWorkspacePanel model panel =
   let model =

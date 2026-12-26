@@ -94,6 +94,7 @@
     <Compile Include="GUI\MenuStyles.fs" />
     <Compile Include="GUI\FunctionItem.fs" />
     <Compile Include="GUI\SectionItem.fs" />
+    <Compile Include="GUI\ImportItem.fs" />
     <Compile Include="GUI\CFGViewState.fs" />
     <Compile Include="GUI\CFGSpatialIndex.fs" />
     <Compile Include="GUI\CFGRenderCache.fs" />
@@ -111,6 +112,7 @@
     <Compile Include="GUI\OffsetSnapshot.fs" />
     <Compile Include="GUI\StatusBarState.fs" />
     <Compile Include="GUI\CrossReferenceState.fs" />
+    <Compile Include="GUI\ImportListState.fs" />
     <Compile Include="GUI\ReferenceListState.fs" />
     <Compile Include="GUI\SearchResult.fs" />
     <Compile Include="GUI\GoToState.fs" />
@@ -130,6 +132,7 @@
     <Compile Include="GUI\InstructionComment.fs" />
     <Compile Include="GUI\Views\IconAssets.fs" />
     <Compile Include="GUI\Views\StringUtils.fs" />
+    <Compile Include="GUI\Views\HighlightedText.fs" />
     <Compile Include="GUI\Views\FileDrop.fs" />
     <Compile Include="GUI\Views\Welcome.fs" />
     <Compile Include="GUI\Views\MenuBar.fs" />
@@ -137,6 +140,7 @@
     <Compile Include="GUI\Views\FunctionList.fs" />
     <Compile Include="GUI\Views\HexOverview.fs" />
     <Compile Include="GUI\Views\SectionList.fs" />
+    <Compile Include="GUI\Views\ImportList.fs" />
     <Compile Include="GUI\Views\NavigationPanel.fs" />
     <Compile Include="GUI\Views\Toolbar.fs" />
     <Compile Include="GUI\Views\WorkspaceTabs.fs" />
