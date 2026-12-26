@@ -624,6 +624,31 @@ type BinaryBrewTests() =
     Assert.AreEqual<bool>(true, holdsX 0x10UL)
     Assert.AreEqual<bool>(true, holdsX 0x20UL)
 
+  /// Checks that a function builds again once the promotion of a fragment past
+  /// it tells where its range ends, though nothing else is left to build: f
+  /// jumps to x past g, and g jumps to y past x, which lies within the range
+  /// of g until x turns out a function.
+  [<TestMethod>]
+  member _.``A promoted function bounds the one before it``() =
+    let code =
+      [ "e80b000000" (* 0x00: main: call f *)
+        "e816000000" (* call g *)
+        "c3" (* ret *)
+        String.replicate 5 "cc" (* int3 *)
+        "e91b000000" (* 0x10: f: jmp x *)
+        String.replicate 11 "cc" (* int3 *)
+        "e91b000000" (* 0x20: g: jmp y *)
+        String.replicate 11 "cc" (* int3 *)
+        "8d4701" (* 0x30: x: lea eax,[rdi+1] *)
+        "c3" (* ret *)
+        String.replicate 12 "cc" (* int3 *)
+        "8d4702" (* 0x40: y: lea eax,[rdi+2] *)
+        "c3" ] (* ret *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let expected = [| 0x0UL; 0x10UL; 0x20UL; 0x30UL; 0x40UL |]
+    CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
+
   /// Checks that a constant that a function loads back from its frame into a
   /// register that its caller keeps tells nothing of the convention: the
   /// data flow does not see every save, as __SEH_prolog4 of MSVC saves the

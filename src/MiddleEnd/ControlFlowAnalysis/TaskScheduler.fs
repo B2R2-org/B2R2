@@ -1075,26 +1075,30 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       false
 
   /// Promotes the fragments that turn out functions once the recovery has
-  /// nothing more to build, telling whether it promoted any. The functions
-  /// that it promotes change what the identification tells of the code that
-  /// goes on into them, which no builder state tells.
-  let promoteFragments () =
+  /// nothing more to build, telling whether that leaves anything to build.
+  /// The functions that it promotes change what the identification tells of
+  /// the code that goes on into them, and bound the functions before them,
+  /// neither of which any builder state tells, so the identification reads
+  /// them, which may lead to more functions to build, and the functions that
+  /// they bound build again. Where that leaves nothing to build, the
+  /// promotion runs once more, as the ranges that the evidence reads end at
+  /// the new functions by now.
+  let rec promoteFragments () =
     if Array.isEmpty (FragmentPromotion(builders).Run()) then
       false
     else
       noteGuessChange ()
-      true
+      resumeIdentifying () || rebuildRevised () || promoteFragments ()
 
   /// Builds the functions that turn up once every builder is done, or ends the
-  /// recovery when none does. Once nothing more turns up, the promotion of
-  /// fragments runs, and the identification reads the functions that it
-  /// promotes, which may lead to more functions to build.
+  /// recovery when none does, once the promotion of fragments has run, and
+  /// that leaves nothing to build either.
   let buildMoreOrTerminate () =
     match findMoreCandidates () with
     | [||] ->
       if isIdentifying && stopIdentifying () then ()
       elif not isIdentifying && resumeIdentifying () then ()
-      elif promoteFragments () && resumeIdentifying () then ()
+      elif promoteFragments () then ()
       else terminateWorkers ()
     | nextCandidates ->
       startBuilding nextCandidates |> ignore
