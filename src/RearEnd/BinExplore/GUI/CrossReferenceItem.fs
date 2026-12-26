@@ -25,6 +25,7 @@
 namespace B2R2.RearEnd.BinExplore.GUI
 
 open System
+open System.Collections.Generic
 open System.Globalization
 open B2R2
 open B2R2.FrontEnd.BinLifter
@@ -67,16 +68,17 @@ module CrossReferenceItem =
   /// Merges the data references among the given ones whose ends, which the
   /// given function returns, are the same, each with the mark of how they
   /// access the memory. A call or a jump stays on its own, without a mark,
-  /// before them.
+  /// before them. One that goes through a slot, as that of an import does,
+  /// reads the slot to do so, and the read is left out as a part of it.
   let private merge endOf (xrefs: CrossReference[]) =
-    let controls =
-      xrefs |> Array.filter isControl |> Array.map (fun xref -> xref, None)
+    let controls = Array.filter isControl xrefs
+    let controlEnds = controls |> Array.map endOf |> HashSet
     let accesses =
       xrefs
-      |> Array.filter (isControl >> not)
+      |> Array.filter (fun xref -> not (controlEnds.Contains(endOf xref)))
       |> Array.groupBy endOf
       |> Array.map (fun (_, group) -> group[0], Some(accessMark group))
-    Array.append controls accesses
+    Array.append (controls |> Array.map (fun xref -> xref, None)) accesses
 
   let private sourceOf (xref: CrossReference) = xref.Source
 
@@ -283,10 +285,9 @@ module CrossReferenceItem =
   /// instruction refers, or else back to the one reference to it, if that is
   /// the only one.
   let tryDefaultDestination (xrefs: CrossReferences) addr =
-    match tryPrimaryReference xrefs addr, xrefs.To(addr) with
-    | Some xref, _ -> Some xref.Target
-    | None, [| xref |] -> Some xref.Source
-    | None, _ -> None
+    match tryPrimaryReference xrefs addr with
+    | Some xref -> Some xref.Target
+    | None -> trySoleSource xrefs addr
 
   let private tryParseHex (text: string) =
     let style = NumberStyles.HexNumber
