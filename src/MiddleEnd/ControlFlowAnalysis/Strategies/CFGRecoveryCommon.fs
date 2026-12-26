@@ -1917,9 +1917,15 @@ module internal CFGRecoveryCommon =
   /// entry that sends the jump to what the function by now takes for a hole
   /// rebuilds it too, as the function took in the code there before it learned
   /// that the next function starts there, and so does one that leads to where
-  /// a function starts.
-  let checkOverlap (ctx: CFGBuildingContext<_, _>) cfgRec rules postAnalysis =
-    let nextFn = ctx.ManagerChannel.GetNextFunctionAddress ctx.FunctionAddress
+  /// a function starts. Right before it finalizes the recovery, it lets the
+  /// given function note what it keeps of the code, given where the next
+  /// function starts, which a rebuilt function notes anew.
+  let checkOverlap ctx cfgRec rules postAnalysis note =
+    let fnAddr = (ctx: CFGBuildingContext<_, _>).FunctionAddress
+    let nextFn = ctx.ManagerChannel.GetNextFunctionAddress fnAddr
+    let finalize () =
+      note nextFn
+      finalizeRecovery ctx cfgRec rules postAnalysis
     match ctx.FindOverlap nextFn with
     | Some v ->
       let v = blameOverlap ctx v
@@ -1934,15 +1940,14 @@ module internal CFGRecoveryCommon =
       | Some entry when firstLeadsToFunction ctx v entry ->
         StopAndReload
       | Some(tblAddr, idx) ->
-        let fnAddr = ctx.FunctionAddress
         ctx.JumpTableChannel.NotifyBogusEntry(fnAddr, tblAddr, idx)
         |> function
           | true -> StopAndReload
-          | false -> finalizeRecovery ctx cfgRec rules postAnalysis
+          | false -> finalize ()
       | None ->
-        finalizeRecovery ctx cfgRec rules postAnalysis
+        finalize ()
     | _ ->
-      finalizeRecovery ctx cfgRec rules postAnalysis
+      finalize ()
 
   /// Checks if a block that the function of the given context has built lies
   /// past where the given next function starts, within its old range, which
@@ -2068,17 +2073,6 @@ module internal CFGRecoveryCommon =
   let callsEntryAsTail ctx rules (jmp, callee) =
     isFuncEntryPoint ctx callee && judgeJump ctx rules (jmp, callee) = TailCall
 
-  /// Returns the blocks that the function of the given context has built
-  /// within its range, up to the given next function, in the order of their
-  /// addresses.
-  let getBlocksWithin (ctx: CFGBuildingContext<_, _>) next =
-    ctx.CFG.Vertices
-    |> Array.filter (fun v ->
-      let bbl = v.VData.Internals
-      let addr = bbl.PPoint.Address
-      not bbl.IsAbstract && addr >= ctx.FunctionAddress && addr < next)
-    |> Array.sortBy (fun v -> v.VData.Internals.PPoint.Address)
-
   /// Returns the data amid code that the function of the given context reads:
   /// its jump tables, and what the rules find it reads.
   let findFill (rules: ICFGRecoveryRules<_, _>) ctx =
@@ -2142,31 +2136,34 @@ module internal CFGRecoveryCommon =
     |> List.rev
     |> List.toArray
 
-  /// Finds the ranges of the blocks of the function of the given context that
-  /// lie out of its range, which ends at the given limit: the code that it
+  /// Returns the blocks that the function of the given context has built
+  /// within its range, which ends at the given limit, in the order of their
+  /// addresses, and the ranges of those that lie out of it: the code that it
   /// jumps to where no function starts, which it builds as its own.
-  let findCodeOutOfRange (ctx: CFGBuildingContext<_, _>) limit =
-    ctx.CFG.Vertices
-    |> Array.choose (fun v ->
+  let partitionBlocks (ctx: CFGBuildingContext<_, _>) limit =
+    let within = List<IVertex<LowUIRBasicBlock>>()
+    let outOfRange = List<AddrRange>()
+    for v in ctx.CFG.Vertices do
       let bbl = v.VData.Internals
       let addr = bbl.Range.Min
-      let isOut = addr < ctx.FunctionAddress || addr >= limit
-      if not bbl.IsAbstract && isOut then
-        Some(AddrRange.create addr (codeEndOf v - 1UL))
-      else
-        None)
+      if bbl.IsAbstract then ()
+      elif addr >= ctx.FunctionAddress && addr < limit then within.Add v
+      else outOfRange.Add(AddrRange.create addr (codeEndOf v - 1UL))
+    within.Sort(fun v w ->
+      compare v.VData.Internals.PPoint.Address w.VData.Internals.PPoint.Address)
+    struct (within.ToArray(), outOfRange.ToArray())
 
   /// Measures the code of the function of the given context as it has been
-  /// built through, as Fragments keeps: the pieces of its code within its
-  /// range past the first, and the blocks out of its range.
-  let measureCode (ctx: CFGBuildingContext<_, _>) rules =
-    let next = ctx.ManagerChannel.GetNextFunctionAddress ctx.FunctionAddress
+  /// built through, as Fragments keeps, given where the next function starts:
+  /// the pieces of its code within its range past the first, and the blocks
+  /// out of its range.
+  let measureCode (ctx: CFGBuildingContext<_, _>) rules next =
     let limit = Option.defaultValue System.UInt64.MaxValue next
-    let fill = findFill rules ctx
-    let pieces = getBlocksWithin ctx limit |> findPieces rules ctx fill
+    let struct (within, outOfRange) = partitionBlocks ctx limit
+    let pieces = findPieces rules ctx (findFill rules ctx) within
     let pastHoles =
       pieces[1..] |> Array.map (fun (lo, hi) -> AddrRange.create lo (hi - 1UL))
-    ctx.Fragments <- Array.append pastHoles (findCodeOutOfRange ctx limit)
+    ctx.Fragments <- Array.append pastHoles outOfRange
 
   /// Checks if the statement at the given program point stores what the stack
   /// pointer holds as the function of the given context enters.
@@ -2334,14 +2331,15 @@ module internal CFGRecoveryCommon =
     | _ ->
       AST.updateRegsUses rset e
 
-  /// Returns the registers whose values the given statement reads, but for a
-  /// register that it stores as it is, which the store saves, a register that
-  /// it copies to itself, of which it reads nothing, what it cancels out, as
+  /// Collects in the given set, cleared first, the registers whose values the
+  /// given statement reads, but for a register that it stores as it is, which
+  /// the store saves, a register that it copies to itself, of which it reads
+  /// nothing, what it cancels out, as
   /// cancelsOut tells, a register that it picks by its number, as
   /// updateReadRegisters tells, and the bits of a register that it keeps as
   /// it writes part of it, as stripKeptBits tells.
-  let collectReadRegisters stmt =
-    let rset = Collections.RegisterSet()
+  let collectReadRegistersInto (rset: Collections.RegisterSet) stmt =
+    rset.Clear()
     match stmt with
     | Put(Dst = Var(RegisterID = dst); Src = Var(RegisterID = src))
       when dst = src ->
@@ -2366,6 +2364,12 @@ module internal CFGRecoveryCommon =
       updateReadRegisters rset f
     | _ ->
       ()
+
+  /// Returns the registers whose values the given statement reads, as
+  /// collectReadRegistersInto collects them.
+  let collectReadRegisters stmt =
+    let rset = Collections.RegisterSet()
+    collectReadRegistersInto rset stmt
     rset
 
   /// Checks if the use of the given register at the given program point of
@@ -2375,6 +2379,200 @@ module internal CFGRecoveryCommon =
     match ctx.CP.State.TryFindReachingDef vp with
     | Some def -> def.ProgramPoint.IsFake
     | None -> false
+
+  /// How many buckets of 64 bits the sets of registers that the definitions
+  /// of code track take: as many registers as a RegisterSet holds by default.
+  let [<Literal>] RegisterBuckets = 16
+
+  /// Marks the given register in the given bits.
+  let markRegister (bits: int64[]) (rid: RegisterID) =
+    let idx = int rid
+    bits[idx >>> 6] <- bits[idx >>> 6] ||| (1L <<< (idx &&& 63))
+
+  /// Checks if the given bits mark the given register.
+  let isMarked (bits: int64[]) (rid: RegisterID) =
+    let idx = int rid
+    bits[idx >>> 6] &&& (1L <<< (idx &&& 63)) <> 0L
+
+  /// Marks in the given bits what the other bits mark, telling whether that
+  /// changed them.
+  let markAll (bits: int64[]) (others: int64[]) =
+    let mutable changed = false
+    for i = 0 to bits.Length - 1 do
+      let merged = bits[i] ||| others[i]
+      if merged <> bits[i] then
+        bits[i] <- merged
+        changed <- true
+      else
+        ()
+    changed
+
+  /// Marks the registers that the statements of the given vertex of the code
+  /// of the given context define.
+  let findDefinedIn (ctx: CFGBuildingContext<_, _>) v =
+    let bits = Array.zeroCreate RegisterBuckets
+    for stmt, _ in ctx.CP.State.GetStmtInfos v do
+      match stmt with
+      | Put(Dst = Var(RegisterID = rid)) -> markRegister bits rid
+      | _ -> ()
+    bits
+
+  /// Returns the block whose conditional jump alone leads into the given vertex
+  /// of the code of the given context, past which the data flow refines what
+  /// the registers that the condition compares hold, if any: the only way
+  /// into the vertex, which starts a block, is an edge of that jump, and the
+  /// block has two ways out.
+  let tryGetRefiningBlock (ctx: CFGBuildingContext<_, _>) v =
+    let g = ctx.CFG
+    match g.GetPredEdges v with
+    | [| e |] when e.First <> v
+                   && (g.GetSuccs e.First).Length = 2
+                   && (v: IVertex<LowUIRBasicBlock>).VData.Internals.PPoint
+                       .Position = 0 ->
+      match e.Label, Array.tryLast (ctx.CP.State.GetStmtInfos e.First) with
+      | (InterCJmpTrueEdge | InterCJmpFalseEdge), Some(InterCJmp _, _) ->
+        Some e.First
+      | _ ->
+        None
+    | _ ->
+      None
+
+  /// Marks every register that the given statement names in what it reads.
+  let markNamedRegisters bits stmt =
+    let rset = Collections.RegisterSet()
+    match stmt with
+    | Put(Src = e) | Jmp(Target = e) | InterJmp(Target = e) ->
+      AST.updateRegsUses rset e
+    | Store(Addr = addr; Value = value) ->
+      AST.updateRegsUses rset addr
+      AST.updateRegsUses rset value
+    | CJmp(Cond = cond; TrueTarget = t; FalseTarget = f)
+    | InterCJmp(Cond = cond; TrueTarget = t; FalseTarget = f) ->
+      AST.updateRegsUses rset cond
+      AST.updateRegsUses rset t
+      AST.updateRegsUses rset f
+    | _ ->
+      ()
+    rset.Iterate(fun idx -> markRegister bits (RegisterID.create idx))
+
+  /// Marks the registers that the data flow may refine on entry to the given
+  /// vertex of the code of the given context, if a conditional jump alone
+  /// leads into it, as tryGetRefiningBlock tells: the data flow
+  /// refines what two registers that the condition compares for equality
+  /// hold past it, as if it defined them anew there, which are among those
+  /// that the block names.
+  let findRefinedOnEntry (ctx: CFGBuildingContext<_, _>) v =
+    let bits = Array.zeroCreate RegisterBuckets
+    match tryGetRefiningBlock ctx v with
+    | Some block ->
+      for stmt, _ in ctx.CP.State.GetStmtInfos block do
+        markNamedRegisters bits stmt
+    | None ->
+      ()
+    bits
+
+  /// Finds the registers that the code of the given context may have defined
+  /// on entry to each vertex that it reaches from its roots: those that a way
+  /// from a root defines, as findDefinedIn tells of each vertex on the way,
+  /// joined where ways meet, and, if the given flag says so, those that the
+  /// data flow may refine on entry to the vertex, as findRefinedOnEntry tells.
+  let findDefinedOnEntry (ctx: CFGBuildingContext<_, _>) withRefinements =
+    let cfg = ctx.CFG
+    let defined = Dictionary<IVertex<LowUIRBasicBlock>, int64[]>()
+    let definedIn v =
+      match defined.TryGetValue v with
+      | true, bits ->
+        bits
+      | false, _ ->
+        let bits = findDefinedIn ctx v
+        defined[v] <- bits
+        bits
+    let onEntry = Dictionary<IVertex<LowUIRBasicBlock>, int64[]>()
+    let pending = Queue<IVertex<LowUIRBasicBlock>>()
+    for root in cfg.Roots do
+      onEntry[root] <- Array.zeroCreate RegisterBuckets
+      pending.Enqueue root
+    while pending.Count > 0 do
+      let v = pending.Dequeue()
+      if withRefinements then
+        markAll onEntry[v] (findRefinedOnEntry ctx v) |> ignore
+      else
+        ()
+      let onExit = Array.copy onEntry[v]
+      markAll onExit (definedIn v) |> ignore
+      for succ in cfg.GetSuccs v do
+        match onEntry.TryGetValue succ with
+        | true, bits ->
+          if markAll bits onExit then pending.Enqueue succ else ()
+        | false, _ ->
+          onEntry[succ] <- Array.copy onExit
+          pending.Enqueue succ
+    onEntry
+
+  /// Checks if the given statement jumps within its instruction, which may
+  /// lead back to the statements of its block before it.
+  let jumpsWithinInstruction stmt =
+    match stmt with
+    | Jmp _ | CJmp _ -> true
+    | _ -> false
+
+  /// Checks if a statement of the given vertex of the code of the given
+  /// context before the given program point defines the given register, or a
+  /// statement of the instruction at the point does, if the instruction jumps
+  /// within itself, which may run its statements in any order.
+  let isDefinedBefore (ctx: CFGBuildingContext<_, _>) v (pp: ProgramPoint) rid =
+    let defines stmt =
+      match stmt with
+      | Put(Dst = Var(RegisterID = r)) -> r = rid
+      | _ -> false
+    let mutable isBefore = true
+    let mutable definedBefore = false
+    let mutable jumpsWithin = false
+    let mutable definedWithin = false
+    for stmt, at in ctx.CP.State.GetStmtInfos v do
+      if at = pp then isBefore <- false else ()
+      if isBefore && defines stmt then definedBefore <- true else ()
+      if at.Address = pp.Address then
+        jumpsWithin <- jumpsWithin || jumpsWithinInstruction stmt
+        definedWithin <- definedWithin || defines stmt
+      else
+        ()
+    definedBefore || (jumpsWithin && definedWithin)
+
+  /// Returns the check of whether the use of a register at a program point of
+  /// the code of the given context reads what the register held on entry, as
+  /// the given definitions on entry to each vertex tell: no way from a root
+  /// to the use defines the register, as findDefinedOnEntry and
+  /// isDefinedBefore tell, and a use that no root leads to reads nothing.
+  let checkEntryValueReads (ctx: CFGBuildingContext<_, _>) onEntry =
+    let onEntry: Dictionary<IVertex<LowUIRBasicBlock>, int64[]> = onEntry
+    fun pp rid ->
+      match ctx.CP.State.StmtOfBBLs.TryGetValue pp with
+      | true, (_, v) ->
+        match onEntry.TryGetValue v with
+        | true, bits ->
+          not (isMarked bits rid) && not (isDefinedBefore ctx v pp rid)
+        | false, _ ->
+          false
+      | false, _ ->
+        false
+
+  /// Tells whether the given check of the statements of the code of the
+  /// given context holds where the use of a register reads what it held on
+  /// entry, as readsEntryValueOf tells, asking the data flow only where the
+  /// definitions of the code leave that open: where no use reads what it held
+  /// on entry by the given definitions on entry to each vertex, which no
+  /// refinement of the data flow defines, the check fails, and where one
+  /// does, even as every register that a condition may refine is defined, it
+  /// holds, as checkEntryValueReads tells.
+  let holdsForEntryValueReads (ctx: CFGBuildingContext<_, _>) onEntry check =
+    if not (check (checkEntryValueReads ctx onEntry)) then
+      false
+    elif check (checkEntryValueReads ctx (findDefinedOnEntry ctx true)) then
+      true
+    else
+      (ctx.CP :> IDataFlowComputable<_, _, _>).Compute ctx.CFG |> ignore
+      check (readsEntryValueOf ctx)
 
   /// Returns the registers that the given statements of an instruction store
   /// as they are, directly or by way of a temporary that holds a copy of
@@ -2396,31 +2594,44 @@ module internal CFGRecoveryCommon =
         ()
     saved
 
-  /// Checks if the given statements of an instruction of the code of the given
-  /// context read what one of the given registers held on entry other than to
-  /// save it, as collectReadRegisters tells: the instruction that saves a
-  /// register, as findSavedRegisters tells, reads it to save it.
-  let readsKeptRegisterIn ctx kept stmts =
-    let saved = findSavedRegisters stmts
-    stmts
-    |> Array.exists (fun (stmt, pp) ->
-      let rset = collectReadRegisters stmt
-      kept
-      |> Set.exists (fun rid ->
-        not (saved.Contains rid)
-        && rset.Contains(int rid)
-        && readsEntryValueOf ctx pp rid))
+  /// Checks if the given statements of an instruction read one of the given
+  /// registers other than to save it, as collectReadRegistersInto tells,
+  /// collecting into the given set, where the given predicate tells of the
+  /// register at the program point of the read that it holds there what it
+  /// held on entry: the instruction that saves a register, as
+  /// findSavedRegisters tells, reads it to save it.
+  let readsKeptRegisterIn rset readsEntryValue kept stmts =
+    let readsAny (stmt, _) =
+      collectReadRegistersInto rset stmt
+      kept |> Set.exists (fun (rid: RegisterID) -> rset.Contains(int rid))
+    if stmts |> Array.exists readsAny then
+      let saved = findSavedRegisters stmts
+      stmts
+      |> Array.exists (fun (stmt, pp) ->
+        collectReadRegistersInto rset stmt
+        kept
+        |> Set.exists (fun rid ->
+          not (saved.Contains rid)
+          && rset.Contains(int rid)
+          && readsEntryValue pp rid))
+    else
+      false
 
-  /// Checks if the code of the given context reads what one of the given
-  /// registers held on entry other than to save it, as readsKeptRegisterIn
-  /// tells of each of its instructions.
-  let readsKeptRegister (ctx: CFGBuildingContext<_, _>) kept =
-    ctx.CFG.Vertices
-    |> Array.exists (fun v ->
-      not v.VData.Internals.IsAbstract
-      && ctx.CP.State.GetStmtInfos v
-         |> Array.groupBy (fun (_, pp) -> pp.Address)
-         |> Array.exists (snd >> readsKeptRegisterIn ctx kept))
+  /// Returns the statements of the code of the given context, by instruction,
+  /// which an instruction that jumps within itself does not split.
+  let collectInstructionStatements (ctx: CFGBuildingContext<_, _>) v =
+    ctx.CP.State.GetStmtInfos v
+    |> Array.groupBy (fun (_, pp: ProgramPoint) -> pp.Address)
+    |> Array.map snd
+
+  /// Checks if the given statements of code, by block and by instruction,
+  /// read one of the given registers other than to save it, as
+  /// readsKeptRegisterIn tells of each instruction, collecting into the given
+  /// set, where the given predicate tells that the register holds what it
+  /// held on entry.
+  let readsKeptRegisterBy rset readsEntryValue blocks kept =
+    let readsIn = readsKeptRegisterIn rset readsEntryValue kept
+    blocks |> Array.exists (Array.exists readsIn)
 
   /// Checks if the given expression reads memory, directly or by way of the
   /// temporaries that the instruction that it belongs to puts it in, as the
@@ -2479,12 +2690,53 @@ module internal CFGRecoveryCommon =
     | None ->
       false
 
+  /// Returns the statements of the last of the given instructions that puts a
+  /// value in the given register, along with the program point of the
+  /// statement that puts it, if any does.
+  let tryFindLastPut (instructions: (Stmt * ProgramPoint)[][]) rid =
+    let mutable found = None
+    for stmts in instructions do
+      for stmt, pp in stmts do
+        match stmt with
+        | Put(Dst = Var(RegisterID = r)) when r = rid ->
+          found <- Some(stmts, pp)
+        | _ ->
+          ()
+    found
+
+  /// Checks if the code of the given context may return with one of the given
+  /// registers holding a constant that it computes, as
+  /// returnsChangedKeptRegister looks for, as the given definitions on entry
+  /// to each vertex tell: at a return on no condition, the last instruction of
+  /// its block that puts a value in the register computes the value rather
+  /// than loads it, as computesAt tells, or, where none puts any, a way into
+  /// the block defines the register.
+  let mayReturnComputedConstant (ctx: CFGBuildingContext<_, _>) onEntry kept =
+    let onEntry: Dictionary<IVertex<LowUIRBasicBlock>, int64[]> = onEntry
+    let mayHoldComputed v instructions rid =
+      match tryFindLastPut instructions rid with
+      | Some(stmts, pp) ->
+        computesAt stmts pp
+      | None ->
+        match onEntry.TryGetValue v with
+        | true, bits -> isMarked bits rid
+        | false, _ -> false
+    ctx.CFG.Vertices
+    |> Array.exists (fun v ->
+      let bbl = v.VData.Internals
+      not bbl.IsAbstract
+      && bbl.LastInstruction.IsRET
+      && not bbl.LastInstruction.IsCondBranch
+      && (let instructions = collectInstructionStatements ctx v
+          kept |> Set.exists (mayHoldComputed v instructions)))
+
   /// Checks if the code of the given context returns with one of the given
   /// registers holding a constant that the code put there, at any return that
   /// it reaches, as holdsComputedConstant tells. A conditional return counts
   /// for none, as the way past it, which the block ends with as well, keeps
   /// what the return restores.
   let returnsChangedKeptRegister (ctx: CFGBuildingContext<_, _>) kept =
+    (ctx.CP :> IDataFlowComputable<_, _, _>).Compute ctx.CFG |> ignore
     let blocks =
       ctx.CFG.Vertices
       |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
@@ -2502,12 +2754,22 @@ module internal CFGRecoveryCommon =
 
   /// Checks if the code of the given context breaks the calling convention as
   /// no function does: it reads what a register that the callers of a
-  /// function keep held on entry other than to save it, or it returns with
-  /// such a register holding a constant that it put there.
+  /// function keep held on entry other than to save it, as
+  /// holdsForEntryValueReads tells, or it returns with such a register
+  /// holding a constant that it put there, which the data flow tells only
+  /// where the code may do it, as mayReturnComputedConstant tells.
   let breaksCallingConvention (ctx: CFGBuildingContext<_, _>) =
     let kept = findUnknownKeptRegisters ctx
-    (ctx.CP :> IDataFlowComputable<_, _, _>).Compute ctx.CFG |> ignore
-    readsKeptRegister ctx kept || returnsChangedKeptRegister ctx kept
+    let onEntry = findDefinedOnEntry ctx false
+    let blocks =
+      ctx.CFG.Vertices
+      |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+      |> Array.map (collectInstructionStatements ctx)
+    let rset = Collections.RegisterSet()
+    let readsKept check = readsKeptRegisterBy rset check blocks kept
+    holdsForEntryValueReads ctx onEntry readsKept
+    || (mayReturnComputedConstant ctx onEntry kept
+        && returnsChangedKeptRegister ctx kept)
 
   /// Returns the registers that pass arguments to a function, as the calling
   /// convention of the binary of the given context tells.
@@ -2531,7 +2793,7 @@ module internal CFGRecoveryCommon =
   /// same wherever the code runs, such as a global pointer, as the given
   /// provider tells. The stack pointer counts, as a return reads where it
   /// points on entry, as the link register counts, which another reads.
-  let readsIncomingValue ctx assumed (stmt, pp) =
+  let readsIncomingValue ctx assumed readsEntryValue (stmt, pp) =
     let hdl = (ctx: CFGBuildingContext<_, _>).BinHandle
     let sp = LowUIRAddress.initialValue hdl
     let isAssumed rid =
@@ -2540,9 +2802,18 @@ module internal CFGRecoveryCommon =
     let mutable reads = false
     (collectReadRegisters stmt).Iterate(fun idx ->
       let rid = RegisterID.create idx
-      if not (isAssumed rid) && readsEntryValueOf ctx pp rid then reads <- true
+      if not (isAssumed rid) && readsEntryValue pp rid then reads <- true
       else ())
     reads
+
+  /// Checks if none of the given statements of the code of the given context
+  /// reads what the code got on entry, as readsIncomingValue tells, as
+  /// holdsForEntryValueReads tells of the values.
+  let readsNoIncomingValue ctx assumed stmts =
+    let readsIncoming check =
+      stmts |> Array.exists (readsIncomingValue ctx assumed check)
+    let onEntry = findDefinedOnEntry ctx false
+    not (holdsForEntryValueReads ctx onEntry readsIncoming)
 
   /// Checks if the given vertex is a block of code rather than an abstract
   /// vertex of a callee.
@@ -2574,8 +2845,8 @@ module internal CFGRecoveryCommon =
   /// the target of the indirect jump that ends the last, as buildsOnlyTarget
   /// tells, putting nothing in a register that passes an argument or that the
   /// callers of a function keep, out of nothing that the code got on entry,
-  /// as readsIncomingValue tells, so that the jump is no return, which goes on
-  /// only to functions, as far as the recovery resolves the jump at all.
+  /// as readsNoIncomingValue tells, so that the jump is no return, which goes
+  /// on only to functions, as far as the recovery resolves the jump at all.
   let isTrampoline (ctx: CFGBuildingContext<_, _>) =
     match tryGetBlockChain ctx with
     | Some chain ->
@@ -2589,7 +2860,7 @@ module internal CFGRecoveryCommon =
         chain |> List.toArray |> Array.collect ctx.CP.State.GetStmtInfos
       last.VData.Internals.LastInstruction.IsIndirectBranch
       && stmts |> Array.forall (fst >> buildsOnlyTarget forbidden)
-      && not (stmts |> Array.exists (readsIncomingValue ctx assumed))
+      && readsNoIncomingValue ctx assumed stmts
     | None ->
       false
 
@@ -2617,9 +2888,9 @@ module internal CFGRecoveryCommon =
     elif cutsAtNextEntry ctx then
       StopAndReload
     else
-      measureCode ctx rules
-      noteWhatPromotionReads ctx
-      checkOverlap ctx cfgRec rules postAnalysis
+      checkOverlap ctx cfgRec rules postAnalysis (fun next ->
+        measureCode ctx rules next
+        noteWhatPromotionReads ctx)
 
   let onCyclicDependency (deps: (Addr * ICFGBuildable<_, _>)[]) =
     let sorted = deps |> Array.sortBy fst
