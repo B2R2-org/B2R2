@@ -177,6 +177,8 @@ type MainWindow<'FnCtx, 'GlCtx>
       Update.updateStatusMsg model msg
     | ClearStatusMsg ->
       Update.clearStatusMsg model
+    | ExpireStatusMsg messageID ->
+      Update.expireStatusMsg model messageID
     | UpdateStatusOffsetCtx(sOff, eOff, sects) ->
       Update.updateStatusOffsetCtx model sOff eOff sects
     | ExitApplication ->

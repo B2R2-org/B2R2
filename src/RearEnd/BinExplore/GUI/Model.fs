@@ -75,7 +75,7 @@ type Model =
     /// Window over the views that goes to what the user types, if open.
     GoTo: GoToState option
     /// Transient status message overriding the selected binary's status.
-    StatusMessage: string option
+    StatusMessage: StatusMessage option
     /// State of the search box in the toolbar.
     SearchBox: SearchState }
 
@@ -323,8 +323,8 @@ type Model with
 
   member this.StatusBarState =
     match this.StatusMessage with
-    | Some message ->
-      MessageOnly message
+    | Some status ->
+      MessageOnly status.Message
     | None ->
       match this.SelectedBinary with
       | Some { LinearError = Some reason } -> MessageOnly reason

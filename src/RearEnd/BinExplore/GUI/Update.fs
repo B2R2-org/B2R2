@@ -44,6 +44,19 @@ let private dispatchOnUi dispatch msg =
 
 let private cmdOfSub sub: Cmd<Message> = [ sub ]
 
+/// How many seconds the status bar shows a message.
+let [<Literal>] private StatusMessageSeconds = 5.0
+
+/// Shows the given message in the status bar for a while, after which the bar
+/// goes back to the information of the loaded binary.
+let private tellStatus (model: Model) message =
+  let status = { MessageID = Guid.NewGuid(); Message = message }
+  let expireLater dispatch =
+    let expire () = dispatch (ExpireStatusMsg status.MessageID)
+    let duration = TimeSpan.FromSeconds StatusMessageSeconds
+    DispatcherTimer.RunOnce(expire, duration) |> ignore
+  { model with StatusMessage = Some status }, cmdOfSub expireLater
+
 let private getBinarySource (arbiter: Arbiter<_, _>) (model: Model) =
   match model.SelectedBinaryID with
   | Some id ->
@@ -1346,8 +1359,7 @@ let openLinearViewAt arbiter (model: Model) addr =
     | None ->
       setLinearFocusOffset (Some offset) model, cmd
   | None ->
-    let message = noBytesMessage (getBinarySource arbiter model) addr
-    { model with StatusMessage = Some message }, Cmd.none
+    noBytesMessage (getBinarySource arbiter model) addr |> tellStatus model
 
 let updateHexdump arbiter (model: Model) msg =
   match msg with
@@ -1990,11 +2002,13 @@ let stepSearch update (model: Model) forward =
     match tryFindSearchStep model search forward with
     | Some(result, wrapped) ->
       let model, cmd = goToSearchResult update model result.Target
-      let message = if wrapped then Some(wrapMessage forward) else None
-      { model with StatusMessage = message }, cmd
+      if wrapped then
+        let model, statusCmd = tellStatus model (wrapMessage forward)
+        model, Cmd.batch [ cmd; statusCmd ]
+      else
+        { model with StatusMessage = None }, cmd
     | None ->
-      let message = $"No match for \"{search.Query.Trim()}\""
-      { model with StatusMessage = Some message }, Cmd.none
+      tellStatus model $"No match for \"{search.Query.Trim()}\""
 
 let closeSearch (model: Model) =
   let search = { model.SearchBox with IsOpen = false; SelectedIndex = -1 }
@@ -2481,9 +2495,6 @@ let private tryFocusedTab (model: Model) =
 let private isUnderWindow (model: Model) =
   model.ReferenceList.IsSome || model.GoTo.IsSome
 
-let private tellStatus (model: Model) message =
-  { model with StatusMessage = Some message }, Cmd.none
-
 /// Follows what the token selected in the focused view refers to, along the
 /// given update, as a double click on it does. The given function returns the
 /// provider of the context of the tokens of a binary.
@@ -2896,11 +2907,17 @@ let updateCFG arbiter (model: Model) msg =
   | ChangeKind kind -> changeCFGKind arbiter model kind
   | ToggleMinimap(tabID, activate) -> toggleMinimap model tabID activate
 
-let updateStatusMsg (model: Model) msg =
-  { model with StatusMessage = Some msg }, Cmd.none
+let updateStatusMsg model msg = tellStatus model msg
 
 let clearStatusMsg (model: Model) =
   { model with StatusMessage = None }, Cmd.none
+
+/// Drops the status message of the given identity, whose time is up. Another
+/// one that has taken its place stays until its own time is up.
+let expireStatusMsg (model: Model) messageID =
+  match model.StatusMessage with
+  | Some status when status.MessageID = messageID -> clearStatusMsg model
+  | _ -> model, Cmd.none
 
 let updateStatusOffsetCtx (model: Model) sOff eOff sections =
   let selection = Some(mkOffsetRangeInfo sOff eOff sections)

@@ -180,11 +180,14 @@ type Message =
   | ClearSearch
   /// Message to enable or disable CFG-to-views synchronization.
   | SetSyncEnabled of bool
-  /// Message to update the status message in the status bar.
+  /// Message to show the given status message in the status bar for a while.
   | UpdateStatusMsg of string
   /// Message to drop the current status message, restoring the status bar to
   /// the information of the loaded binary.
   | ClearStatusMsg
+  /// Message to drop the status message of the given identity, whose time is
+  /// up, unless another one has taken its place.
+  | ExpireStatusMsg of messageID: System.Guid
   /// Message to update the file offset context (range and section) shown in the
   /// status bar.
   | UpdateStatusOffsetCtx of sOff: uint32 * eOff: uint32 * sects: string list
