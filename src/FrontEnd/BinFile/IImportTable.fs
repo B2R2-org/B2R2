@@ -38,7 +38,8 @@ type IImportTable =
   /// Returns an array of all the imported symbols from the binary.
   /// </summary>
   /// <returns>
-  /// An array of imports, e.g., PLT entries for ELF files.
+  /// An array of imports, e.g., PLT entries for ELF files, which come before
+  /// the imports that have no trampoline.
   /// </returns>
   abstract Imports: ImmutableArray<BinImport>
 

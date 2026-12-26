@@ -115,6 +115,42 @@ let tryGetInternalFuncAddr toolBox (reloc: RelocationEntry) =
     | _ ->
       Error ErrorCase.SymbolNotFound
 
+/// Checks if the loader, rather than the linker, applies the relocations of
+/// the section at the given index. The dynamic array names no index for its
+/// own, all of which the loader applies.
+let private isAppliedByLoader shdrs secNum =
+  match Array.tryItem secNum shdrs with
+  | Some sec -> sec.SecFlags.HasFlag SectionFlags.SHF_ALLOC
+  | None -> true
+
+/// Returns the symbol that the given relocation imports, if any: one that the
+/// file does not define, whose address the loader writes into the slot.
+let private tryGetImportedSymbol shdrs (reloc: RelocationEntry) =
+  match RelocationKind.GetSemantics reloc.RelKind, reloc.RelSymbol with
+  | ValueSome SymbolPlusAddend, Some sym
+  | ValueSome SymbolOnly, Some sym
+    when not (Symbol.IsDefined sym)
+      && sym.SymName <> ""
+      && isAppliedByLoader shdrs reloc.RelSecNumber -> Some sym
+  | _ -> None
+
+/// Returns the imports that no entry of the given PLT stands for, sorted by
+/// slot. Code reaches each through its slot alone, as it does data, and as it
+/// does a function when it is built not to use the PLT.
+let getImportsWithoutPLT shdrs (relocInfo: RelocationInfo) pltEntries =
+  let pltSlots = pltEntries |> Seq.map _.TableAddress |> HashSet
+  relocInfo.Entries
+  |> Seq.filter (fun reloc -> not (pltSlots.Contains reloc.RelOffset))
+  |> Seq.choose (fun reloc ->
+    tryGetImportedSymbol shdrs reloc
+    |> Option.map (fun sym ->
+      { Name = sym.SymName
+        LibraryName = sym.LibName
+        TrampolineAddress = None
+        TableAddress = reloc.RelOffset }))
+  |> Seq.sortBy _.TableAddress
+  |> Seq.toArray
+
 /// Reads the pointers that the given array section holds. A slot holds its
 /// pointer as linked, which the loader shifts by the load base, or zero where
 /// only its relocation computes the pointer.

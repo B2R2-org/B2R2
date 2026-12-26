@@ -31,22 +31,31 @@ open B2R2.FrontEnd.BinLifter
 open B2R2.FrontEnd.BinFile.FileHelper
 
 module private VersionTable =
-  let verName (strTab: ByteSpan) vnaNameOffset =
-    if vnaNameOffset >= strTab.Length then ""
-    else ByteArray.extractCStringFromSpan strTab vnaNameOffset
+  let readName (strTab: ByteSpan) nameOffset =
+    if nameOffset >= strTab.Length then ""
+    else ByteArray.extractCStringFromSpan strTab nameOffset
 
-  let rec parseNeededVerFromSecAux span (reader: IBinReader) verTbl strTbl pos =
-    let idx = reader.ReadUInt16(span = span, offset = pos + 6) (* vna_other *)
-    let nameOffset = reader.ReadInt32(span, pos + 8)
-    (verTbl: Dictionary<_, _>)[idx] <- verName strTbl nameOffset
+  /// Makes the information of a version that comes from the given library, if
+  /// any, and that no symbol has hidden.
+  let makeVersion strTbl nameOffset lib =
+    { IsHidden = false; VerName = readName strTbl nameOffset; LibName = lib }
+
+  let rec parseNeededVerFromSecAux span reader verTbl strTbl lib pos =
+    let idx = (* vna_other *)
+      (reader: IBinReader).ReadUInt16(span = span, offset = pos + 6)
+    let nameOffset = reader.ReadInt32(span, pos + 8) (* vna_name *)
+    (verTbl: Dictionary<_, _>)[idx] <- makeVersion strTbl nameOffset lib
     let next = reader.ReadInt32(span, pos + 12)
     if next = 0 then ()
-    else parseNeededVerFromSecAux span reader verTbl strTbl (pos + next)
+    else parseNeededVerFromSecAux span reader verTbl strTbl lib (pos + next)
 
   let rec parseNeededVerFromSec span reader verTbl strTbl offset =
+    let fileOffset = (* vn_file *)
+      (reader: IBinReader).ReadInt32(span = span, offset = offset + 4)
+    let lib = Some(readName strTbl fileOffset)
     let auxOffset = (* vn_aux + current file offset *)
-      (reader: IBinReader).ReadInt32(span = span, offset = offset + 8) + offset
-    parseNeededVerFromSecAux span reader verTbl strTbl auxOffset
+      reader.ReadInt32(span, offset + 8) + offset
+    parseNeededVerFromSecAux span reader verTbl strTbl lib auxOffset
     let next = reader.ReadInt32(span, offset + 12) (* vn_next *)
     if next = 0 then ()
     else parseNeededVerFromSec span reader verTbl strTbl (offset + next)
@@ -63,7 +72,7 @@ module private VersionTable =
       reader.ReadInt32(span = span, offset = ofs + 12) + ofs
     let idx = reader.ReadUInt16(span, ofs + 4) (* vd_ndx *)
     let nameOffset = reader.ReadInt32(span, auxOffset) (* vda_name *)
-    (verTbl: Dictionary<_, _>)[idx] <- verName strTbl nameOffset
+    (verTbl: Dictionary<_, _>)[idx] <- makeVersion strTbl nameOffset None
     let next = reader.ReadInt32(span, ofs + 16) (* vd_next *)
     if next = 0 then ()
     else parseDefinedVerFromSec span reader verTbl strTbl (ofs + next)
@@ -112,7 +121,7 @@ module private SymbolTables =
   let retrieveVer (verTbl: Dictionary<_, _>) verData =
     let isHidden = verData &&& 0x8000us <> 0us
     match verTbl.TryGetValue(verData &&& 0x7fffus) with
-    | true, verStr -> Some { IsHidden = isHidden; VerName = verStr }
+    | true, version -> Some { version with IsHidden = isHidden }
     | false, _ -> None
 
   /// Returns the version info for the given raw version value, reusing the
@@ -159,10 +168,10 @@ module private SymbolTables =
     | None ->
       ReadOnlySpan.Empty
 
-  /// Returns the version name table, which is evaluated only when the symbol
+  /// Returns the version table, which is evaluated only when the symbol
   /// table being parsed carries version information. A static symbol table
   /// thus never builds the table.
-  let forceVerTbl (verTbl: Lazy<Dictionary<uint16, string>>) hasVerInfo =
+  let forceVerTbl (verTbl: Lazy<Dictionary<uint16, SymVerInfo>>) hasVerInfo =
     if hasVerInfo then verTbl.Value else Dictionary()
 
   /// Returns the section header index the given symbol names. A symbol of a

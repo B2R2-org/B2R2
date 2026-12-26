@@ -57,12 +57,12 @@ with
   /// section header index that is not SHN_UNDEF.
   static member inline IsDefined(s: Symbol) = s.SecHeaderIndex <> SHN_UNDEF
 
-  /// Returns the library name of the symbol. This is only valid if the symbol
-  /// has version information.
+  /// Returns the name of the library that provides the symbol, which only the
+  /// version information of the symbol tells, or an empty string without it.
   member this.LibName with get() =
     match this.VerInfo with
-    | Some version -> version.VerName
-    | None -> ""
+    | Some { LibName = Some name } -> name
+    | _ -> ""
 
 /// Represents the relevant section header index of a symbol. Every symbol table
 /// entry is defined in relation to some section.
@@ -106,4 +106,7 @@ and internal SymVerInfo =
     /// VERSYM_HIDDEN.
     IsHidden: bool
     /// Version string.
-    VerName: string }
+    VerName: string
+    /// Name of the library that the file needs the version from, or None for a
+    /// version that the file defines itself.
+    LibName: string option }

@@ -423,16 +423,21 @@ let makeLinkageTableHeaderVerbose () =
      "SecIdx"
      "Type" |]
 
+let private trampolineToString wordSize (entry: BinImport) =
+  match entry.TrampolineAddress with
+  | Some addr -> Addr.toString wordSize addr
+  | None -> "(n/a)"
+
 let dumpLinkageTableVerbose (elf: ELFBinFile) wordSize addrColumn =
   setTableColumnFormats <| makeLinkageTableFormatVerbose addrColumn
   printDoubleHorizontalRule ()
   printsr <| makeLinkageTableHeaderVerbose ()
   printSingleHorizontalRule ()
   for e in BinFileOps.getImports elf do
-    let trampoline = Option.defaultValue 0UL e.TrampolineAddress
+    let trampoline = trampolineToString wordSize e
     match elf.RelocationInfo.TryFind e.TableAddress with
     | Ok reloc ->
-      printsr [| Addr.toString wordSize trampoline
+      printsr [| trampoline
                  Addr.toString wordSize e.TableAddress
                  normalizeEmpty e.Name
                  (toLibString >> normalizeEmpty) e.LibraryName
@@ -440,7 +445,7 @@ let dumpLinkageTableVerbose (elf: ELFBinFile) wordSize addrColumn =
                  reloc.RelSecNumber.ToString()
                  RelocationKind.ToString reloc.RelKind |]
     | _ ->
-      printsr [| Addr.toString wordSize trampoline
+      printsr [| trampoline
                  Addr.toString wordSize e.TableAddress
                  normalizeEmpty e.Name
                  (toLibString >> normalizeEmpty) e.LibraryName
@@ -457,8 +462,8 @@ let dumpLinkageTableSimple (elf: ELFBinFile) wordSize addrColumn =
   printsr [| "PLT"; "GOT"; "FunctionName"; "Lib Name" |]
   printSingleHorizontalRule ()
   for e in BinFileOps.getImports elf do
-    let trampoline = Option.defaultValue 0UL e.TrampolineAddress
-    printsr [| Addr.toString wordSize trampoline
+    let trampoline = trampolineToString wordSize e
+    printsr [| trampoline
                Addr.toString wordSize e.TableAddress
                normalizeEmpty e.Name
                (toLibString >> normalizeEmpty) e.LibraryName |]
