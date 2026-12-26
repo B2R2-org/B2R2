@@ -467,10 +467,11 @@ type internal ARM32EntryEvidence(memo, recovered, toCalleeAddr, argJumpsOf) =
     ins.IsCall && not (ARM32Code.isConditional (ins :?> ARM32.Instruction))
 
   /// The entries of the recovered functions, in order, but those of the
-  /// fragments, at which no function starts.
+  /// fragments and the presumed functions, where nothing has proved that a
+  /// function starts.
   let entries =
     recovered
-    |> Array.filter (fun fn -> not fn.IsFragment)
+    |> Array.filter (fun fn -> not fn.IsUnproven)
     |> Array.map (fun fn -> fn.EntryPoint)
     |> Array.sort
 

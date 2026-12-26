@@ -67,9 +67,9 @@ type internal InternalFnCFGBuilder<'FnCtx, 'GlCtx>
           manager.PostAndReply(fun _ ch ->
             AddTailCallDependency(caller, callee, ch))
 
-        member _.AddFragmentDependency(caller, entry) =
+        member _.AddFragmentDependency(caller, entry, showsFunction) =
           manager.PostAndReply(fun _ ch ->
-            AddFragmentDependency(caller, entry, ch))
+            AddFragmentDependency(caller, entry, showsFunction, ch))
 
         member _.ProveEntry(addr) =
           manager.PostAndReply(fun _ ch -> ProveEntry(addr, ch))
@@ -79,6 +79,9 @@ type internal InternalFnCFGBuilder<'FnCtx, 'GlCtx>
 
         member _.IsFunctionEntry(addr) =
           manager.PostAndReply(fun _ ch -> IsFunctionEntry(addr, ch))
+
+        member _.IsKnownFunctionEntry(addr) =
+          manager.PostAndReply(fun _ ch -> IsKnownFunctionEntry(addr, ch))
 
         member _.GetFragmentEntriesWithin(addr) =
           manager.PostAndReply(fun _ ch -> GetFragmentEntriesWithin(addr, ch))
@@ -225,4 +228,5 @@ type internal InternalFnCFGBuilder<'FnCtx, 'GlCtx>
       | fn ->
         (* The promotion of fragments makes a fragment a function as it is. *)
         fn.IsFragment <- ctx.IsFragmentUnit
+        fn.IsPresumed <- ctx.IsPresumed
         fn

@@ -136,6 +136,8 @@ type Function(entryPoint,
 
   let mutable isFragment = false
 
+  let mutable isPresumed = false
+
   /// Creates a function without a CFG nor callees, as for an external
   /// function, which has no code to build one from, nor any reference.
   new(entryPoint, name, noret, callers, jmptbls, isExtern) =
@@ -202,6 +204,18 @@ type Function(entryPoint,
     with get(): bool = isFragment
      and set v = isFragment <- v
 
+  /// Tells whether the recovery only presumes that this is a function, as a
+  /// jump shows, while nothing has proved it yet.
+  member internal _.IsPresumed
+    with get(): bool = isPresumed
+     and set v = isPresumed <- v
+
+  /// Tells whether nothing has proved that a function starts at the entry of
+  /// this one, as this is a fragment or a presumed function. An identification
+  /// that reads a presumed function as it reads a fragment finds the evidence
+  /// that proves it, and takes nothing for proved that may yet turn out none.
+  member internal _.IsUnproven with get() = isFragment || isPresumed
+
   /// Finds the fragments that the blocks of the function of the given context
   /// lie in, as the call frame information of an ELF image tells them: the
   /// ranges of the FDEs of the parts split off the function.
@@ -253,6 +267,7 @@ type Function(entryPoint,
       Array.append (Function.FindFragments ctx) ctx.Fragments
       |> Function.Merge
     fn.IsFragment <- ctx.IsFragmentUnit
+    fn.IsPresumed <- ctx.IsPresumed
     fn
 
   /// Creates a function of what the given context has built, joined with the

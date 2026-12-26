@@ -126,6 +126,13 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
   /// function does.
   let fragments = HashSet<Addr>()
 
+  /// The fragments that a jump shows to be functions, as TailCallEvidence
+  /// tells, before the recovery has built every way into them: each builds as
+  /// a function and bounds those around it like one, while what goes on into
+  /// it notes how it does, as it does of a fragment, so that the promotion of
+  /// fragments proves it a function in the end, or tells that it is none.
+  let presumed = HashSet<Addr>()
+
   /// The addresses where a call or the identification proved that a function
   /// starts, which may hold no builder yet, as a call has its callee built
   /// later on.
@@ -184,6 +191,18 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
     if prevFunction >= 0 then refreshNextAt prevFunction else ()
     for i in prevFunction + 1 .. idx - 1 do
       if fragments.Contains builders.Keys[i] then refreshNextAt i else ()
+
+  /// Has the builder at the given address build what the sets of fragments
+  /// and presumed functions tell from now on, whatever it built before, which
+  /// changes the ranges around it as well.
+  let refreshUnitAt addr =
+    match tryAsBuildable builders[addr] with
+    | Some builder ->
+      builder.Context.IsFragmentUnit <- fragments.Contains addr
+      builder.Context.IsPresumed <- presumed.Contains addr
+    | None ->
+      ()
+    refreshNextAround (builders.IndexOfKey addr)
 
   /// Makes a builder of the code at the given address, which the table does
   /// not hold yet.
@@ -462,6 +481,10 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
   /// a function.
   member internal _.IsFragment(addr: Addr) = fragments.Contains addr
 
+  /// Checks if the builder at the given address builds a presumed function,
+  /// which a jump shows to be one, though nothing has proved it yet.
+  member internal _.IsPresumed(addr: Addr) = presumed.Contains addr
+
   /// Checks if a call or the identification proved that a function starts at
   /// the given address.
   member internal _.IsProven(addr: Addr) = provenEntries.Contains addr
@@ -497,18 +520,29 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
 
   /// Takes the fragment at the given address for a function from now on, as
   /// a function proves to start there, so that it bounds the functions around
-  /// it, telling whether it was a fragment. The proof stays, so that a jump
-  /// there that comes before the builder of the function gets that builder
-  /// rather than a fragment.
+  /// it, telling whether it was a fragment, which a presumed function there
+  /// was not, as it builds as a function already. The proof stays, so that a
+  /// jump there that comes before the builder of the function gets that
+  /// builder rather than a fragment.
   member internal _.Promote(addr: Addr) =
     provenEntries.Add addr |> ignore
-    if fragments.Remove addr then
-      tryAsBuildable builders[addr]
-      |> Option.iter (fun b -> b.Context.IsFragmentUnit <- false)
-      refreshNextAround (builders.IndexOfKey addr)
-      true
-    else
-      false
+    let wasFragment = fragments.Remove addr
+    if presumed.Remove addr || wasFragment then refreshUnitAt addr else ()
+    wasFragment
+
+  /// Takes the fragment at the given address for a presumed function, which
+  /// builds as a function and bounds those around it from now on.
+  member internal _.Presume(addr: Addr) =
+    fragments.Remove addr |> ignore
+    presumed.Add addr |> ignore
+    refreshUnitAt addr
+
+  /// Takes the presumed function at the given address for a fragment again,
+  /// as it turns out that nothing shows a function there after all.
+  member internal _.Demote(addr: Addr) =
+    presumed.Remove addr |> ignore
+    fragments.Add addr |> ignore
+    refreshUnitAt addr
 
   /// Closes the table to functions other than those whose builders it holds,
   /// if the recovery knows every function up front, so that it makes no

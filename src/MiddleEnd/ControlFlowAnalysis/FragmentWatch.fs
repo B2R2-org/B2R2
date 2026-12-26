@@ -28,8 +28,10 @@ open System.Collections.Generic
 open B2R2
 
 /// Represents the watch that the task manager keeps over the ways into the
-/// fragments, which the recovery builds only as long as a function reaches
-/// them. The watch notes the fragments that may have lost a way as builders
+/// fragments and the presumed functions, which the recovery builds only as
+/// long as something goes there: a fragment, as long as a function reaches
+/// it, and a presumed function, as long as a jump shows that a function starts
+/// there. The watch notes the entries that may have lost a way as builders
 /// start over or fail, so that the check, which runs each time every builder
 /// is done, goes through those alone rather than every fragment, as most stay
 /// as they are from one check to the next.
@@ -37,12 +39,16 @@ type internal FragmentWatch<'FnCtx, 'GlCtx>
   public(builders: CFGBuilderTable<'FnCtx, 'GlCtx>,
          dependenceMap: FunctionDependenceMap) =
 
-  /// The entries of the fragments that may have lost a way since the last
-  /// check, or that have come to light since.
+  /// The entries of the fragments and the presumed functions that may have
+  /// lost a way since the last check, or that have come to light since.
   let toCheck = HashSet<Addr>()
 
-  let note addr =
-    if builders.IsFragment addr then toCheck.Add addr |> ignore else ()
+  /// Checks if the builder at the given address builds a fragment or a
+  /// presumed function, which has a place in the recovery only as long as
+  /// something goes there.
+  let isUnproven addr = builders.IsFragment addr || builders.IsPresumed addr
+
+  let note addr = if isUnproven addr then toCheck.Add addr |> ignore else ()
 
   /// Checks if the builder at the given address has built what it builds, so
   /// that what it enters is reached.
@@ -99,14 +105,41 @@ type internal FragmentWatch<'FnCtx, 'GlCtx>
       else
         isBuiltFunction caller)
 
+  /// Checks if the function at the given caller address jumps to the given
+  /// entry as code of another function: from past the entry, or over the
+  /// function closest below the entry, whose range alone would hold the entry
+  /// if no function started there, so that its own jump there would tell
+  /// nothing.
+  let jumpsFromAfar caller entry =
+    caller > entry
+    || builders.TryFindBoundingEntryBefore entry
+       |> Option.exists (fun host -> caller < host)
+
+  /// Checks if a function still shows that one starts at the given entry, as
+  /// TailCallEvidence tells, jumping there from afar, as jumpsFromAfar tells.
+  /// A presumed function counts only if another one shows it in turn, up to a
+  /// function that is known to be one, so that no two show each other.
+  let isShown entry =
+    existsAncestor entry (fun passOn caller callee ->
+      if not (isBuiltFunction caller)
+         || not (builders[caller].Context.ShowsFunctionAt callee)
+         || not (jumpsFromAfar caller callee) then
+        false
+      elif builders.IsPresumed caller then
+        passOn caller
+        false
+      else
+        true)
+
   /// Checks if the builder at the given caller address enters the fragment at
   /// the given entry whether a fragment starts there or not, as it leaves its
   /// range for it, rather than as a fragment goes on into another one where
   /// it reaches its entry amid its range.
   member _.EntersIndependently(caller, entry) = entersIndependently caller entry
 
-  /// Notes the fragment at the given entry, if one is there, as one to check,
-  /// as it has come to light.
+  /// Notes the fragment or the presumed function at the given entry, if one is
+  /// there, as one to check: it has come to light, or the code before it
+  /// reaches its code.
   member _.Note(entry: Addr) = note entry
 
   /// Notes that the builder at the given address is about to forget what it
@@ -116,13 +149,25 @@ type internal FragmentWatch<'FnCtx, 'GlCtx>
     note addr
     dependenceMap.IterCallees(addr, note)
 
+  /// Returns the presumed functions, among the entries to check, that no
+  /// function shows to be one any longer, as isShown tells, or that the code
+  /// before them reaches, as the given check tells, in order, leaving only
+  /// the fragments to check.
+  member _.TakeUnfounded isReachedFromBefore =
+    let entries = toCheck |> Seq.filter builders.IsPresumed |> Seq.toArray
+    for entry in entries do toCheck.Remove entry |> ignore
+    entries
+    |> Array.filter (fun entry ->
+      not (isShown entry) || isReachedFromBefore entry)
+    |> Array.sort
+
   /// Returns the fragments that no function reaches any longer, as isReached
   /// tells, in order: those among the entries to check, and those that only
-  /// such fragments enter, leaving none to check.
+  /// such fragments enter, leaving only the presumed functions to check.
   member _.TakeUnreached() =
     let unreached = HashSet<Addr>()
-    let pending = Stack<Addr>(toCheck)
-    toCheck.Clear()
+    let pending = Stack<Addr>(toCheck |> Seq.filter builders.IsFragment)
+    for entry in pending do toCheck.Remove entry |> ignore
     while pending.Count > 0 do
       let entry = pending.Pop()
       if builders.IsLiveFragment entry

@@ -51,6 +51,14 @@ type FragmentWatchTests() =
       table.TryGetOrCreateFragmentBuilder(null, entry, 0x0UL) |> finish
     table
 
+  /// Has the function at the given caller address show a function at each of
+  /// the given entries.
+  let show (table: CFGBuilderTable<_, _>) (map: FunctionDependenceMap) calls =
+    for caller, entry in calls do
+      let ways = table[caller].Context.GetOrCreateFragmentWays()
+      ways.NoteShowingFunction entry
+      map.AddDependency(caller, entry, false)
+
   /// Has the function at the given address forget what it calls.
   let forget (watch: FragmentWatch<_, _>) (map: FunctionDependenceMap) addr =
     watch.NoteLosing addr
@@ -84,3 +92,48 @@ type FragmentWatchTests() =
     map.AddDependency(0x10UL, 0x20UL, false)
     for entry in [ 0x10UL; 0x20UL ] do watch.Note entry
     CollectionAssert.AreEqual([| 0x20UL |], watch.TakeUnreached())
+
+  [<TestMethod>]
+  member _.``A jump from right before shows no function``() =
+    (* The jump of the function at 0x0 shows a function at 0x20 as it goes
+       there over the one at 0x18, without which the code there would lie in
+       the range of the function itself. *)
+    let table = tableOf [ 0x0UL; 0x18UL ] [ 0x20UL ]
+    let map = FunctionDependenceMap()
+    let watch = FragmentWatch(table, map)
+    show table map [ 0x0UL, 0x20UL ]
+    table.Presume 0x20UL
+    watch.Note 0x20UL
+    CollectionAssert.AreEqual(none, watch.TakeUnfounded(fun _ -> false))
+    table.Retire 0x18UL
+    watch.Note 0x20UL
+    let unfounded = watch.TakeUnfounded(fun _ -> false)
+    CollectionAssert.AreEqual([| 0x20UL |], unfounded)
+
+  [<TestMethod>]
+  member _.``Presumed functions that show each other are unfounded``() =
+    (* The function at 0x0 shows a function at 0x20, which shows one at 0x40,
+       which shows the first one back. Once the function at 0x0 shows none,
+       nothing but the two tells that they are functions. *)
+    let table = tableOf [ 0x0UL; 0x18UL; 0x30UL ] [ 0x20UL; 0x40UL ]
+    let map = FunctionDependenceMap()
+    let watch = FragmentWatch(table, map)
+    let entries = [| 0x20UL; 0x40UL |]
+    show table map [ 0x0UL, 0x20UL; 0x20UL, 0x40UL; 0x40UL, 0x20UL ]
+    for entry in entries do table.Presume entry
+    for entry in entries do watch.Note entry
+    CollectionAssert.AreEqual(none, watch.TakeUnfounded(fun _ -> false))
+    forget watch map 0x0UL
+    watch.Note 0x40UL
+    CollectionAssert.AreEqual(entries, watch.TakeUnfounded(fun _ -> false))
+
+  [<TestMethod>]
+  member _.``A presumed function that code runs into is unfounded``() =
+    let table = tableOf [ 0x0UL; 0x18UL ] [ 0x20UL ]
+    let map = FunctionDependenceMap()
+    let watch = FragmentWatch(table, map)
+    show table map [ 0x0UL, 0x20UL ]
+    table.Presume 0x20UL
+    watch.Note 0x20UL
+    let unfounded = watch.TakeUnfounded(fun entry -> entry = 0x20UL)
+    CollectionAssert.AreEqual([| 0x20UL |], unfounded)

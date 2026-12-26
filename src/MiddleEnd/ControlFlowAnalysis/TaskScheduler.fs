@@ -109,8 +109,13 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   /// functions around them only while a function calls them.
   let failedCallees = HashSet<Addr>()
 
-  /// The watch over the ways into the fragments.
+  /// The watch over the ways into the fragments and the presumed functions.
   let fragmentWatch = FragmentWatch(builders, dependenceMap)
+
+  /// The presumed functions that turned out none, which stay fragments from
+  /// then on, whatever jump shows a function there again, unless a call or
+  /// the identification proves one.
+  let doubtedEntries = HashSet<Addr>()
 
   /// The builders that may have yet to finish or fail, which the check for the
   /// end of the recovery reads instead of every builder: those that have left
@@ -213,6 +218,11 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       && (builder.BuilderState <> Invalid || builders.IsProven addr)
     | Error _ ->
       false
+
+  /// Checks if a function is known to start at the given address, as
+  /// isFunctionEntry tells, rather than presumed to.
+  let isKnownFunctionEntry addr =
+    isFunctionEntry addr && not (builders.IsPresumed addr)
 
   let terminateWorkers () = taskStream.Close()
 
@@ -393,13 +403,19 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     else
       (delayedRequestsOf builder).Enqueue ResetBuilder
 
+  /// Returns the builders of the closest function below the given address that
+  /// the binary defines, and of the fragments between them, whose ranges end
+  /// at the address if a function starts there.
+  let findBuildersBefore addr =
+    builders.FindFragmentsBefore addr
+    |> Array.append (Option.toArray (tryFindHostOf addr))
+    |> Array.choose tryGetBuildable
+
   /// Builds again the function that the given address bounded, now that the
   /// builder there has retired, if the function reached the code there: its
   /// range reaches further now, as do those of the fragments between them.
   let restartFunctionCutAt addr =
-    builders.FindFragmentsBefore addr
-    |> Array.append (Option.toArray (tryFindHostOf addr))
-    |> Array.choose tryGetBuildable
+    findBuildersBefore addr
     |> Array.iter (fun prev ->
       if prev.BuilderState <> Invalid && reachesAtOrPast prev addr then
         restartGrownFunction prev
@@ -479,9 +495,27 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     | _ ->
       false
 
+  /// Takes the presumed function of the given builder, which is not being
+  /// built, for a fragment from then on, as it turns out none, or as nothing
+  /// shows it to be one any longer. It builds again as a fragment, and so
+  /// does the function that it bounded, if that one reached the code there.
+  let doubtPresumed (builder: ICFGBuildable<_, _>) =
+    let entry = builder.EntryPoint
+#if CFGDEBUG
+    dbglog ManagerTid "DoubtPresumed" $"{entry:x}"
+#endif
+    doubtedEntries.Add entry |> ignore
+    builders.Demote entry
+    noteGuessChange ()
+    jumpTables.Forget entry
+    restartBuilder builder
+    restartFunctionCutAt entry
+
   let rec rollback (builder: ICFGBuildable<_, _>) =
     if rollbackOnGapAnalysis builder || jumpTables.Rollback builder then
       restartBuilder builder
+    elif builders.IsPresumed builder.EntryPoint then
+      doubtPresumed builder
     elif guessedEntries.Contains builder.EntryPoint then
       giveUpGuess builder
     else
@@ -624,10 +658,11 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
           ()
       )
 
-  /// Builds again the fragment at the given address that a proof has just
-  /// made a function, if it has built or is building, as it stopped where
-  /// other fragments start, while a function goes on into their code. One
-  /// that failed stays failed, as its code is broken either way.
+  /// Builds again the fragment at the given address that a proof, or a jump
+  /// that shows a function there, has just made a function, if it has built
+  /// or is building, as it stopped where other fragments start, while a
+  /// function goes on into their code. One that failed stays failed, as its
+  /// code is broken either way.
   let restartPromoted addr =
     match tryGetBuildable addr with
     | Some builder
@@ -852,11 +887,12 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
         member _.NoteEntryMode(_, _) = invalidOp changes
         member _.AddDependency(_, _) = invalidOp changes
         member _.AddTailCallDependency(_, _) = invalidOp changes
-        member _.AddFragmentDependency(_, _) = invalidOp changes
+        member _.AddFragmentDependency(_, _, _) = invalidOp changes
         member _.ProveEntry _ = invalidOp changes
         member _.GetCalleeStatus addr =
           builders.TryGetBuilder addr |> toCalleeStatus
         member _.IsFunctionEntry addr = isFunctionEntry addr
+        member _.IsKnownFunctionEntry addr = isKnownFunctionEntry addr
         member _.GetFragmentEntriesWithin addr = findFragmentEntriesWithin addr
         member _.GetExternalCalleeStatus(_, _) = invalidOp changes
         member _.GetNextFunctionAddress addr = findNextFunctionAddress addr
@@ -1074,31 +1110,37 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     | _ ->
       false
 
-  /// Promotes the fragments that turn out functions once the recovery has
-  /// nothing more to build, telling whether that leaves anything to build.
-  /// The functions that it promotes change what the identification tells of
-  /// the code that goes on into them, and bound the functions before them,
-  /// neither of which any builder state tells, so the identification reads
-  /// them, which may lead to more functions to build, and the functions that
-  /// they bound build again. Where that leaves nothing to build, the
-  /// promotion runs once more, as the ranges that the evidence reads end at
-  /// the new functions by now.
-  let rec promoteFragments () =
-    if Array.isEmpty (FragmentPromotion(builders).Run()) then
+  /// Judges the fragments and the presumed functions once the recovery has
+  /// nothing more to build, telling whether that leaves anything to build:
+  /// the presumed functions that turn out none build again as fragments, and
+  /// once there are none, the fragments that turn out functions are promoted.
+  /// Those change what the identification tells of the code that goes on into
+  /// them, and bound the functions before them, neither of which any builder
+  /// state tells, so the identification reads them, which may lead to more
+  /// functions to build, and the functions that they bound build again. Where
+  /// that leaves nothing to build, the fragments are judged once more, as the
+  /// ranges that the evidence reads end at the new functions by now.
+  let rec judgeFragments () =
+    let promotion = FragmentPromotion(builders)
+    let unfounded = promotion.FindUnfounded()
+    if not (Array.isEmpty unfounded) then
+      for entry in unfounded do doubtPresumed builders[entry]
+      true
+    elif Array.isEmpty (promotion.Run()) then
       false
     else
       noteGuessChange ()
-      resumeIdentifying () || rebuildRevised () || promoteFragments ()
+      resumeIdentifying () || rebuildRevised () || judgeFragments ()
 
   /// Builds the functions that turn up once every builder is done, or ends the
-  /// recovery when none does, once the promotion of fragments has run, and
-  /// that leaves nothing to build either.
+  /// recovery when none does, once the fragments are judged, as judgeFragments
+  /// tells, and that leaves nothing to build either.
   let buildMoreOrTerminate () =
     match findMoreCandidates () with
     | [||] ->
       if isIdentifying && stopIdentifying () then ()
       elif not isIdentifying && resumeIdentifying () then ()
-      elif promoteFragments () then ()
+      elif judgeFragments () then ()
       else terminateWorkers ()
     | nextCandidates ->
       startBuilding nextCandidates |> ignore
@@ -1111,18 +1153,12 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     |> Seq.exists (fun range -> range.IsIncluding addr)
 
   /// Checks if the function of the given builder runs on into the function at
-  /// the given address, which it calls as its tail there: a block of it ends
-  /// right before the address with no jump that goes nowhere else.
-  let runsOnInto builder addr =
-    let fallsInto (bbl: ILowUIRBasicBlock) =
-      not bbl.IsAbstract
-      && bbl.Range.Max + 1UL = addr
-      && (match bbl.Terminator with
-          | B2R2.BinIR.LowUIR.InterJmp _ -> false
-          | _ -> true)
+  /// the given address, which it calls as its tail there.
+  let runsOnInto (builder: ICFGBuildable<_, _>) addr =
+    let runsOn bbl = builder.Context.RunsOnInto(bbl, addr)
     getTailCalls builder
     |> Array.exists (fun (target, blocks) ->
-      target = addr && Array.exists fallsInto blocks)
+      target = addr && Array.exists runsOn blocks)
 
   /// Checks if the function of the given builder reaches the code of the
   /// guess of the identification at the given address, which bounds it: it
@@ -1231,6 +1267,24 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       else
         ()
 
+  /// Checks if the code before the presumed function at the given address, of
+  /// the function that it bounds or of a fragment in between, reaches its
+  /// code, as reachesGuess tells of a guess. A builder that failed tells
+  /// nothing.
+  let isReachedFromBefore entry =
+    findBuildersBefore entry
+    |> Array.exists (fun builder ->
+      builder.BuilderState = Finished && reachesGuess builder entry)
+
+  /// Takes the presumed functions for fragments again that no jump shows to
+  /// be functions any longer, once every builder is done, as the watch over
+  /// them tells, or that the code before them reaches, so that what the
+  /// recovery presumes in the end does not hang on what it has seen on the
+  /// way.
+  let doubtUnfoundedPresumptions () =
+    for entry in fragmentWatch.TakeUnfounded isReachedFromBefore do
+      doubtPresumed builders[entry]
+
   /// Gives up the guesses of the identification that the functions they bound
   /// reach, once every builder is done, as handleResultOrGiveUp does as each
   /// function reports: a function that finished before a guess came to light
@@ -1268,6 +1322,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     match getTerminationStatus () with
     | AllDone ->
       retireUncalledFailures ()
+      if hasUnsettled () then () else doubtUnfoundedPresumptions ()
       if hasUnsettled () then () else retireUnreachedFragments ()
       if hasUnsettled () then () else giveUpReachedGuesses ()
       if hasUnsettled () then ()
@@ -1411,7 +1466,8 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   let noteFailedCallee addr =
     if dependenceMap.HasCaller addr
        && not (guessedEntries.Contains addr)
-       && not (builders.IsFragment addr) then
+       && not (builders.IsFragment addr)
+       && not (builders.IsPresumed addr) then
       failedCallees.Add addr |> ignore
     else
       ()
@@ -1486,6 +1542,16 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       | _ ->
         handleResult entryPoint result
 
+  /// Has the watch check the presumed function that bounds what the given
+  /// builder has built once every builder is done, if the builder reaches its
+  /// code.
+  let noteReachedPresumption (builder: ICFGBuildable<_, _>) =
+    match builder.NextFunctionAddress with
+    | Some next when builders.IsPresumed next && reachesGuess builder next ->
+      fragmentWatch.Note next
+    | _ ->
+      ()
+
   /// Handles the result of a builder, unless the recovery has been aborted.
   let reportResult entryPoint result =
     building.Remove entryPoint |> ignore
@@ -1494,6 +1560,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       ()
     else
       try
+        noteReachedPresumption builders[entryPoint]
         handleResultOrGiveUp entryPoint result
         if workingSet.Count = 0 then terminateIfAllDone () else ()
       with e ->
@@ -1547,12 +1614,28 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     builders.Revive entry
     tryGetBuildable entry |> Option.iter restartBuilderIfNotInProgress
 
+  /// Presumes that a function starts where the fragment at the given entry
+  /// does, as a jump shows, unless it has turned out none before, or has
+  /// failed to build, or the recovery knows every function. The fragment
+  /// builds again as a function if it has built, or is building.
+  let presumeFunction entry =
+    match tryGetBuildable entry with
+    | Some builder when builders.IsLiveFragment entry
+                        && builder.BuilderState <> Invalid
+                        && not (doubtedEntries.Contains entry)
+                        && not builders.IsClosed ->
+      builders.Presume entry
+      restartPromoted entry
+    | _ ->
+      ()
+
   /// Adds the dependency of the caller on the fragment that it enters at the
   /// given entry, building the fragment on its own if nothing is built there
   /// yet, or bringing it back if it has retired and the caller leaves its
-  /// range for it. A fragment that comes to light or back makes the fragments
-  /// that hold its code build again.
-  let addFragmentDependency caller entry =
+  /// range for it, and presuming it a function if the given flag tells that a
+  /// jump of the caller shows one there. A fragment that comes to light or
+  /// back makes the fragments that hold its code build again.
+  let addFragmentDependency caller entry showsFunction =
     let wasLive = builders.IsLiveFragment entry
     let bounded = forgetFailedFunctionAt entry
     builders.TryGetOrCreateFragmentBuilder(msgbox, entry, caller) |> ignore
@@ -1562,6 +1645,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       reviveFragment entry
     else
       ()
+    if showsFunction then presumeFunction entry else ()
     fragmentWatch.Note entry
     if bounded then restartFunctionCutAt entry else ()
     if not wasLive && builders.IsLiveFragment entry then
@@ -1616,8 +1700,8 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
         addDependency caller callee |> ch.Reply
       | AddTailCallDependency(caller, callee, ch) ->
         addDependency caller callee |> ch.Reply
-      | AddFragmentDependency(caller, entry, ch) ->
-        addFragmentDependency caller entry |> ch.Reply
+      | AddFragmentDependency(caller, entry, showsFunction, ch) ->
+        addFragmentDependency caller entry showsFunction |> ch.Reply
       | ProveEntry(addr, ch) ->
         proveEntry addr |> ch.Reply
       | ReportCFGResult(entryPoint, result) ->
@@ -1630,6 +1714,8 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
         |> ch.Reply
       | IsFunctionEntry(addr, ch) ->
         isFunctionEntry addr |> ch.Reply
+      | IsKnownFunctionEntry(addr, ch) ->
+        isKnownFunctionEntry addr |> ch.Reply
       | GetFragmentEntriesWithin(addr, ch) ->
         findFragmentEntriesWithin addr |> ch.Reply
       | GetExternalCalleeStatus(reference, name, ch) ->

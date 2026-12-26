@@ -374,7 +374,7 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// functions that nothing calls or points to, such as dead code that a
   /// linker keeps.
   let findNextStarts internals =
-    let withNext = withNextEntries internals
+    let withNext = withNextProvenEntries internals
     let covered = coverOwn withNext
     withNext |> Array.choose (tryFindStartPast covered)
 

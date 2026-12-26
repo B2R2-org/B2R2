@@ -463,7 +463,7 @@ type SPARCFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// code of a function at or before it reaches, along with the function, what
   /// the recovery has built of it, where that ends, and the next entry.
   let findResumes internals =
-    withNextEntries internals
+    withNextProvenEntries internals
     |> Array.fold (fun (reach, starts) (struct (fn: Function, next)) ->
       let built = findBuiltCode fn
       match tryFindCodeEnd built with

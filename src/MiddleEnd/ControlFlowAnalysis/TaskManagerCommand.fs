@@ -49,9 +49,11 @@ type internal TaskManagerCommand<'FnCtx, 'GlCtx> =
                            * callee: Addr
                            * AgentReplyChannel<CalleeStatus>
   /// Add a dependency of the caller on the fragment that it enters at the
-  /// given entry, building the fragment on its own if nothing is built there.
+  /// given entry, building the fragment on its own if nothing is built there,
+  /// and presuming it a function if a jump of the caller shows one there.
   | AddFragmentDependency of caller: Addr
                            * entry: Addr
+                           * showsFunction: bool
                            * AgentReplyChannel<CalleeStatus>
   /// Prove that a function starts where the fragment at the given address
   /// starts, as the fragment calls its own entry.
@@ -64,6 +66,9 @@ type internal TaskManagerCommand<'FnCtx, 'GlCtx> =
   | GetCalleeStatus of Addr * AgentReplyChannel<CalleeStatus>
   /// Check if a function starts at the given address.
   | IsFunctionEntry of Addr * AgentReplyChannel<bool>
+  /// Check if a function is known to start at the given address, rather than
+  /// presumed to.
+  | IsKnownFunctionEntry of Addr * AgentReplyChannel<bool>
   /// Retrieve where the fragments start within the range of a builder.
   | GetFragmentEntriesWithin of Addr * AgentReplyChannel<Addr[]>
   /// Retrieve the status of an external function, creating its builder if

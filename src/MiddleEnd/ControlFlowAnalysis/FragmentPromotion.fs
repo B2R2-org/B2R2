@@ -82,8 +82,11 @@ module private SplitOffRegionBounds =
 /// from its entry on, the fragment goes back into the range of what goes on
 /// into it, it breaks the calling convention, which a function keeps, or it is
 /// a trampoline through which the ways into it call a function, as a stub that
-/// a linker lays between a jump and a function out of its reach is. A recovery
-/// that knows every function up front promotes none.
+/// a linker lays between a jump and a function out of its reach is. The stage
+/// judges the presumed functions by the same evidence, which the recovery has
+/// built as functions already: it proves one that the evidence tells to be a
+/// function, and finds the others unfounded. A recovery that knows every
+/// function up front promotes none.
 type FragmentPromotion<'FnCtx, 'GlCtx>
   public(builders: CFGBuilderTable<'FnCtx, 'GlCtx>) =
   /// Returns the entry and the context of the given builder, if it has built
@@ -102,9 +105,14 @@ type FragmentPromotion<'FnCtx, 'GlCtx>
   let contexts =
     builders.Values |> Array.choose tryGetBuiltContext |> dict
 
+  /// Checks if a fragment or a presumed function starts at the given address,
+  /// which the stage judges, rather than a function known to be one. All of
+  /// them count as fragments in what the stage tells of them.
+  let isFragment addr = builders.IsFragment addr || builders.IsPresumed addr
+
   /// Where the fragments start that the recovery has built, in order.
   let fragments =
-    contexts.Keys |> Seq.filter builders.IsFragment |> Seq.sort |> Seq.toArray
+    contexts.Keys |> Seq.filter isFragment |> Seq.sort |> Seq.toArray
 
   /// The ways into each fragment that the recovery has built, by the entry of
   /// the fragment.
@@ -142,8 +150,7 @@ type FragmentPromotion<'FnCtx, 'GlCtx>
          && bbl.PPoint.Address = next
          && ctx.CFG.GetPreds v
             |> Array.exists (fun pred ->
-              let predBBL = pred.VData.Internals
-              not predBBL.IsAbstract && predBBL.Range.Max + 1UL = next))
+              ctx.RunsOnInto(pred.VData.Internals, next)))
 
   /// Returns where the range of the function or the fragment at the given
   /// entry ends, if anywhere: where the function after it starts, or, if its
@@ -183,7 +190,7 @@ type FragmentPromotion<'FnCtx, 'GlCtx>
       match ways.TryGetValue(pending.Pop()) with
       | true, into ->
         for way in into do
-          if ancestors.Add way.Unit && builders.IsFragment way.Unit then
+          if ancestors.Add way.Unit && isFragment way.Unit then
             pending.Push way.Unit
           else
             ()
@@ -232,7 +239,7 @@ type FragmentPromotion<'FnCtx, 'GlCtx>
   /// it as well, if it is a fragment, as leavesAncestors tells.
   let callsAsTail jumpsAsFunction entry (way: FragmentWay) =
     jumpsAsTail jumpsAsFunction entry way
-    && (not (builders.IsFragment way.Unit) || leavesAncestors way.Unit entry)
+    && (not (isFragment way.Unit) || leavesAncestors way.Unit entry)
 
   /// Checks if the code of the function whose range holds the given entry
   /// reaches the entry itself: one of its blocks holds the entry.
@@ -331,7 +338,7 @@ type FragmentPromotion<'FnCtx, 'GlCtx>
     let found = HashSet<Addr>()
     let frameless = HashSet<Addr>()
     let jumpsAsFunction entry =
-      not (builders.IsFragment entry)
+      not (isFragment entry)
       || found.Contains entry
       || frameless.Contains entry
     let mutable changed = true
@@ -382,7 +389,7 @@ type FragmentPromotion<'FnCtx, 'GlCtx>
         runs.Add(members |> List.rev |> List.toArray))
       run <- None
     for entry in contexts.Keys |> Seq.sort do
-      if builders.IsFragment entry then
+      if isFragment entry then
         match trySideOfPart entry, run with
         | Some side, Some(runSide, members, _) when side = runSide ->
           run <- Some(side, entry :: members, 0)
@@ -469,17 +476,24 @@ type FragmentPromotion<'FnCtx, 'GlCtx>
   let isPromotable jumpsAsFunction entry =
     not (isInSplitOffRegion entry) && isTailCallTarget jumpsAsFunction entry
 
-  /// Finds the fragments to promote, in order, as the least set that
-  /// isPromotable keeps to, as findLeastSet finds it.
-  let findPromotable () =
-    findLeastSet isPromotable |> Seq.sort |> Seq.toArray
+  /// The fragments to promote, as the least set that isPromotable keeps to, as
+  /// findLeastSet finds it.
+  let promotable =
+    lazy
+      if builders.IsClosed then HashSet<Addr>()
+      else findLeastSet isPromotable
 
-  /// Promotes the fragments that are functions, returning their entries in
+  /// Returns the presumed functions that the evidence tells to be none, in
   /// order.
+  member _.FindUnfounded() =
+    fragments
+    |> Array.filter (fun entry ->
+      builders.IsPresumed entry && not (promotable.Value.Contains entry))
+
+  /// Promotes the fragments that are functions, and proves the presumed
+  /// functions that are ones, returning the entries of the former in order,
+  /// as the latter are functions to the recovery already.
   member _.Run() =
-    if builders.IsClosed then
-      [||]
-    else
-      let promoted = findPromotable ()
-      for entry in promoted do builders.Promote entry |> ignore
-      promoted
+    fragments
+    |> Array.filter promotable.Value.Contains
+    |> Array.filter builders.Promote

@@ -19,6 +19,8 @@
     <Compile Include="BuilderChangesTests.fs" />
     <Compile Include="CFGBuilderTableTests.fs" />
     <Compile Include="FragmentWatchTests.fs" />
+    <Compile Include="FunctionIdentificationTests.fs" />
+    <Compile Include="TailCallEvidenceTests.fs" />
     <Compile Include="RevisionWatchersTests.fs" />
     <Compile Include="BinaryBrewTests.fs" />
     <Compile Include="PEBinaryBrewTests.fs" />

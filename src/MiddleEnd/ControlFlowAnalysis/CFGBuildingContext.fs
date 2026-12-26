@@ -61,6 +61,8 @@ type internal FragmentWays() =
 
   let leavingWithinRange = HashSet<Addr>()
 
+  let shownFunctions = HashSet<Addr>()
+
   /// The ways, each as the address of the instruction that goes there, the
   /// entry of the fragment, and how the instruction goes there.
   member _.Ways with get() = ways
@@ -88,6 +90,15 @@ type internal FragmentWays() =
   /// Checks if the jump at the given address has been noted to leave the code
   /// for a target within its range.
   member _.LeavesWithinRange(src: Addr) = leavingWithinRange.Contains src
+
+  /// Notes that a jump to the fragment at the given entry shows that a
+  /// function starts there, as TailCallEvidence tells.
+  member _.NoteShowingFunction(entry: Addr) =
+    shownFunctions.Add entry |> ignore
+
+  /// Checks if a jump to the fragment at the given entry has been noted to
+  /// show that a function starts there.
+  member _.ShowFunctionAt(entry: Addr) = shownFunctions.Contains entry
 
 /// Represents the context for building a control flow graph of a function. This
 /// exists per function, and it can include a user-defined context, too. A
@@ -139,6 +150,8 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   let mutable fragmentStops: Addr[] = [||]
 
   let mutable isFragmentUnit = false
+
+  let mutable isPresumed = false
 
   let branchesPastBoundary = HashSet<Addr>()
 
@@ -352,6 +365,14 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     with get() = isFragmentUnit
      and set v = isFragmentUnit <- v
 
+  /// Whether the function that this context builds is a presumed one, which a
+  /// jump shows to be a function, though nothing has proved it yet, so that
+  /// the promotion of fragments reads of it what it reads of a fragment.
+  /// Starting over keeps it, as the table of builders decides it.
+  member internal _.IsPresumed
+    with get() = isPresumed
+     and set v = isPresumed <- v
+
   /// Addresses of the indirect branches that the function reached past where
   /// the next function starts, as it took in their code before that function
   /// was known. Finding one builds the function again without the code, which
@@ -520,6 +541,16 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     let ins = blk.LastInstruction
     ins.IsRET || linkReturns.Contains ins.Address
 
+  /// Checks if the given block runs on into the code at the given address: it
+  /// ends right before the address, with no jump that goes nowhere else, as
+  /// code that jumps there goes to what starts at the address on purpose.
+  member internal _.RunsOnInto(blk: ILowUIRBasicBlock, addr) =
+    not blk.IsAbstract
+    && blk.Range.Max + 1UL = addr
+    && (match blk.Terminator with
+        | BinIR.LowUIR.InterJmp _ -> false
+        | _ -> true)
+
   /// Returns the ways that the function goes on into fragments, making them
   /// for the first one to be noted.
   member internal _.GetOrCreateFragmentWays() =
@@ -536,6 +567,13 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     match fragmentWays with
     | null -> false
     | ways -> ways.LeadTo entry
+
+  /// Checks if a jump of the function shows that a function starts where the
+  /// fragment at the given entry does.
+  member internal _.ShowsFunctionAt entry =
+    match fragmentWays with
+    | null -> false
+    | ways -> ways.ShowFunctionAt entry
 
   /// Sets how to find what this function writes through the pointers it gets,
   /// which runs only once its callers need to know, as a function often ends
@@ -837,10 +875,12 @@ and IManagerAccessible<'FnCtx, 'GlCtx> =
   /// which the caller enters as it leaves its range for code where no
   /// function is known to start, building the fragment on its own if nothing
   /// is built there yet, and returns the current status of what is built
-  /// there.
+  /// there. The fragment is presumed a function if a jump of the caller shows
+  /// that one starts there.
   abstract AddFragmentDependency:
        caller: Addr
      * entry: Addr
+     * showsFunction: bool
     -> CalleeStatus
 
   /// Proves that a function starts where the fragment at the given address
@@ -858,6 +898,10 @@ and IManagerAccessible<'FnCtx, 'GlCtx> =
   /// one there: a builder of a fragment builds no function, and one that
   /// failed starts none.
   abstract IsFunctionEntry: addr: Addr -> bool
+
+  /// Checks if a function is known to start at the given address, rather than
+  /// presumed to as a jump there shows.
+  abstract IsKnownFunctionEntry: addr: Addr -> bool
 
   /// Returns where the fragments start, but those that have retired, within
   /// the range of the builder at the given address, past the address, in

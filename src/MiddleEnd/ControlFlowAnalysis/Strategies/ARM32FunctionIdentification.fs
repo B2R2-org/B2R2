@@ -587,9 +587,9 @@ type ARM32FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     |> Array.distinct
 
   /// Pairs each of the recovered functions that the binary defines, in the
-  /// order of their entries, with the entry of the next one that is no
-  /// fragment, as no function starts at a fragment.
-  let withNextEntries (recovered: Function[]) =
+  /// order of their entries, with the entry of the next one that is proved to
+  /// be a function, as what lies past a function may prove a presumed one.
+  let withNextProvenEntries (recovered: Function[]) =
     let internals =
       recovered
       |> Array.filter (fun fn -> not fn.IsExternal)
@@ -598,7 +598,7 @@ type ARM32FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     let mutable next = System.UInt64.MaxValue
     for i = internals.Length - 1 downto 0 do
       nexts[i] <- next
-      if internals[i].IsFragment then () else next <- internals[i].EntryPoint
+      if internals[i].IsUnproven then () else next <- internals[i].EntryPoint
     Array.mapi (fun i fn -> fn, nexts[i]) internals
 
   /// Checks if the recovery followed the jump that ends the given vertex
@@ -697,7 +697,7 @@ type ARM32FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// starting without only branching on, and no function may cover it but
   /// through such a jump. A jump amid data proves nothing.
   let proveByTailCalls (evidence: ARM32EntryEvidence) recovered =
-    let leaving = withNextEntries recovered |> Array.map findLeavingOnce
+    let leaving = withNextProvenEntries recovered |> Array.map findLeavingOnce
     let home = leaving |> Array.collect snd |> AddrRangeUnion.ofArray
     leaving
     |> Array.collect fst
@@ -744,7 +744,7 @@ type ARM32FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// form that Identify gives, which covers functions that nothing calls or
   /// points to, such as dead code that a linker keeps.
   let findNextStarts evidence recovered =
-    withNextEntries recovered
+    withNextProvenEntries recovered
     |> Array.choose (fun (fn, next) -> tryFindStartPast evidence next fn)
 
   /// The evidence that the last round read in the recovered functions, along

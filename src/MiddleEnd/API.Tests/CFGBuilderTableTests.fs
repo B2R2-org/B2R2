@@ -84,6 +84,37 @@ type CFGBuilderTableTests() =
     CollectionAssert.AreEqual(Array.empty<Addr>, stops ())
 
   [<TestMethod>]
+  member _.``A presumed function bounds those before it until doubted``() =
+    (* The fragment at 0x20 bounds nothing until a jump shows a function
+       there, and again once the function turns out none. *)
+    let table = tableOf ()
+    table.TryGetOrCreateBuilder(null, 0x0UL) |> ignore
+    table.TryGetOrCreateFragmentBuilder(null, 0x20UL, 0x0UL) |> ignore
+    table.Presume 0x20UL
+    let isFragmentUnit () = table[0x20UL].Context.IsFragmentUnit
+    Assert.AreEqual<bool>(true, table.IsPresumed 0x20UL)
+    Assert.AreEqual<bool>(false, table.IsFragment 0x20UL)
+    Assert.AreEqual<bool>(false, isFragmentUnit ())
+    Assert.AreEqual(Some 0x20UL, table[0x0UL].NextFunctionAddress)
+    table.Demote 0x20UL
+    Assert.AreEqual<bool>(true, table.IsFragment 0x20UL)
+    Assert.AreEqual<bool>(true, isFragmentUnit ())
+    Assert.AreEqual<Addr option>(None, table[0x0UL].NextFunctionAddress)
+
+  [<TestMethod>]
+  member _.``Proving a presumed function promotes no fragment``() =
+    (* The function builds as one already, so that its proof, unlike that of a
+       fragment, leaves nothing to build again. *)
+    let table = tableOf ()
+    table.TryGetOrCreateBuilder(null, 0x0UL) |> ignore
+    table.TryGetOrCreateFragmentBuilder(null, 0x20UL, 0x0UL) |> ignore
+    table.Presume 0x20UL
+    Assert.AreEqual<bool>(false, table.Promote 0x20UL)
+    Assert.AreEqual<bool>(false, table.IsPresumed 0x20UL)
+    Assert.AreEqual<bool>(true, table.IsProven 0x20UL)
+    Assert.AreEqual<bool>(false, table[0x20UL].Context.IsPresumed)
+
+  [<TestMethod>]
   member _.``A call builds a guess that failed anew in its own set``() =
     (* A guess at 0x20 in Thumb fails, as a pointer that names ARM code with
        its lowest bit set leads to, and a call that keeps ARM says that the

@@ -267,7 +267,7 @@ type M68KFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// linker keeps.
   let findNextStarts internals =
     let covered = coverOf internals
-    withNextEntries internals
+    withNextProvenEntries internals
     |> Array.choose tryFindCodeEnd
     |> Array.choose (tryFindStartPast covered)
 
@@ -293,7 +293,7 @@ type M68KFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// returns, such as one of error with a status other than zero.
   let guessNextStarts internals =
     let covered = coverOf internals
-    withNextEntries internals
+    withNextProvenEntries internals
     |> Array.choose tryFindCodeEnd
     |> Array.choose (tryGuessStartPast covered)
 

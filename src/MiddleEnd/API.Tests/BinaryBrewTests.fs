@@ -583,6 +583,90 @@ type BinaryBrewTests() =
       [| 0x0UL; 0x20UL; 0x25UL; 0x2aUL; 0x40UL; 0x50UL; 0x60UL |]
     CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
 
+  /// Checks that code that saves a register first, which a function jumps to
+  /// from afar with its frame torn down, is a function, though it lies right
+  /// past another one that jumps there as well, which would take the code
+  /// for its own otherwise: f jumps to x past g, and g jumps to x.
+  [<TestMethod>]
+  member _.``A jump from afar shows a function to the one before it``() =
+    let code =
+      [ "e80b000000" (* 0x00: main: call f *)
+        "e816000000" (* call g *)
+        "c3" (* ret *)
+        String.replicate 5 "cc" (* int3 *)
+        "e91b000000" (* 0x10: f: jmp x *)
+        String.replicate 11 "cc" (* int3 *)
+        "85ff" (* 0x20: g: test edi,edi *)
+        "7403" (* je 0x27 *)
+        "31c0" (* xor eax,eax *)
+        "c3" (* ret *)
+        "eb07" (* 0x27: jmp x *)
+        String.replicate 7 "cc" (* int3 *)
+        "53" (* 0x30: x: push rbx *)
+        "89fb" (* mov ebx,edi *)
+        "8d4301" (* lea eax,[rbx+1] *)
+        "5b" (* pop rbx *)
+        "c3" ] (* ret *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let expected = [| 0x0UL; 0x10UL; 0x20UL; 0x30UL |]
+    CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
+    Assert.AreEqual<int>(0, fns[0x20UL].Fragments.Length)
+
+  /// Checks that a function that ends in a jump to the one right after it
+  /// calls that one as its tail, rather than runs on into it, as a linker may
+  /// lay a function right past one that jumps there: f jumps to x past g, and
+  /// g ends in a jump to x.
+  [<TestMethod>]
+  member _.``A function may end in a jump to the one right after it``() =
+    let code =
+      [ "e80b000000" (* 0x00: main: call f *)
+        "e816000000" (* call g *)
+        "c3" (* ret *)
+        String.replicate 5 "cc" (* int3 *)
+        "e91b000000" (* 0x10: f: jmp x *)
+        String.replicate 11 "cc" (* int3 *)
+        "85ff" (* 0x20: g: test edi,edi *)
+        "7407" (* je 0x2b *)
+        "31c0" (* xor eax,eax *)
+        "c3" (* ret *)
+        String.replicate 4 "cc" (* int3 *)
+        "e900000000" (* 0x2b: jmp x *)
+        "53" (* 0x30: x: push rbx *)
+        "89fb" (* mov ebx,edi *)
+        "8d4301" (* lea eax,[rbx+1] *)
+        "5b" (* pop rbx *)
+        "c3" ] (* ret *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let expected = [| 0x0UL; 0x10UL; 0x20UL; 0x30UL |]
+    CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
+
+  /// Checks that a function builds again once the promotion of a fragment past
+  /// it tells where its range ends, though nothing else is left to build: f
+  /// jumps to x past g, and g jumps to y past x, which lies within the range
+  /// of g until x turns out a function.
+  [<TestMethod>]
+  member _.``A promoted function bounds the one before it``() =
+    let code =
+      [ "e80b000000" (* 0x00: main: call f *)
+        "e816000000" (* call g *)
+        "c3" (* ret *)
+        String.replicate 5 "cc" (* int3 *)
+        "e91b000000" (* 0x10: f: jmp x *)
+        String.replicate 11 "cc" (* int3 *)
+        "e91b000000" (* 0x20: g: jmp y *)
+        String.replicate 11 "cc" (* int3 *)
+        "8d4701" (* 0x30: x: lea eax,[rdi+1] *)
+        "c3" (* ret *)
+        String.replicate 12 "cc" (* int3 *)
+        "8d4702" (* 0x40: y: lea eax,[rdi+2] *)
+        "c3" ] (* ret *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let expected = [| 0x0UL; 0x10UL; 0x20UL; 0x30UL; 0x40UL |]
+    CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
+
   /// Checks that code that saves a register first is no function where the
   /// code before it runs on into it, though a function jumps there from afar
   /// with its frame torn down: f jumps to x past g, and g runs on into x, so
@@ -623,31 +707,6 @@ type BinaryBrewTests() =
     Assert.AreEqual<bool>(false, entersFragments 0x20UL)
     Assert.AreEqual<bool>(true, holdsX 0x10UL)
     Assert.AreEqual<bool>(true, holdsX 0x20UL)
-
-  /// Checks that a function builds again once the promotion of a fragment past
-  /// it tells where its range ends, though nothing else is left to build: f
-  /// jumps to x past g, and g jumps to y past x, which lies within the range
-  /// of g until x turns out a function.
-  [<TestMethod>]
-  member _.``A promoted function bounds the one before it``() =
-    let code =
-      [ "e80b000000" (* 0x00: main: call f *)
-        "e816000000" (* call g *)
-        "c3" (* ret *)
-        String.replicate 5 "cc" (* int3 *)
-        "e91b000000" (* 0x10: f: jmp x *)
-        String.replicate 11 "cc" (* int3 *)
-        "e91b000000" (* 0x20: g: jmp y *)
-        String.replicate 11 "cc" (* int3 *)
-        "8d4701" (* 0x30: x: lea eax,[rdi+1] *)
-        "c3" (* ret *)
-        String.replicate 12 "cc" (* int3 *)
-        "8d4702" (* 0x40: y: lea eax,[rdi+2] *)
-        "c3" ] (* ret *)
-    let bytes = code |> String.concat "" |> ByteArray.ofHexString
-    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
-    let expected = [| 0x0UL; 0x10UL; 0x20UL; 0x30UL; 0x40UL |]
-    CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
 
   /// Checks that a constant that a function loads back from its frame into a
   /// register that its caller keeps tells nothing of the convention: the

@@ -91,6 +91,8 @@
     <Compile Include="Strategies\PythonFunctionIdentification.fs" />
     <Compile Include="Strategies\ICFGRecovery.fs" />
     <Compile Include="Strategies\ICFGRecoveryRules.fs" />
+    <Compile Include="Strategies\EntryValueTracker.fs" />
+    <Compile Include="Strategies\TailCallEvidence.fs" />
     <Compile Include="Strategies\CFGRecoveryCommon.fs" />
     <Compile Include="Strategies\CFGRecoveryRules.fs" />
     <Compile Include="Strategies\IntelCFGRecoveryRules.fs" />

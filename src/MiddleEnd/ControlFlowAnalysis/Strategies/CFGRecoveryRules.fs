@@ -40,14 +40,14 @@ module private CFGRecoveryRules =
   /// tail, a jump within the range of the function, or within the parts that
   /// a compiler split off it, goes on within the function, and one that
   /// leaves both for code where no function is known to start enters a
-  /// fragment there, as judgeWithin tells. A jump to the entry of the
-  /// function itself loops.
+  /// fragment there, as judgeWithin tells, even if one is presumed to start
+  /// there. A jump to the entry of the function itself loops.
   let judgeByRange (ctx: CFGBuildingContext<_, _>) jmpAddr target =
     if target = ctx.FunctionAddress then
       NotTailCall
     else
       match judgeWithin ctx jmpAddr target with
-      | EntersFragment when isFuncEntryPoint ctx target -> TailCall
+      | EntersFragment when isKnownFuncEntryPoint ctx target -> TailCall
       | judgment -> judgment
 
   /// Finds how deep in its frame the code at the given address runs, which is

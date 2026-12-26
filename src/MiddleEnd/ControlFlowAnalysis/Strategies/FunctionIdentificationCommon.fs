@@ -83,28 +83,37 @@ module internal FunctionIdentificationCommon =
     |> Set.ofSeq
 
   /// Returns, for each of the given entries in order, the entry of the next
-  /// one past it that starts no fragment, as the given flags tell, as no
-  /// function starts at a fragment.
-  let private findNextFunctionEntries (entries: Addr[]) (isFragment: bool[]) =
+  /// one past it that bounds it, as the given flags tell which do not.
+  let private findNextBoundingEntries (entries: Addr[]) (isPassed: bool[]) =
     let nexts = Array.zeroCreate entries.Length
     let mutable next = System.UInt64.MaxValue
     for i = entries.Length - 1 downto 0 do
       nexts[i] <- next
-      if isFragment[i] then () else next <- entries[i]
+      if isPassed[i] then () else next <- entries[i]
     nexts
 
   /// Pairs each of the given functions, in the order of their entries, with
-  /// the entry of the next one that is no fragment, in struct tuples, as each
-  /// round of identification pairs all of the functions anew. The functions
-  /// are read in parallel, as reading those of a large binary one after
-  /// another takes long, as they lie all over the heap.
-  let withNextEntries (fns: Function[]) =
+  /// the entry of the next one that the given check does not pass over, in
+  /// struct tuples, as each round of identification pairs all of the functions
+  /// anew. The functions are read in parallel, as reading those of a large
+  /// binary one after another takes long, as they lie all over the heap.
+  let private withNextEntriesBut isPassed (fns: Function[]) =
     let entries = fns |> ParallelArray.map (fun fn -> fn.EntryPoint)
     let sorted = Array.copy fns
     System.Array.Sort(entries, sorted)
-    let isFragment = sorted |> ParallelArray.map (fun fn -> fn.IsFragment)
-    let nexts = findNextFunctionEntries entries isFragment
+    let nexts =
+      sorted |> ParallelArray.map isPassed |> findNextBoundingEntries entries
     sorted |> ParallelArray.mapi (fun i fn -> struct (fn, nexts[i]))
+
+  /// Pairs each of the given functions, in the order of their entries, with
+  /// the entry of the next one that is no fragment, as no function starts at
+  /// a fragment.
+  let withNextEntries fns = withNextEntriesBut _.IsFragment fns
+
+  /// Pairs each of the given functions, in the order of their entries, with
+  /// the entry of the next one that is proved to be a function, as what lies
+  /// past a function may prove a presumed one there.
+  let withNextProvenEntries fns = withNextEntriesBut _.IsUnproven fns
 
   /// Returns where the direct jump that ends the vertex goes, if it ends with
   /// one.
@@ -212,7 +221,7 @@ module internal FunctionIdentificationCommon =
   /// covers but through such jumps, as a jump into the middle of a function
   /// that the recovery has built calls no function.
   let findTailCallTargets internals =
-    let leaving = withNextEntries internals |> Array.map findLeavingOnce
+    let leaving = withNextProvenEntries internals |> Array.map findLeavingOnce
     let home = leaving |> Array.collect snd |> AddrRangeUnion.ofArray
     leaving
     |> Array.collect fst

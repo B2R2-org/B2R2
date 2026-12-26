@@ -424,7 +424,8 @@ module internal CFGRecoveryCommon =
     let ch = ctx.ManagerChannel
     match action with
     | MakeTlCall _ when ctx.EntersFragmentAt calleeAddr ->
-      ch.AddFragmentDependency(fnAddr, calleeAddr)
+      let showsFunction = ctx.ShowsFunctionAt calleeAddr
+      ch.AddFragmentDependency(fnAddr, calleeAddr, showsFunction)
     | MakeTlCall _ ->
       ch.AddTailCallDependency(fnAddr, calleeAddr)
     | _ ->
@@ -441,7 +442,7 @@ module internal CFGRecoveryCommon =
   /// it would: the fragment builds again as a function. A function that calls
   /// itself proves nothing new.
   let proveSelfCall (ctx: CFGBuildingContext<_, _>) = function
-    | MakeCall _ when ctx.IsFragmentUnit ->
+    | MakeCall _ when ctx.IsFragmentUnit || ctx.IsPresumed ->
       ctx.ManagerChannel.ProveEntry ctx.FunctionAddress
     | _ ->
       ()
@@ -616,6 +617,12 @@ module internal CFGRecoveryCommon =
   let isFuncEntryPoint (ctx: CFGBuildingContext<_, _>) addr =
     ctx.ManagerChannel.IsFunctionEntry addr
 
+  /// Checks if a function is known to start at the given address, rather than
+  /// presumed to as a jump there shows, into which the code of a function
+  /// goes as into a fragment, for the promotion of fragments to read.
+  let isKnownFuncEntryPoint (ctx: CFGBuildingContext<_, _>) addr =
+    ctx.ManagerChannel.IsKnownFunctionEntry addr
+
   /// Checks if a function other than that of the given context starts at the
   /// given address: a function starts there, out of the range of the function,
   /// as isWithinRange tells, as an alt entry within the range is code of the
@@ -647,11 +654,27 @@ module internal CFGRecoveryCommon =
     else
       kind
 
+  /// Checks if the given way of the code of the given context into a fragment
+  /// shows that a function starts there, as TailCallEvidence tells: a jump of
+  /// a function that always goes there, out of the range of the function,
+  /// rather than one that leaves it within its range as the rules of the
+  /// architecture tell. A fragment shows nothing, as nothing tells yet whether
+  /// it runs as a function does, and neither does code of a binary every
+  /// function of which the recovery knows.
+  let showsFunction (ctx: CFGBuildingContext<_, _>) srcVertex way =
+    let struct (jmpAddr, callee, kind) = way
+    kind = FragmentWayKind.Jump
+    && not ctx.IsFragmentUnit
+    && not ctx.KnowsAllEntries
+    && not (ctx.GetOrCreateFragmentWays().LeavesWithinRange jmpAddr)
+    && TailCallEvidence.callsFunction ctx srcVertex callee
+
   /// Enters the fragment at the given callee, which the instruction at jmpAddr
   /// that ends the given vertex goes on into in the given way, as it leaves
   /// the function for it: the function goes there as it would to a tail, and
-  /// the recovery builds the code there on its own as a fragment. A jump to
-  /// where no code lies goes nowhere.
+  /// the recovery builds the code there on its own as a fragment, or as a
+  /// presumed function if the way shows one there. A jump to where no code
+  /// lies goes nowhere.
   let enterFragment ctx cfgRec rules srcVertex kind jmpAddr callee =
     if isExecutableAddr ctx callee then
       let callsite = LeafCallSite jmpAddr
@@ -659,6 +682,8 @@ module internal CFGRecoveryCommon =
       let way = struct (jmpAddr, callee, refineWayKind srcVertex kind)
       let ways = (ctx: CFGBuildingContext<_, _>).GetOrCreateFragmentWays()
       ways.Ways.Add way |> ignore
+      if showsFunction ctx srcVertex way then ways.NoteShowingFunction callee
+      else ()
       handleCall ctx cfgRec rules srcVertex callsite callee act
     else
       MoveOn
@@ -2231,24 +2256,6 @@ module internal CFGRecoveryCommon =
       for struct (src, _, _) in noted.Ways do
         if isKept src then noted.NoteKeepingEntryStack src else ()
 
-  /// Returns the registers that the callers of a function keep, as the
-  /// calling convention tells, whose values on entry the code of the given
-  /// context knows nothing of: all but the stack pointer and any register
-  /// whose value on entry the data flow assumes, such as a global pointer,
-  /// which may hold a constant as the code gets it. None counts where the
-  /// data flow tracks no stack pointer.
-  let findUnknownKeptRegisters (ctx: CFGBuildingContext<_, _>) =
-    let hdl = ctx.BinHandle
-    let entryValues =
-      RegisterInitialValueProvider.createForFunction hdl ctx.FunctionAddress
-    match LowUIRAddress.initialValue hdl with
-    | Some(Regular sp, _) ->
-      hdl.Conventions.Calling.CalleeSavedRegisters
-      |> Set.filter (fun rid ->
-        rid <> sp && (entryValues.TryGetInitialValue rid).IsNone)
-    | _ ->
-      Set.empty
-
   /// Checks if the given value that a store writes is a register as it is, or
   /// the low part of one, as MIPS stores a word, which the store saves.
   let isRegisterAsItIs value =
@@ -2763,7 +2770,7 @@ module internal CFGRecoveryCommon =
   /// holding a constant that it put there, which the data flow tells only
   /// where the code may do it, as mayReturnComputedConstant tells.
   let breaksCallingConvention (ctx: CFGBuildingContext<_, _>) =
-    let kept = findUnknownKeptRegisters ctx
+    let kept = TailCallEvidence.findUnknownKeptRegisters ctx
     let onEntry = findDefinedOnEntry ctx false
     let blocks =
       ctx.CFG.Vertices
@@ -2870,11 +2877,12 @@ module internal CFGRecoveryCommon =
 
   /// Notes what the promotion of fragments reads of the code of the given
   /// context once it is built through: the ways into fragments with the stack
-  /// pointer where the code entered, and, for a fragment, whether it breaks
-  /// the calling convention and whether it is a trampoline.
+  /// pointer where the code entered, and, for a fragment or a presumed
+  /// function, whether it breaks the calling convention and whether it is a
+  /// trampoline.
   let noteWhatPromotionReads (ctx: CFGBuildingContext<_, _>) =
     noteWaysKeepingEntryStack ctx
-    if ctx.IsFragmentUnit then
+    if ctx.IsFragmentUnit || ctx.IsPresumed then
       ctx.BreaksCallingConvention <- breaksCallingConvention ctx
       ctx.IsTrampoline <- isTrampoline ctx
     else

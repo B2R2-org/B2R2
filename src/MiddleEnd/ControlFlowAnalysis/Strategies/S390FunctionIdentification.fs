@@ -334,7 +334,7 @@ type S390FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// of a function at or before it reaches, along with the function, what the
   /// recovery has built of it, and where that ends.
   let findResumes internals =
-    withNextEntries internals
+    withNextProvenEntries internals
     |> Array.fold (fun (reach, starts) (struct (fn: Function, next)) ->
       let built = findBuiltCode fn
       match tryFindCodeEnd built with
@@ -391,7 +391,7 @@ type S390FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// recovery has yet to build. Nothing else leads to a function that nothing
   /// calls or points to, such as one that only calls itself.
   let findNextStarts internals =
-    withNextEntries internals
+    withNextProvenEntries internals
     |> Array.toList
     |> List.collect (fun (struct (fn, next)) -> findHoleResumes fn next)
     |> List.append (findResumes internals)
