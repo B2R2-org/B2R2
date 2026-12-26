@@ -243,6 +243,18 @@ type internal FunctionDependenceMap() =
     cg.IterCallees(caller, fun callee ->
       if callee <> caller then action callee else ())
 
+  /// Applies the given action to each immediate callee function of the given
+  /// caller other than the caller itself, whether the temporary graph or the
+  /// call graph holds the call. The action leaves the graphs as they are.
+  member this.IterCallees(caller: Addr, action) =
+    match tgVertices.TryGetValue caller with
+    | true, v ->
+      for succ in tg.GetSuccs v do
+        if succ.VData <> caller then action succ.VData else ()
+    | false, _ ->
+      ()
+    this.IterConfirmedCallees(caller, action)
+
   /// Returns an array of sets of mutually recursive nodes in the temporary
   /// dependence graph.
   member _.GetCyclicDependencies() =

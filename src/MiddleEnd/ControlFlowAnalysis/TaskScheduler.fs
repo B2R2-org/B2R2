@@ -109,6 +109,9 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   /// functions around them only while a function calls them.
   let failedCallees = HashSet<Addr>()
 
+  /// The watch over the ways into the fragments.
+  let fragmentWatch = FragmentWatch(builders, dependenceMap)
+
   /// The builders that may have yet to finish or fail, which the check for the
   /// end of the recovery reads instead of every builder: those that have left
   /// either state since the check last found them there.
@@ -227,6 +230,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
 
   let resetBuilder (builder: ICFGBuildable<_, _>) =
     tailCallsCache.Remove builder.EntryPoint |> ignore
+    fragmentWatch.NoteLosing builder.EntryPoint
     dependenceMap.RemoveCallEdgesFrom builder.EntryPoint
     delayedRequests.Remove builder.EntryPoint |> ignore
     noteChange builder
@@ -402,17 +406,6 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       else
         ())
 
-  /// Checks if the builder at the given caller address enters the fragment at
-  /// the given entry as it leaves its range, below its entry or past where
-  /// the range ends, as a function always does, which it does whether a
-  /// fragment starts there or not, rather than as a fragment goes on into
-  /// another one where it reaches its entry amid its range.
-  let entersIndependently caller entry =
-    let next = findNextFunctionAddress caller
-    not (builders.IsFragment caller)
-    || entry < caller
-    || Option.exists (fun next -> entry >= next) next
-
   /// Checks if a block that the given builder has built holds the given
   /// address.
   let holdsCodeAt (builder: ICFGBuildable<_, _>) addr =
@@ -447,6 +440,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
 #if CFGDEBUG
     dbglog ManagerTid "GiveUpGuess" $"{fnAddr:x}"
 #endif
+    fragmentWatch.NoteLosing fnAddr
     let tempCallers = dependenceMap.RemoveTemporary fnAddr
     let confirmedCallers = dependenceMap.RemoveConfirmed fnAddr
     invalidate builder
@@ -492,6 +486,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       giveUpGuess builder
     else
       let fnAddr = builder.EntryPoint
+      fragmentWatch.NoteLosing fnAddr
       let tempCallers = dependenceMap.RemoveTemporary fnAddr
       let confirmedCallers = dependenceMap.RemoveConfirmed fnAddr
       let callers = Array.append tempCallers confirmedCallers
@@ -1195,67 +1190,26 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   /// of the recovery last went through them.
   let hasUnsettled () = unsettled |> Seq.exists (not << isSettled)
 
-  /// Checks if the given builder has built what it builds, so that what it
-  /// enters is reached.
-  let hasBuilt (builder: IFunctionBuilder) =
-    builder.BuilderState = Finished || builder.BuilderState = ForceFinished
-
-  /// Checks if the function at the given address has built, and has neither
-  /// retired nor is a fragment.
-  let isBuiltFunction addr =
-    not (builders.IsFragment addr)
-    && not (builders.IsRetired addr)
-    && hasBuilt builders[addr]
-
-  /// Finds the fragments that the functions reach, as they leave their ranges
-  /// for them, and as those fragments leave theirs in turn, as
-  /// entersIndependently tells: a fragment that only fragments enter, where
-  /// they reach its entry amid their ranges, is reached by none of them. The
-  /// search starts from the callers of the fragments, as the fragments are
-  /// far fewer than the functions, and it runs each time every builder is
-  /// done.
-  let findReachedFragments () =
-    let reached = HashSet<Addr>()
-    let queue = Queue<Addr>()
-    let reach caller callee =
-      if builders.IsFragment callee
-         && entersIndependently caller callee
-         && reached.Add callee
-         && hasBuilt builders[callee] then
-        queue.Enqueue callee
-      else
-        ()
-    for entry in builders.GetFragmentEntries() do
-      for caller in dependenceMap.GetConfirmedCallers entry do
-        if isBuiltFunction caller then reach caller entry else ()
-    while queue.Count > 0 do
-      let caller = queue.Dequeue()
-      dependenceMap.IterConfirmedCallees(caller, fun callee ->
-        reach caller callee)
-    reached
-
-  /// Retires the given fragment, which no function reaches, and builds again
-  /// the reached fragments that went on into it, which take in its code from
-  /// then on.
-  let retireFragment (reached: HashSet<Addr>) entry =
-    builders.Retire entry
+  /// Builds again the fragments that go on into the retired one at the given
+  /// entry, but the retired ones, which take in its code from then on.
+  let restartFragmentsEntering entry =
     for caller in dependenceMap.GetConfirmedCallers entry do
       match tryGetBuildable caller with
-      | Some fragment when reached.Contains caller ->
+      | Some fragment when builders.IsLiveFragment caller ->
         restartBuilderIfNotInProgress fragment
       | _ ->
         ()
 
   /// Retires the fragments that no function reaches any longer, once every
-  /// builder is done, as findReachedFragments tells, as when the function that
+  /// builder is done, as the watch over them tells, as when the function that
   /// left its range for one builds again in a range that has changed since: a
   /// fragment that nothing reaches stops no fragment, and the identification
   /// reads none of it, so that what is left is what the recovery builds had
   /// the fragment never come to light.
   let retireUnreachedFragments () =
-    let reached = findReachedFragments ()
-    for entry in builders.GetLiveFragmentEntries() do
-      if reached.Contains entry then () else retireFragment reached entry
+    let unreached = fragmentWatch.TakeUnreached()
+    for entry in unreached do builders.Retire entry
+    for entry in unreached do restartFragmentsEntering entry
 
   /// Retires the builders of the functions that calls led to whose building
   /// failed, once every builder is done, if no function calls them any
@@ -1310,7 +1264,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     match getTerminationStatus () with
     | AllDone ->
       retireUncalledFailures ()
-      retireUnreachedFragments ()
+      if hasUnsettled () then () else retireUnreachedFragments ()
       if hasUnsettled () then () else giveUpReachedGuesses ()
       if hasUnsettled () then ()
       elif not (rebuildRevised ()) then buildMoreOrTerminate ()
@@ -1558,6 +1512,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     builders.NoteEntryMode(addr, mode)
     if builders.ReplaceFailedGuess(msgbox, addr, mode) then
       failedCallees.Remove addr |> ignore
+      fragmentWatch.NoteLosing addr
       dependenceMap.RemoveCallEdgesFrom addr
       noteGuessChange ()
     else
@@ -1599,10 +1554,11 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     builders.TryGetOrCreateFragmentBuilder(msgbox, entry, caller) |> ignore
     if builders.IsRetired entry
        && builders.IsFragment entry
-       && entersIndependently caller entry then
+       && fragmentWatch.EntersIndependently(caller, entry) then
       reviveFragment entry
     else
       ()
+    fragmentWatch.Note entry
     if bounded then restartFunctionCutAt entry else ()
     if not wasLive && builders.IsLiveFragment entry then
       restartFragmentsHolding entry

@@ -476,13 +476,6 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
   /// Checks if a fragment that has not retired starts at the given address.
   member internal _.IsLiveFragment(addr: Addr) = isLiveFragment addr
 
-  /// Returns where the fragments start, whether they have retired or not.
-  member internal _.GetFragmentEntries() = Seq.toArray fragments
-
-  /// Returns where the fragments that have not retired start.
-  member internal _.GetLiveFragmentEntries() =
-    fragments |> Seq.filter (not << retired.Contains) |> Seq.toArray
-
   /// Returns where the fragments that have not retired start between the
   /// closest function below the given address and the address: those whose
   /// ranges hold the address.

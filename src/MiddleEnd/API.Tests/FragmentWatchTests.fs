@@ -1,0 +1,86 @@
+(*
+  B2R2 - the Next-Generation Reversing Platform
+
+  Copyright (c) SoftSec Lab. @ KAIST, since 2016
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+*)
+
+namespace B2R2.MiddleEnd.Tests
+
+open Microsoft.VisualStudio.TestTools.UnitTesting
+open B2R2
+open B2R2.FrontEnd
+open B2R2.MiddleEnd.ControlFlowAnalysis
+open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
+
+[<TestClass>]
+type FragmentWatchTests() =
+  let none = Array.empty<Addr>
+
+  let finish (builder: ICFGBuildable<_, _> option) =
+    builder |> Option.iter (fun b -> b.ForceFinish CalleeInfo.Unknown)
+
+  /// Makes the builder table of a raw x86-64 image of nops with functions and
+  /// fragments built at the given entries.
+  let tableOf functions fragments =
+    let isa = ISA(Architecture.Intel, WordSize.Bit64)
+    let hdl = BinHandle.LoadRawImage(Array.create 0x80 0x90uy, isa)
+    let strategy =
+      CFGRecovery<DummyContext, DummyContext>(CFGRecoveryOptions.Default)
+    let table = CFGBuilderTable(hdl, ExceptionInfo hdl, null, strategy)
+    for entry in functions do
+      table.TryGetOrCreateBuilder(null, entry) |> finish
+    for entry in fragments do
+      table.TryGetOrCreateFragmentBuilder(null, entry, 0x0UL) |> finish
+    table
+
+  /// Has the function at the given address forget what it calls.
+  let forget (watch: FragmentWatch<_, _>) (map: FunctionDependenceMap) addr =
+    watch.NoteLosing addr
+    map.RemoveCallEdgesFrom addr
+
+  [<TestMethod>]
+  member _.``Fragments that only each other enter are unreached``() =
+    (* The function at 0x0 enters the fragment at 0x10, which enters the one
+       at 0x20 past the function at 0x18, which goes back to the first one.
+       Once the function enters none, no function reaches either. *)
+    let table = tableOf [ 0x0UL; 0x18UL ] [ 0x10UL; 0x20UL ]
+    let map = FunctionDependenceMap()
+    let watch = FragmentWatch(table, map)
+    map.AddDependency(0x0UL, 0x10UL, false)
+    map.AddDependency(0x10UL, 0x20UL, false)
+    map.AddDependency(0x20UL, 0x10UL, false)
+    for entry in [ 0x10UL; 0x20UL ] do watch.Note entry
+    CollectionAssert.AreEqual(none, watch.TakeUnreached())
+    forget watch map 0x0UL
+    CollectionAssert.AreEqual([| 0x10UL; 0x20UL |], watch.TakeUnreached())
+
+  [<TestMethod>]
+  member _.``A fragment that another one runs into is unreached``() =
+    (* The fragment at 0x10 ranges past the one at 0x20, as no function lies
+       between them, so it would hold the code there itself, if no fragment
+       started there. *)
+    let table = tableOf [ 0x0UL ] [ 0x10UL; 0x20UL ]
+    let map = FunctionDependenceMap()
+    let watch = FragmentWatch(table, map)
+    map.AddDependency(0x0UL, 0x10UL, false)
+    map.AddDependency(0x10UL, 0x20UL, false)
+    for entry in [ 0x10UL; 0x20UL ] do watch.Note entry
+    CollectionAssert.AreEqual([| 0x20UL |], watch.TakeUnreached())

@@ -24,6 +24,7 @@
 
 namespace B2R2.MiddleEnd.Tests
 
+open System.Collections.Generic
 open Microsoft.VisualStudio.TestTools.UnitTesting
 open B2R2
 open B2R2.MiddleEnd.ControlFlowAnalysis
@@ -59,6 +60,17 @@ type FunctionDependenceMapTests() =
     let expected = [| 0x10UL; 0x20UL |]
     CollectionAssert.AreEqual(expected, map.Confirm 0x100UL)
     CollectionAssert.AreEqual(expected, map.GetConfirmedCallers 0x100UL)
+
+  [<TestMethod>]
+  member _.``Callees are gone through whether confirmed or not``() =
+    let map = FunctionDependenceMap()
+    map.AddDependency(0x10UL, 0x100UL, true)
+    map.AddDependency(0x10UL, 0x200UL, false)
+    map.AddDependency(0x10UL, 0x10UL, false)
+    map.AddDependency(0x20UL, 0x300UL, false)
+    let callees = List<Addr>()
+    map.IterCallees(0x10UL, callees.Add)
+    CollectionAssert.AreEqual([| 0x100UL; 0x200UL |], callees.ToArray())
 
   /// A function that many call, as a routine that reports a failure does,
   /// loses a caller each time one is built again, which must cost nothing
