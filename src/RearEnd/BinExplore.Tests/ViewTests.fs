@@ -118,7 +118,7 @@ type ViewTests() =
           { binary with
               Sections = [ section ]
               ExpandedSections =
-                if expanded then set [ section.Address ] else Set.empty })
+                if expanded then set [ section.Index ] else Set.empty })
       Headless.Run(fun () -> inspect (SectionList.view model ignore) texts)
       |> Array.contains "Permission"
     let shown = [ detailsShown true; detailsShown false ]

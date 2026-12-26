@@ -620,8 +620,6 @@ let private buildLoadedBinaryModel source model info =
       match API.getFunctions source false with
       | Ok fns -> fns |> Array.map (fun fn -> fn.EntryPoint, fn.Name)
       | Error _ -> [||]
-    let sections =
-      secs |> ImmutableArray.map SectionItem.make |> List.ofArray
     let numDigits = (file.ISA.WordSize |> WordSize.toByteWidth) * 2
     let fontSize = model.Theme.Font.Monospace.FontSize
     let hexdump =
@@ -631,7 +629,7 @@ let private buildLoadedBinaryModel source model info =
     let functionItems =
       fns |> Array.map (FunctionItem.ofFunction file) |> List.ofArray
     { BinaryModel.withFunctions functionItems externalNames binary with
-        Sections = sections
+        Sections = SectionItem.ofSections secs
         ImportList = ImportListState.create (ImportItem.ofFile file)
         Hexdump = Some hexdump
         StatusBarState = FileLoaded(info.Target.Path, formatOf info file) }
@@ -1369,20 +1367,64 @@ let linearAnalysisCompleted arbiter model request doc state =
   | _ ->
     model, Cmd.none
 
-/// Opens the shared linear view at the given address, which waits for the
-/// document if it has yet to come.
+/// Opens the shared linear view at the given file offset, which waits for the
+/// document if it has yet to come. Whatever the status bar tells, such as
+/// that an address before this one had no bytes to show, is over by then.
+let private openLinearViewAtOffset arbiter (model: Model) offset =
+  let model = { model with StatusMessage = None }
+  let model, cmd = openLinearViewTab arbiter model
+  match model.LinearDocument with
+  | Some _ ->
+    let model, _ = setTopFileOffset arbiter model offset
+    selectLinearRowAt offset model, cmd
+  | None ->
+    setLinearFocusOffset (Some offset) model, cmd
+
+/// Opens the shared linear view at the given address.
 let openLinearViewAt arbiter (model: Model) addr =
   match tryGetFileOffsetOfAddr (getBinarySource arbiter model) addr with
   | Some offset ->
-    let model, cmd = openLinearViewTab arbiter model
-    match model.LinearDocument with
-    | Some _ ->
-      let model, _ = setTopFileOffset arbiter model offset
-      selectLinearRowAt offset model, cmd
-    | None ->
-      setLinearFocusOffset (Some offset) model, cmd
+    openLinearViewAtOffset arbiter model offset
   | None ->
     noBytesMessage (getBinarySource arbiter model) addr |> tellStatus model
+
+/// Scrolls the linear view to the header of the given section, which starts at
+/// the given file offset. Nothing is selected if the section has no bytes, as
+/// those after its header are of another one.
+let private scrollToSectionHeader (section: SectionItem) offset model =
+  let scroll doc (state: LinearViewState) =
+    let state =
+      match LinearDocument.tryFindSectionHeader doc section offset with
+      | Some index ->
+        { state with ScrollOffsetY = LinearViewState.itemTop state index }
+        |> clampLinearScrollState
+      | None ->
+        state
+    if section.Section.FileSize > 0UL then state
+    else { state with TokenSelection = None }
+  Model.mapSelectedBinary (fun binary ->
+    { binary with
+        LinearViewState =
+          Option.map2 scroll binary.LinearDocument binary.LinearViewState
+          |> Option.orElse binary.LinearViewState }) model
+
+/// Opens the shared linear view at the header of the given section. Where the
+/// section is in the file tells that, as one that is not loaded, such as a
+/// symbol table, has no address. The status bar tells if it has no bytes.
+let openLinearViewAtSection arbiter (model: Model) (section: SectionItem) =
+  let model, cmd =
+    match LinearDocument.tryHeaderOffset model.Sections section with
+    | Some offset ->
+      let model, cmd = openLinearViewAtOffset arbiter model (int64 offset)
+      scrollToSectionHeader section offset model, cmd
+    | None ->
+      model, Cmd.none
+  if section.Section.FileSize > 0UL then
+    model, cmd
+  else
+    let message = $"{section.Name} has no bytes in the file."
+    let model, statusCmd = tellStatus model message
+    model, Cmd.batch [ cmd; statusCmd ]
 
 let updateHexdump arbiter (model: Model) msg =
   match msg with
@@ -2040,10 +2082,10 @@ let closeSearch (model: Model) =
 let clearSearch (model: Model) =
   { model with SearchBox = SearchState.empty }, Cmd.none
 
-let toggleSection model address =
+let toggleSection model index =
   let toggle expanded =
-    if Set.contains address expanded then Set.remove address expanded
-    else Set.add address expanded
+    if Set.contains index expanded then Set.remove index expanded
+    else Set.add index expanded
   let model =
     Model.mapSelectedBinary
       (fun b -> { b with ExpandedSections = toggle b.ExpandedSections }) model

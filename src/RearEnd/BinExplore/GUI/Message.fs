@@ -76,6 +76,8 @@ type Message =
   | OpenCFGTabAt of fn: FunctionItem * addr: Addr
   /// Message to open the shared linear view at the given address.
   | OpenLinearViewAt of addr: Addr
+  /// Message to open the shared linear view at the start of the given section.
+  | OpenLinearViewAtSection of section: SectionItem
   /// Message to go where the given message goes, remembering the place that it
   /// leaves so that going back returns there. Whatever takes a view elsewhere
   /// at once goes through this, while scrolling and dragging do not, nor do the
@@ -162,8 +164,8 @@ type Message =
   | UpdateFunctionFilter of string
   /// Message to switch the visible workspace panel.
   | SelectWorkspacePanel of WorkspacePanel
-  /// Message to show or hide the details of the section at the address.
-  | ToggleSection of Addr
+  /// Message to show or hide the details of the section of the given index.
+  | ToggleSection of index: int
   /// Message to show only the imports whose names or libraries contain the
   /// given text.
   | SetImportFilter of text: string

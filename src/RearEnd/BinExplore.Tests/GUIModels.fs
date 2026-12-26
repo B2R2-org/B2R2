@@ -143,7 +143,7 @@ module GUIModels =
 
   /// Returns a code section at 0x1000.
   let textSection =
-    SectionItem.make
+    SectionItem.make 1
       { Name = ".text"
         Address = 0x1000UL
         Size = 0x10UL

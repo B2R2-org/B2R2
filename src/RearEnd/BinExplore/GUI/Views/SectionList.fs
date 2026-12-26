@@ -93,32 +93,42 @@ let private sectionItemHeaderText model (section: SectionItem) =
     ]
   ]
 
-let private sectionItemHeaderView model dispatch section isExpanded =
+/// Returns the button that shows or hides the details of the given section.
+let private toggleButton model dispatch (section: SectionItem) isExpanded =
   Button.create [
     Button.background model.Theme.Common.Transparent
-    Button.foreground model.Theme.Text.Primary
     Button.borderThickness 0.0
     Button.padding (8.0, 6.0)
-    Button.horizontalContentAlignment HorizontalAlignment.Stretch
+    Control.verticalAlignment VerticalAlignment.Stretch
     Button.content (
-      Grid.create [
-        Grid.columnDefinitions "Auto,*,Auto"
-        Grid.children [
-          TextBlock.create [
-            TextBlock.text (if isExpanded then "▼" else "▶")
-            TextBlock.margin (0.0, 0.0, 8.0, 0.0)
-            TextBlock.foreground model.Theme.Text.Muted
-            TextBlock.fontSize model.Theme.Font.Scale.XSmall
-            TextBlock.verticalAlignment VerticalAlignment.Center
-          ]
-          Grid.create [
-            Grid.column 1
-            Grid.children [ sectionItemHeaderText model section ]
-          ]
-        ]
+      TextBlock.create [
+        TextBlock.text (if isExpanded then "▼" else "▶")
+        TextBlock.foreground model.Theme.Text.Muted
+        TextBlock.fontSize model.Theme.Font.Scale.XSmall
+        TextBlock.verticalAlignment VerticalAlignment.Center
       ]
     )
-    Button.onClick (fun _ -> dispatch (ToggleSection section.Address))
+    Button.onClick (fun _ -> dispatch (ToggleSection section.Index))
+  ]
+
+let private sectionItemHeaderView model dispatch section isExpanded =
+  Grid.create [
+    Grid.columnDefinitions "Auto,*"
+    Grid.children [
+      toggleButton model dispatch section isExpanded
+      Button.create [
+        Grid.column 1
+        Button.background model.Theme.Common.Transparent
+        Button.foreground model.Theme.Text.Primary
+        Button.borderThickness 0.0
+        Button.padding (0.0, 6.0, 8.0, 6.0)
+        Button.horizontalAlignment HorizontalAlignment.Stretch
+        Button.horizontalContentAlignment HorizontalAlignment.Stretch
+        Button.content (sectionItemHeaderText model section)
+        Button.onClick (fun _ ->
+          dispatch (Navigate(OpenLinearViewAtSection section)))
+      ]
+    ]
   ]
 
 let private detailRow model label value =
@@ -175,7 +185,7 @@ let private sectionItemDetailView (model: Model) (section: SectionItem) =
   ]
 
 let private sectionItemView (model: Model) dispatch (section: SectionItem) =
-  let isExpanded = Set.contains section.Address model.ExpandedSections
+  let isExpanded = Set.contains section.Index model.ExpandedSections
   Border.create [
     Border.borderThickness (0.0, 0.0, 0.0, 1.0)
     Border.borderBrush model.Theme.Panel.Border
@@ -190,7 +200,7 @@ let private sectionItemView (model: Model) dispatch (section: SectionItem) =
       ]
     )
   ]
-  |> View.withKey $"section-item-{section.Address:X}"
+  |> View.withKey $"section-item-{section.Index}"
 
 let private listBodyView (model: Model) dispatch =
   ScrollViewer.create [

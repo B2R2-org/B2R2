@@ -124,24 +124,47 @@ module LinearDocument =
           | _, comment -> comments[ins.Address] <- comment
     disasms, comments
 
-  let private tryGetSectionInfo (section: SectionItem) =
+  /// Returns the end of the bytes of the section that comes last among those
+  /// before the given address, if any has bytes.
+  let private tryEndOfBytesBefore (addr: Addr) (sections: SectionItem list) =
+    sections
+    |> List.choose (fun section ->
+      match section.Section.Offset with
+      | Some offset when section.Section.FileSize > 0UL
+                         && section.Address < addr ->
+        Some(section.Address, offset + section.Section.FileSize)
+      | _ ->
+        None)
+    |> List.sortBy fst
+    |> List.tryLast
+    |> Option.map snd
+
+  /// Returns the file offset that the header of the given one of the sections
+  /// goes to, if any. A section without bytes, such as .bss, may have no offset
+  /// of its own. Its header then follows the bytes of the section before it,
+  /// which is where an ELF file says that it is.
+  let tryHeaderOffset sections (section: SectionItem) =
+    section.Section.Offset
+    |> Option.orElseWith (fun () ->
+      tryEndOfBytesBefore section.Address sections)
+    |> Option.map int
+
+  let private tryGetSectionInfo sections (section: SectionItem) =
     let sec = section.Section
-    match sec.Offset with
-    | Some offset ->
-      Some(
+    let isLinkage = sec.Kind = DynamicLinkageSection
+    let isNoBit = sec.Kind = UninitializedDataSection || sec.Offset.IsNone
+    tryHeaderOffset sections section
+    |> Option.map (fun offset ->
+      let location =
         { Address = section.Address
-          Offset = int offset
-          ItemLength = 0 }, (* header itself in LinearView has no length*)
-        sec.Kind = DynamicLinkageSection,
-        sec.Kind = UninitializedDataSection
-      )
-    | None ->
-      None (* The section has no file position; not placed in LinearView. *)
+          Offset = offset
+          ItemLength = 0 } (* header itself in LinearView has no length *)
+      location, isLinkage, isNoBit)
 
   let private buildSectionHeadersByOffset sections =
     sections
     |> List.choose (fun section ->
-      tryGetSectionInfo section
+      tryGetSectionInfo sections section
       |> Option.map (fun (loc, isLinkage, isNoBit) ->
         let iloc = loc :> ILinearItemLocation
         loc.Offset, SectionHeader(iloc, section.Name, isLinkage, isNoBit))
@@ -319,6 +342,19 @@ module LinearDocument =
         | Some offset when offset < targetOffset -> loop (mid + 1) high
         | _ -> loop low mid
     loop 0 doc.LinearItems.Count
+
+  /// Returns the index of the header of the given section, which starts at the
+  /// given file offset, if the document has it. Sections may share an offset,
+  /// as one without bytes does with the one after it.
+  let tryFindSectionHeader doc (section: SectionItem) offset =
+    let rec loop index =
+      match tryGetItem doc index with
+      | Some(SectionHeader(loc, name, _, _)) when loc.Offset = offset ->
+        if name = section.Name && loc.Address = section.Address then Some index
+        else loop (index + 1)
+      | _ ->
+        None
+    loop (findFirstIndexAtOrAfterOffset doc offset)
 
   let private covers (loc: ILinearItemLocation) offset =
     loc.Offset <= offset && offset < loc.Offset + loc.ItemLength

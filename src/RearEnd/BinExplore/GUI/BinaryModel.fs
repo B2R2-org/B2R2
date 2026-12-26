@@ -35,7 +35,8 @@ type BinaryModel =
     FunctionNames: Map<Addr, string>
     FunctionFilter: string
     Sections: SectionItem list
-    ExpandedSections: Set<Addr>
+    /// The indices of the sections whose details are shown.
+    ExpandedSections: Set<int>
     ImportList: ImportListState
     WorkspacePanel: WorkspacePanel
     LinearDocument: LinearDocument option

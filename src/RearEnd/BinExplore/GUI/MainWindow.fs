@@ -87,6 +87,8 @@ type MainWindow<'FnCtx, 'GlCtx>
       Update.openCFGTabAt arbiter model fnItem addr
     | OpenLinearViewAt addr ->
       Update.openLinearViewAt arbiter model addr
+    | OpenLinearViewAtSection section ->
+      Update.openLinearViewAtSection arbiter model section
     | Navigate message ->
       Update.navigate update model message
     | GoBack ->
@@ -157,8 +159,8 @@ type MainWindow<'FnCtx, 'GlCtx>
       Update.updateFunctionFilter model text
     | SelectWorkspacePanel panel ->
       Update.selectWorkspacePanel model panel
-    | ToggleSection address ->
-      Update.toggleSection model address
+    | ToggleSection index ->
+      Update.toggleSection model index
     | SetImportFilter text ->
       Update.setImportFilter model text
     | SelectImportRow row ->
