@@ -56,12 +56,6 @@ module internal Fixup =
       map[f.FixupAddr] <- f
     map
 
-  /// Checks whether the given address holds a bind (import) fixup.
-  let isBindAt (map: FixupMap) addr =
-    match map.TryGetValue addr with
-    | true, { FixupTarget = Bind _ } -> true
-    | _ -> false
-
   /// Collects the names of the loaded dylibs in load-command order, so a bind
   /// library ordinal can be used as a 1-based index into the result.
   let dylibNames cmds =

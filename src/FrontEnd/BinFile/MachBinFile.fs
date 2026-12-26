@@ -443,48 +443,27 @@ type MachBinFile private(path, bytes: byte[], toolBox, regFactoryOpt) =
         Error ErrorCase.SymbolNotFound
     }
 
-  let fixupImports =
-    lazy
-      fixups.Value
-      |> Array.choose (fun fixup ->
-        match fixup.FixupTarget with
-        | Bind(name, library, _) ->
-          Some { Name = name
-                 LibraryName = library
-                 TrampolineAddress = None
-                 TableAddress = fixup.FixupAddr }
-        | Rebase _ ->
-          None)
-
-  (* Stub-based binaries already describe imports via the symbol store; only
-     fall back to dyld fixup binds when there is no classic import table (e.g.
-     chained-fixups or dyld-info dylibs without __stubs). *)
   let importEntries =
-    lazy
-      let classic = getPLT syms.Value
-      let entries =
-        if Array.isEmpty classic then fixupImports.Value else classic
-      ImmutableArray.ofArray entries
+    lazy (getImports syms.Value fixups.Value |> ImmutableArray.ofArray)
 
-  (* Only the stub addresses are ever asked for by address, so they are kept
-     on their own rather than looked for among the entries each time. *)
-  let trampolineAddrs =
+  (* The addresses that an import is asked for by, its stub or else its slot,
+     are kept on their own rather than looked for among the entries each
+     time. *)
+  let importAddrs =
     lazy
       let addrs = HashSet<Addr>()
-      for entry in syms.Value.Imports do
-        match entry.TrampolineAddress with
-        | Some addr -> addrs.Add addr |> ignore
-        | None -> ()
+      for entry in importEntries.Value do
+        entry.TrampolineAddress
+        |> Option.defaultValue entry.TableAddress
+        |> addrs.Add
+        |> ignore
       addrs
 
   let importTable =
     Some { new IImportTable with
       member _.Imports = importEntries.Value
 
-      member _.IsInImportTable addr =
-        trampolineAddrs.Value.Contains addr
-        || (Array.isEmpty syms.Value.Imports
-            && Fixup.isBindAt fixupMap.Value addr)
+      member _.IsInImportTable addr = importAddrs.Value.Contains addr
     }
 
   let segments =

@@ -25,6 +25,7 @@
 module internal B2R2.FrontEnd.BinFile.Mach.Helper
 
 open System
+open System.Collections.Generic
 open B2R2
 open B2R2.Collections
 open B2R2.FrontEnd.BinFile
@@ -281,6 +282,36 @@ let autolinkedLibraries cmds =
   |> Array.collect libNamesOf
   |> Array.distinct
 
-let getPLT symInfo =
-  symInfo.Imports
-  |> Array.sortBy (fun entry -> entry.TrampolineAddress)
+/// Returns the imports that the given fixups bind and that the ones the symbol
+/// pointers name leave out: those of a file that has no such pointers, and
+/// those whose slots are among its data. A symbol that the file defines
+/// itself is none, though the loader may bind it to a definition elsewhere.
+let private getBoundImports symInfo (fixups: Fixup[]) =
+  let slots = symInfo.Imports |> Seq.map _.TableAddress |> HashSet
+  let ownNames =
+    symInfo.SymbolArray
+    |> Seq.filter (fun s -> s.IsExternal && Symbol.IsDefined s)
+    |> Seq.map _.SymName
+    |> HashSet
+  fixups
+  |> Array.choose (fun fixup ->
+    match fixup.FixupTarget with
+    | Bind(name, library, _)
+      when not (ownNames.Contains name || slots.Contains fixup.FixupAddr) ->
+      Some { Name = name
+             LibraryName = library
+             TrampolineAddress = None
+             TableAddress = fixup.FixupAddr }
+    | _ ->
+      None)
+  |> Array.distinctBy _.TableAddress
+
+/// Returns the imports of the file: those with a stub first, sorted by stub,
+/// and then those that code reaches through their slots alone, by slot.
+let getImports symInfo fixups =
+  let withStub, withoutStub =
+    symInfo.Imports |> Array.partition _.TrampolineAddress.IsSome
+  let bound = getBoundImports symInfo fixups
+  Array.append
+    (withStub |> Array.sortBy _.TrampolineAddress)
+    (Array.append withoutStub bound |> Array.sortBy _.TableAddress)
