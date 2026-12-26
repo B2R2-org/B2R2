@@ -252,6 +252,33 @@ module CrossReferenceItem =
     | Some xref -> Some xref
     | None -> Array.tryHead from
 
+  /// Returns the address that the references to the given word are to, in the
+  /// line of the given address: where the word leads, if anywhere, or the
+  /// address of the line if the word is that, or the value that it spells if
+  /// something refers there, or else what the instruction refers to. Without
+  /// any of them, it is the value, or else the address of the line.
+  let referredAddress state (word: AsmWord) link addr =
+    let xrefs = CrossReferenceState.tryGetCrossReferences state
+    let isReferred target =
+      xrefs |> Option.exists (fun xrefs -> xrefs.To(target).Length > 0)
+    let primary =
+      xrefs
+      |> Option.bind (fun xrefs -> tryPrimaryReference xrefs addr)
+      |> Option.map (fun xref -> xref.Target)
+    match link, word.AsmWordKind with
+    | Some target, _ ->
+      target
+    | None, AsmWordKind.Address ->
+      addr
+    | None, AsmWordKind.Value ->
+      let value = SearchResult.tryParseHexAddress word.AsmWordValue
+      Option.filter isReferred value
+      |> Option.orElse primary
+      |> Option.orElse value
+      |> Option.defaultValue addr
+    | None, _ ->
+      Option.defaultValue addr primary
+
   /// Returns where a double click on the given address goes: where its
   /// instruction refers, or else back to the one reference to it, if that is
   /// the only one.

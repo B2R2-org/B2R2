@@ -865,18 +865,22 @@ let private tokenWords loaded token =
   let lines = (vertex.VData :> IVisualizable).Visualize()
   lines[token.LineIndex]
 
-/// Goes to the given address from the CFG of the function at the given
-/// address: to its instruction if the function has it, or else to the CFG of
-/// the function that starts there, or else to the linear view. Going back
-/// returns from there.
-let private openPCTarget provider model dispatch fnAddr target =
-  let model: Model = model
+/// Returns the message that goes to the CFG of the function that starts at the
+/// given address, or else to the linear view, which going back returns from.
+let goToFunction (model: Model) target =
+  match Map.tryFind target model.FunctionsByAddress with
+  | Some fnItem -> Navigate(OpenCFGTab fnItem)
+  | None -> Navigate(OpenLinearViewAt target)
+
+/// Returns the message that goes to the given address from the CFG of the
+/// function at the given address: to its instruction if the function has it,
+/// or else to the CFG of the function that starts there, or else to the linear
+/// view. Going back returns from there.
+let goToAddress provider model fnAddr target =
   if (provider: ITokenContextProvider).IsAddressInFunction(fnAddr, target) then
-    dispatch (Navigate(CFGPaneMsg(JumpPanToAddr target)))
+    Navigate(CFGPaneMsg(JumpPanToAddr target))
   else
-    match Map.tryFind target model.FunctionsByAddress with
-    | Some fnItem -> dispatch (Navigate(OpenCFGTab fnItem))
-    | None -> dispatch (Navigate(OpenLinearViewAt target))
+    goToFunction model target
 
 /// Returns where the comment token of the given line leads: the address that
 /// the comment names, or else the target of the cross reference of its
@@ -902,22 +906,25 @@ let private navigationOf provider (model: Model) dispatch fnAddr =
       fun xref -> dispatch (CrossReferenceItem.goToSource functions xref)
     TokenMenu.ToTarget =
       fun xref -> dispatch (CrossReferenceItem.goToTarget functions xref)
-    TokenMenu.ToAddress = openPCTarget provider model dispatch fnAddr }
+    TokenMenu.ToAddress =
+      fun addr -> dispatch (goToAddress provider model fnAddr addr) }
+
+let private subjectOf model loaded token =
+  let words = tokenWords loaded token
+  let fnAddr = loaded.FunctionAddress
+  { TokenMenu.Word = words[token.WordIndex]
+    TokenMenu.Words = words
+    TokenMenu.Address =
+      token.Range |> Option.map (fun r -> r.Min) |> Option.defaultValue fnAddr
+    TokenMenu.FunctionEntry = Some fnAddr
+    TokenMenu.Link = tryCommentLink model words token }
 
 /// Opens the context menu of the given token, which the linear view shares.
 /// Building the menu lifts the instruction, so it happens here, once per
 /// request, rather than for every visible token on every render.
 let private openTokenMenu provider model dispatch loaded token target =
-  let words = tokenWords loaded token
-  let fnAddr = loaded.FunctionAddress
-  let subject =
-    { TokenMenu.Word = words[token.WordIndex]
-      TokenMenu.Words = words
-      TokenMenu.Address =
-        token.Range |> Option.map (fun r -> r.Min) |> Option.defaultValue fnAddr
-      TokenMenu.FunctionEntry = Some fnAddr
-      TokenMenu.Link = tryCommentLink model words token }
-  let nav = navigationOf provider model dispatch fnAddr
+  let subject = subjectOf model loaded token
+  let nav = navigationOf provider model dispatch loaded.FunctionAddress
   let menu = TokenMenu.create provider model dispatch nav subject
   (VirtualDom.create menu :?> ContextMenu).Open target
 
@@ -937,13 +944,12 @@ let private onNodeContextRequested provider model dispatch loaded e =
   | _ ->
     ()
 
-/// Follows what the instruction in the given range, whose disassembly is of
-/// the given words, refers to: the target of its cross reference, or else
-/// where it branches, or else the address that its comment names, as that of
-/// an instruction that computes an address does. Falling through to the next
-/// instruction is no branch to follow.
-let private followInstruction provider model dispatch fnAddr range words =
-  let model: Model = model
+/// Returns the message that goes to what the instruction in the given range,
+/// whose disassembly is of the given words, refers to, if anything: the target
+/// of its cross reference, or else where it branches, or else the address that
+/// its comment names, as that of an instruction that computes an address does.
+/// Falling through to the next instruction is no branch to follow.
+let private tryFollowInstruction provider (model: Model) fnAddr range words =
   let addr, next = (range: B2R2.AddrRange).Min, range.Max + 1UL
   let primary =
     CrossReferenceState.tryGetCrossReferences model.CrossReferences
@@ -951,26 +957,50 @@ let private followInstruction provider model dispatch fnAddr range words =
       CrossReferenceItem.tryPrimaryReference xrefs addr)
   match primary with
   | Some xref ->
-    dispatch (CrossReferenceItem.goToTarget model.FunctionsByAddress xref)
+    Some(CrossReferenceItem.goToTarget model.FunctionsByAddress xref)
   | None ->
     let info = (provider: ITokenContextProvider).GetInstructionInfo addr
     let branch = info.PCTargets |> Array.tryFind (fun t -> t <> next)
     let commentTarget = CrossReferenceItem.tryCommentAddress words
-    match branch |> Option.orElse commentTarget with
-    | Some target -> openPCTarget provider model dispatch fnAddr target
-    | None -> ()
+    branch
+    |> Option.orElse commentTarget
+    |> Option.map (goToAddress provider model fnAddr)
+
+/// Returns the message that a double click on the given token of the given CFG
+/// sends to follow what its instruction refers to, if anything.
+let private tryFollowToken provider model loaded token =
+  let words = tokenWords loaded token
+  token.Range
+  |> Option.bind (fun range ->
+    let fnAddr = loaded.FunctionAddress
+    tryFollowInstruction provider model fnAddr range words)
+
+/// Returns the message that follows the token selected in the given CFG as a
+/// double click on it does, if it refers to anything.
+let tryFollowSelection provider model loaded =
+  loaded.ViewState.SelectedToken
+  |> Option.bind (tryFollowToken provider model loaded)
+
+/// Returns the address that the references to the token selected in the given
+/// CFG are to, or the entry of its function if nothing is selected.
+let referredAddress (model: Model) loaded =
+  match loaded.ViewState.SelectedToken with
+  | Some({ Range = Some _ } as token) ->
+    let subject = subjectOf model loaded token
+    CrossReferenceItem.referredAddress
+      model.CrossReferences subject.Word subject.Link subject.Address
+  | _ ->
+    loaded.FunctionAddress
 
 let private onNodeDoubleTapped provider model dispatch loaded e =
   match (e: TappedEventArgs).Source with
   | :? CFGNodeVisual as node ->
     match node.TryFindToken(e.GetPosition node) with
-    | Some({ Range = Some range } as token) ->
-      let fnAddr = loaded.FunctionAddress
-      let words = tokenWords loaded token
+    | Some({ Range = Some _ } as token) ->
       (* Following may take the view away before the button goes up, so the
          press that a pan starts from ends here. *)
       dispatch (CFGPaneMsg EndPan)
-      followInstruction provider model dispatch fnAddr range words
+      tryFollowToken provider model loaded token |> Option.iter dispatch
       e.Handled <- true
     | _ ->
       ()

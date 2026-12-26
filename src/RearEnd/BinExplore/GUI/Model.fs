@@ -72,6 +72,8 @@ type Model =
     /// List of all the references to an address, which a window over the
     /// views shows, if open.
     ReferenceList: ReferenceListState option
+    /// Window over the views that goes to what the user types, if open.
+    GoTo: GoToState option
     /// Transient status message overriding the selected binary's status.
     StatusMessage: string option
     /// State of the search box in the toolbar.
@@ -107,6 +109,7 @@ module Model =
       CFGFocusRequests = Map.empty
       LinearDrag = None
       ReferenceList = None
+      GoTo = None
       StatusMessage = None
       SearchBox = SearchState.empty }
 

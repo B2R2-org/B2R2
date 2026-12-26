@@ -139,7 +139,9 @@ module SearchResult =
     if digits.Length > 0 && Seq.forall Uri.IsHexDigit digits then Some digits
     else None
 
-  let private tryParseHexAddress input =
+  /// Returns the address that the input spells in hex, with or without 0x, if
+  /// it does.
+  let tryParseHexAddress input =
     match tryGetAddressDigits input with
     | Some digits ->
       let style = NumberStyles.HexNumber

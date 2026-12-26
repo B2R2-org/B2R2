@@ -214,7 +214,9 @@ let private referenceMenuItems showsEmpty model dispatch nav title addr =
   | [] -> []
   | items -> (Separator.create [] :> IView) :: items
 
-let private functionName (model: Model) fnAddr =
+/// Returns the name of the function at the given address, or else the address
+/// itself.
+let functionName (model: Model) fnAddr =
   match Map.tryFind fnAddr model.FunctionNames with
   | Some name -> name
   | None -> $"0x{fnAddr:X}"

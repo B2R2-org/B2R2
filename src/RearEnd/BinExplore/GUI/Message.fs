@@ -96,6 +96,24 @@ type Message =
   | SelectReferenceRow of index: int
   /// Message to close the list of references.
   | CloseReferenceList
+  /// Message to follow what the token selected in the focused view refers to,
+  /// as a double click on it does.
+  | FollowSelection
+  /// Message to open the list of the references to what the token selected in
+  /// the focused view stands for.
+  | ListSelectionReferences
+  /// Message to open the window that goes to what the user types.
+  | OpenGoTo
+  /// Message to set the text typed in the window that goes to it.
+  | SetGoToText of text: string
+  /// Message to pick the choice at the given index in the window that goes to
+  /// what the user types.
+  | PickGoToChoice of index: int
+  /// Message to go to the given address in the focused view, closing the
+  /// window that goes to what the user types.
+  | GoToAddress of addr: Addr
+  /// Message to close the window that goes to what the user types.
+  | CloseGoTo
   /// Message to open the shared hexdump in a tab, or activate it if already
   /// open.
   | OpenHexdumpTab

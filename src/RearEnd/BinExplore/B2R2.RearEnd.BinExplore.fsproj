@@ -113,12 +113,14 @@
     <Compile Include="GUI\CrossReferenceState.fs" />
     <Compile Include="GUI\ReferenceListState.fs" />
     <Compile Include="GUI\SearchResult.fs" />
+    <Compile Include="GUI\GoToState.fs" />
     <Compile Include="GUI\SearchState.fs" />
     <Compile Include="GUI\SearchHighlight.fs" />
     <Compile Include="GUI\BinaryLoad.fs" />
     <Compile Include="GUI\UserPreferences.fs" />
     <Compile Include="GUI\BinaryModel.fs" />
     <Compile Include="GUI\ITokenContextProvider.fs" />
+    <Compile Include="GUI\TokenContextProvider.fs" />
     <Compile Include="GUI\Clipboard.fs" />
     <Compile Include="GUI\Model.fs" />
     <Compile Include="GUI\SearchContext.fs" />
@@ -142,6 +144,8 @@
     <Compile Include="GUI\Views\CFGContent.fs" />
     <Compile Include="GUI\Views\LinearContent.fs" />
     <Compile Include="GUI\Views\HexContent.fs" />
+    <Compile Include="GUI\Views\Overlay.fs" />
+    <Compile Include="GUI\Views\GoToBox.fs" />
     <Compile Include="GUI\Views\ReferenceList.fs" />
     <Compile Include="GUI\Views\MainView.fs" />
     <Compile Include="GUI\Dialogs.fs" />

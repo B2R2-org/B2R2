@@ -31,21 +31,12 @@ open Avalonia
 open Avalonia.Controls
 open Avalonia.Input
 open Avalonia.Layout
-open Avalonia.Threading
 open B2R2.RearEnd.BinExplore.GUI.MVU
 open B2R2.RearEnd.BinExplore.GUI.MVU.DSL
 
 let [<Literal>] private LocationWidth = 32
 
 let [<Literal>] private PageRows = 10
-
-let private backdrop dispatch =
-  Border.create [
-    Border.background "#99000000"
-    Tunnel.OnPointerPressed(fun e ->
-      dispatch CloseReferenceList
-      e.Handled <- true)
-  ]
 
 /// Closes the list and goes to the instruction of the given row, which going
 /// back returns from.
@@ -103,9 +94,6 @@ let private header model dispatch list (shown: ReferenceRow[]) =
     ]
   ]
 
-let private focusOnceMade (box: TextBox) =
-  Dispatcher.UIThread.Post(fun () -> box.Focus() |> ignore)
-
 let private filterBox model dispatch (list: ReferenceListState) =
   TextBox.create [
     DockPanel.dock Dock.Top
@@ -115,7 +103,7 @@ let private filterBox model dispatch (list: ReferenceListState) =
     TextBox.foreground model.Theme.Text.Primary
     TextBox.onTextChanged (fun text -> dispatch (SetReferenceFilter text))
   ]
-  |> View.withOutlet focusOnceMade
+  |> View.withOutlet Overlay.focusOnceMade
 
 let private footer model (list: ReferenceListState) =
   let hint = "Enter or double click to go there, Esc to close"
@@ -127,14 +115,6 @@ let private footer model (list: ReferenceListState) =
     TextBlock.margin (Thickness(0.0, 8.0, 0.0, 0.0))
   ]
 
-let private monoText model color (text: string) =
-  TextBlock.create [
-    TextBlock.text text
-    TextBlock.foreground color
-    TextBlock.fontFamily model.Theme.Font.Monospace.FontFamily
-    TextBlock.fontSize model.Theme.Font.Scale.Small
-  ]
-
 /// Previews the code where the given row, if any, refers from, as a menu
 /// does.
 let private preview (model: Model) (row: ReferenceRow option) =
@@ -144,8 +124,8 @@ let private preview (model: Model) (row: ReferenceRow option) =
       let source = row.Reference.Source
       let title = AddressPreview.title doc source
       let code = AddressPreview.lines doc source |> String.concat "\n"
-      [ monoText model model.Theme.Text.Secondary title :> IView
-        monoText model model.Theme.Text.Primary code ]
+      [ Overlay.monoText model model.Theme.Text.Secondary title :> IView
+        Overlay.monoText model model.Theme.Text.Primary code ]
     | _ ->
       []
   Border.create [
@@ -159,8 +139,8 @@ let private preview (model: Model) (row: ReferenceRow option) =
 
 let private rowTemplate model =
   DataTemplateView.create (fun (row: ReferenceRow) ->
-    let location = row.Location.PadRight LocationWidth
-    monoText model model.Theme.Text.Primary $"{location}  {row.Instruction}")
+    let text = $"{row.Location.PadRight LocationWidth}  {row.Instruction}"
+    Overlay.monoText model model.Theme.Text.Primary text)
 
 let private onSelectedItemChanged dispatch list shown (item: obj) =
   match item with
@@ -235,5 +215,8 @@ let tryView (model: Model) dispatch =
   |> Option.map (fun list ->
     let shown = ReferenceListState.shownRows list
     Grid.create [
-      Grid.children [ backdrop dispatch; dialog model dispatch list shown ]
+      Grid.children [
+        Overlay.backdrop (fun () -> dispatch CloseReferenceList)
+        dialog model dispatch list shown
+      ]
     ] :> IView)

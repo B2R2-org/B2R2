@@ -2471,6 +2471,121 @@ let selectReferenceRow model index =
 let closeReferenceList (model: Model) =
   { model with ReferenceList = None }, Cmd.none
 
+/// Returns the tab in focus, if it shows the selected binary.
+let private tryFocusedTab (model: Model) =
+  model.ActiveTab
+  |> Option.filter (fun tab -> Some tab.BinaryID = model.SelectedBinaryID)
+
+/// Checks whether a window over the views takes the keys, which are then not
+/// for the views under it.
+let private isUnderWindow (model: Model) =
+  model.ReferenceList.IsSome || model.GoTo.IsSome
+
+let private tellStatus (model: Model) message =
+  { model with StatusMessage = Some message }, Cmd.none
+
+/// Follows what the token selected in the focused view refers to, along the
+/// given update, as a double click on it does. The given function returns the
+/// provider of the context of the tokens of a binary.
+let followSelection providerOf update (model: Model) =
+  if isUnderWindow model then
+    model, Cmd.none
+  else
+    let message =
+      match tryFocusedTab model with
+      | Some { BinaryID = id; Content = CFGContent(_, Loaded loaded) } ->
+        CFGContent.tryFollowSelection (providerOf id) model loaded
+      | Some { Content = LinearContent } ->
+        LinearContent.tryFollowSelection model
+      | _ ->
+        None
+    match message with
+    | Some message -> update message { model with StatusMessage = None }
+    | None -> tellStatus model "Nothing is selected that refers anywhere."
+
+let private tryReferredAddress (model: Model) =
+  match tryFocusedTab model with
+  | Some { Content = CFGContent(_, Loaded loaded) } ->
+    Some(CFGContent.referredAddress model loaded)
+  | Some { Content = CFGContent(fn, _) } ->
+    Some fn.Address
+  | Some { Content = LinearContent } ->
+    LinearContent.tryReferredAddress model
+  | _ ->
+    None
+
+let private listReferencesTo (model: Model) addr =
+  let name = TokenMenu.functionName model addr
+  let state = model.CrossReferences
+  if Array.isEmpty (CrossReferenceItem.listAllTo Map.empty state addr) then
+    CrossReferenceItem.progressNote state
+    |> Option.defaultValue $"No references to {name}."
+    |> tellStatus model
+  else
+    let model = { model with StatusMessage = None }
+    openReferenceList model $"References to {name}" addr
+
+/// Opens the list of the references to what the token selected in the focused
+/// view stands for, or to the function of a CFG in which nothing is selected.
+/// The status bar tells if there is none to list.
+let listSelectionReferences (model: Model) =
+  if isUnderWindow model then
+    model, Cmd.none
+  else
+    match tryReferredAddress model with
+    | Some addr -> listReferencesTo model addr
+    | None -> tellStatus model "Select an address to list its references."
+
+/// Opens the window that goes to what the user types, in place of the list of
+/// references, if a binary is there to go around in.
+let openGoTo (model: Model) =
+  match model.SelectedBinary, model.GoTo with
+  | Some _, None ->
+    { model with ReferenceList = None; GoTo = Some GoToState.empty }, Cmd.none
+  | _ ->
+    model, Cmd.none
+
+/// Looks the given text up for the window that goes to it, if it is open.
+let setGoToText arbiter (model: Model) text =
+  match model.GoTo with
+  | Some state when state.Typed <> text ->
+    let isMapped addr =
+      match API.getFile (getBinarySource arbiter model) with
+      | Ok file -> file.IsValidAddr addr
+      | Error _ -> false
+    let state = GoToState.ofText model.FunctionNames isMapped text
+    { model with GoTo = Some state }, Cmd.none
+  | _ ->
+    model, Cmd.none
+
+/// Picks the choice at the given index in the window that goes to it.
+let pickGoToChoice (model: Model) index =
+  { model with GoTo = Option.map (GoToState.pick index) model.GoTo }, Cmd.none
+
+/// Closes the window that goes to what the user types.
+let closeGoTo (model: Model) = { model with GoTo = None }, Cmd.none
+
+let private messageToAddress arbiter providerOf (model: Model) addr =
+  match tryFocusedTab model with
+  | Some { BinaryID = id; Content = CFGContent(fn, Loaded _) } ->
+    CFGContent.goToAddress (providerOf id) model fn.Address addr
+  | Some { Content = CFGContent _ } ->
+    CFGContent.goToFunction model addr
+  | Some { Content = HexContent } ->
+    match tryGetFileOffsetOfAddr (getBinarySource arbiter model) addr with
+    | Some offset -> Navigate(HexdumpPaneMsg(JumpToRange(offset, 1L)))
+    | None -> Navigate(OpenLinearViewAt addr)
+  | _ ->
+    Navigate(OpenLinearViewAt addr)
+
+/// Goes to the given address, along the given update, and closes the window
+/// that goes there. The view in focus shows it, unless it is a CFG and no
+/// function starts there, nor has it. The given function returns the provider
+/// of the context of the tokens of a binary.
+let goToAddress arbiter providerOf update (model: Model) addr =
+  let model = { model with GoTo = None; StatusMessage = None }
+  update (messageToAddress arbiter providerOf model addr) model
+
 /// Goes back to the place that the last navigation left.
 let goBack arbiter model = travel arbiter NavigationHistory.tryBack model
 
