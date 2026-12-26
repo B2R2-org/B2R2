@@ -1906,9 +1906,9 @@ let private jumpMessageOf target =
     HexdumpPaneMsg(JumpToRange(byteIndex, length))
 
 /// Goes to the given search result, which later steps go on from, and closes
-/// the list of results.
+/// the list of results. Going back returns from there.
 let goToSearchResult update (model: Model) target =
-  let model, cmd = update (jumpMessageOf target) model
+  let model, cmd = update (Navigate(jumpMessageOf target)) model
   let search =
     { model.SearchBox with
         IsOpen = false
@@ -2078,10 +2078,17 @@ let private updateCFGViewState target update =
   | _ ->
     target
 
-let private clampPanToGraphBounds panX panY viewState (model: Model) =
+/// Returns the point of the graph that is at the center of the view when it is
+/// panned by the given offsets.
+let private cameraCenterOf panX panY viewState (model: Model) =
   let viewportWidth, viewportHeight = model.ContentViewportSize
   let cameraCenterX = (viewportWidth / 2.0 - panX) / viewState.Zoom
   let cameraCenterY = (viewportHeight / 2.0 - panY) / viewState.Zoom
+  cameraCenterX, cameraCenterY
+
+let private clampPanToGraphBounds panX panY viewState (model: Model) =
+  let viewportWidth, viewportHeight = model.ContentViewportSize
+  let cameraCenterX, cameraCenterY = cameraCenterOf panX panY viewState model
   let clampedCenterX =
     max viewState.GraphMinX (min viewState.GraphMaxX cameraCenterX)
   let clampedCenterY =
@@ -2126,28 +2133,44 @@ let private focusCFGLine model loaded nodeID line viewState =
   let viewState = panCFGViewTo model gx (vData.Coordinate.Y + lineY) viewState
   { viewState with SelectedToken = Some token }
 
-/// Focuses the CFG of the given tab on the instruction at the given address,
-/// if the CFG has come and shows it.
-let private focusCFGTabAt model (tab: Tab) addr =
+/// Selects the instruction at the given address in the given CFG and pans the
+/// view to it, if the CFG shows it, or else leaves the view as it is.
+let private focusCFGAddress model loaded addr =
+  match tryFindCFGLineByAddr loaded addr with
+  | Some(nodeID, line) ->
+    focusCFGLine model loaded nodeID line loaded.ViewState
+  | None ->
+    loaded.ViewState
+
+/// Returns the view of the given CFG at the given spot. A center taken from a
+/// CFG of another kind is of another graph, so the view does not go there.
+let private viewCFGAt model loaded spot =
+  let viewState =
+    match spot.SelectedAddress with
+    | Some addr -> focusCFGAddress model loaded addr
+    | None -> { loaded.ViewState with SelectedToken = None }
+  match spot.Center with
+  | Some(kind, gx, gy) when kind = viewState.CFGKind ->
+    panCFGViewTo model gx gy viewState
+  | _ ->
+    viewState
+
+/// Focuses the CFG of the given tab on the given spot, if the CFG has come.
+let private focusCFGTabAt model (tab: Tab) spot =
   match tab.Content with
   | CFGContent(fn, Loaded loaded) ->
-    match tryFindCFGLineByAddr loaded addr with
-    | Some(nodeID, line) ->
-      let viewState = focusCFGLine model loaded nodeID line loaded.ViewState
-      let loaded = { loaded with ViewState = viewState }
-      { tab with Content = CFGContent(fn, Loaded loaded) }
-    | None ->
-      tab
+    let loaded = { loaded with ViewState = viewCFGAt model loaded spot }
+    { tab with Content = CFGContent(fn, Loaded loaded) }
   | _ ->
     tab
 
-/// Focuses the given tab, whose CFG has just come, on the address that a
-/// request left for it, if any.
+/// Focuses the given tab, whose CFG has just come, on the spot that a request
+/// left for it, if any.
 let private takeCFGFocusRequest context (tab: Tab) (model: Model) =
   match Map.tryFind tab.ID model.CFGFocusRequests with
-  | Some addr ->
+  | Some spot ->
     let requests = Map.remove tab.ID model.CFGFocusRequests
-    focusCFGTabAt context tab addr, { model with CFGFocusRequests = requests }
+    focusCFGTabAt context tab spot, { model with CFGFocusRequests = requests }
   | None ->
     tab, model
 
@@ -2285,42 +2308,72 @@ let jumpCFGPan (model: Model) gx gy =
 let jumpCFGPanToAddr (model: Model) addr =
   match model.ActiveTab with
   | Some({ Content = CFGContent(_, Loaded _) } as tab) ->
-    replaceTabReferences model (focusCFGTabAt model tab addr), Cmd.none
+    let tab = focusCFGTabAt model tab (CFGSpot.ofAddress addr)
+    replaceTabReferences model tab, Cmd.none
   | _ ->
     model, Cmd.none
 
-/// Opens the CFG of the given function, focused on the instruction at the
-/// given address, which waits for the CFG if it has yet to come.
-let openCFGTabAt arbiter (model: Model) fnItem addr =
+/// Opens the CFG of the given function, focused on the given spot, which waits
+/// for the CFG if it has yet to come.
+let private openCFGTabAtSpot arbiter (model: Model) fnItem spot =
   let model, cmd = openCFGTab arbiter model fnItem
   match model.ActiveTab with
   | Some({ Content = CFGContent(_, Loaded _) } as tab) ->
-    replaceTabReferences model (focusCFGTabAt model tab addr)
+    replaceTabReferences model (focusCFGTabAt model tab spot)
     |> syncOffsetSnapshotWithActiveTab arbiter
     |> syncViewsWithActiveCFGIfEnabled arbiter, cmd
   | Some tab ->
-    let requests = Map.add tab.ID addr model.CFGFocusRequests
+    let requests = Map.add tab.ID spot model.CFGFocusRequests
     { model with CFGFocusRequests = requests }, cmd
   | None ->
     model, cmd
 
-/// Returns the place that the focused tab shows, if it is a CFG or the linear
-/// view: the instruction selected in the CFG, or else its entry, or the item
-/// at the top of the linear view along with its selected token.
-let private tryCurrentPlace (model: Model) =
-  match model.ActiveTab, model.LinearViewState with
-  | Some { Content = CFGContent(fn, Loaded loaded) }, _ ->
-    let addr =
-      loaded.ViewState.SelectedToken
+/// Opens the CFG of the given function, focused on the instruction at the
+/// given address, which waits for the CFG if it has yet to come.
+let openCFGTabAt arbiter model fnItem addr =
+  openCFGTabAtSpot arbiter model fnItem (CFGSpot.ofAddress addr)
+
+let private spotOfLoadedCFG model loaded =
+  let view = loaded.ViewState
+  let gx, gy = cameraCenterOf view.PanX view.PanY view model
+  { SelectedAddress =
+      view.SelectedToken
       |> Option.bind (fun token -> token.Range)
       |> Option.map (fun range -> range.Min)
-      |> Option.defaultValue fn.Address
-    Some(CFGPlace(fn.Address, addr))
-  | Some { Content = CFGContent(fn, _) }, _ ->
-    Some(CFGPlace(fn.Address, fn.Address))
-  | Some { Content = LinearContent }, Some state ->
+    Center = Some(view.CFGKind, gx, gy) }
+
+/// Returns the place that the linear view shows. It is the top of the view
+/// before its document comes, unless the view then goes to an offset that a
+/// request left for it.
+let private tryLinearPlace (model: Model) =
+  match model.LinearViewState, model.SelectedBinary with
+  | Some state, _ ->
     let top, _ = LinearViewState.findVisibleRange 0.0 state
     Some(LinearPlace(top, state.TokenSelection))
+  | None, Some { LinearFocusOffset = None } ->
+    Some(LinearPlace(0, None))
+  | _ ->
+    None
+
+let private hexdumpPlaceOf (hexdump: HexdumpState) =
+  let view = hexdump.View
+  let topByte = view.ScrollRow * int64 (max 1 view.BytesPerRow)
+  HexdumpPlace(topByte, hexdump.Selection, hexdump.HighlightSpans)
+
+/// Returns the place that the focused tab shows, if it is a view that going
+/// back returns to. A CFG that has yet to come is at the spot that it is to
+/// open at.
+let private tryCurrentPlace (model: Model) =
+  match model.ActiveTab with
+  | Some { Content = CFGContent(fn, Loaded loaded) } ->
+    Some(CFGPlace(fn.Address, spotOfLoadedCFG model loaded))
+  | Some { ID = id; Content = CFGContent(fn, _) } ->
+    let spot = Map.tryFind id model.CFGFocusRequests
+    Some(CFGPlace(fn.Address, Option.defaultValue CFGSpot.start spot))
+  | Some { Content = LinearContent } ->
+    tryLinearPlace model
+  | Some { Content = HexContent } ->
+    Option.map hexdumpPlaceOf model.Hexdump
   | _ ->
     None
 
@@ -2328,25 +2381,43 @@ let private mapHistory update (model: Model) =
   Model.mapSelectedBinary (fun binary ->
     { binary with History = update binary.History }) model
 
-/// Goes where the given message goes, along the given update, as following a
-/// reference does, and records the place that it leaves, unless it goes
-/// nowhere.
+/// Goes where the given message goes, along the given update, and records the
+/// place that it leaves, unless it goes nowhere. Each binary has a history of
+/// its own, so going to another binary records nothing.
 let navigate update (model: Model) message =
   let before = tryCurrentPlace model
   let updated, cmd = update message model
   match before with
-  | Some place when tryCurrentPlace updated <> before ->
+  | Some place when updated.SelectedBinaryID = model.SelectedBinaryID
+                    && tryCurrentPlace updated <> before ->
     mapHistory (NavigationHistory.record place) updated, cmd
   | _ ->
     updated, cmd
 
+/// Opens the hexdump with the given byte in its top row, and the given bytes
+/// selected and marked. The linear view follows, as it does when the hexdump
+/// jumps.
+let private openHexdumpTabAt arbiter model topByte selection marks =
+  let model, cmd = openHexdumpTab arbiter model
+  let model = syncLinearWithByte model (int topByte)
+  updateHexdumpState arbiter model (fun hexdump ->
+    let view = hexdump.View
+    let row = topByte / int64 (max 1 view.BytesPerRow)
+    let offsetY = float row * max view.RowHeight 1.0
+    let hexdump =
+      { hexdump with Selection = selection; HighlightSpans = marks }
+    syncHexScrollOffset hexdump offsetY NoScrollGuard
+    |> prepareHexdumpViewForActivation), cmd
+
 /// Goes to the given place, as going back or forward does.
 let private goTo arbiter (model: Model) place =
   match place with
-  | CFGPlace(entry, addr) ->
+  | CFGPlace(entry, spot) ->
     match Map.tryFind entry model.FunctionsByAddress with
-    | Some fn -> openCFGTabAt arbiter model fn addr
+    | Some fn -> openCFGTabAtSpot arbiter model fn spot
     | None -> model, Cmd.none
+  | HexdumpPlace(topByte, selection, marks) ->
+    openHexdumpTabAt arbiter model topByte selection marks
   | LinearPlace(top, selection) ->
     let model, cmd = openLinearViewTab arbiter model
     let model =

@@ -24,6 +24,7 @@
 
 namespace B2R2.RearEnd.BinExplore.Tests
 
+open System
 open B2R2
 open B2R2.FrontEnd
 open B2R2.FrontEnd.BinFile
@@ -66,17 +67,79 @@ module GUIModels =
   (* pop esi; pop ebp; ret *)
   let private code = [| 0x5euy; 0x5duy; 0xc3uy |]
 
+  let private functionItemsOf source =
+    match API.getFunctions source true, API.getFile source with
+    | Ok fns, Ok file ->
+      fns |> Array.map (FunctionItem.ofFunction file) |> List.ofArray
+    | _ ->
+      failwith "The image has no functions."
+
   /// Returns the function items of a raw x86 image.
   let functionItems () =
     let brew = BinaryBrew(BinHandle.LoadRawImage(code, ISA "x86"))
     let source =
       { new IBinarySource<DummyContext, DummyContext> with
           member _.GetBinaryBrew() = Ok brew }
-    match API.getFunctions source true, API.getFile source with
-    | Ok fns, Ok file ->
-      fns |> Array.map (FunctionItem.ofFunction file) |> List.ofArray
-    | _ ->
-      failwith "The image has no functions."
+    functionItemsOf source
+
+  (* f: test eax, eax; je 9; call g; pop esi; ret
+     g: pop esi; pop ebp; ret *)
+  let private twoFunctions =
+    Convert.FromHexString "85C07405E8070000005EC3CCCCCCCCCC5E5DC3"
+
+  /// Makes an arbiter that has opened a raw x86 image, along with the identity
+  /// of the image. The image has the functions f at 0x0 and g at 0x10, and
+  /// zeros after them up to 0x1000, which let its views scroll. It must not be
+  /// made on the UI thread, which opening a binary would block for good.
+  let private openImage () =
+    let bytes = Array.zeroCreate 0x1000
+    Array.blit twoFunctions 0 bytes 0 twoFunctions.Length
+    let brew = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x86"))
+    let loader =
+      { new IBrewLoadable<DummyContext, DummyContext> with
+          member _.Resolve path = Resolved { Path = path; Slice = None }
+          member _.LoadBrew(_, _) = brew }
+    let arbiter = Arbiter(loader, None)
+    match arbiter.OpenBinary { Path = "image"; Slice = None } with
+    | Ok info -> arbiter, info, brew
+    | Error reason -> failwith reason
+
+  let [<Literal>] private RowHeight = 10.0
+
+  let private linearStateOf doc =
+    { LinearViewState.ofDocument doc 12.0 with
+        CharWidth = 7.0
+        RowHeight = RowHeight }
+    |> LinearViewState.rebuildUniformLayout RowHeight doc
+
+  let private hexdumpOf (file: IBinFile) =
+    let hexdump = HexdumpState.ofBytes file.BaseAddress file.RawBytes 8 12.0
+    let view = { hexdump.View with CharWidth = 7.0; RowHeight = RowHeight }
+    { hexdump with View = view }
+
+  /// Returns an arbiter and a model that have a raw x86 image open, with its
+  /// functions f at 0x0 and g at 0x10, and the linear view in the one tab of
+  /// the model.
+  let withImage () =
+    let arbiter, info, brew = openImage ()
+    let file = brew.BinHandle.File
+    let functions = functionItemsOf (arbiter.ForBinary info.BinaryID)
+    let doc = LinearDocument.load brew []
+    let binary =
+      { BinaryModel.init info with
+          LinearDocument = Some doc
+          LinearViewState = Some(linearStateOf doc)
+          Hexdump = Some(hexdumpOf file) }
+      |> BinaryModel.withFunctions functions []
+    let model, paneID = withTabs [ Tab.ofLinearView info.BinaryID ]
+    let sizePane pane = { pane with ContentViewportSize = 800.0, 100.0 }
+    let model = Model.mapPaneByID paneID sizePane model
+    let model =
+      { model with
+          Binaries = Map.ofList [ info.BinaryID, binary ]
+          BinaryOrder = [ info.BinaryID ]
+          SelectedBinaryID = Some info.BinaryID }
+    arbiter, model
 
   /// Returns a code section at 0x1000.
   let textSection =

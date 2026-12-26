@@ -354,8 +354,8 @@ let private actionButton model icon (tooltip: string) isEnabled onClick =
     ToolTip.tip tooltip
   ]
 
-/// The buttons that go back and forward through the places that following
-/// references left, each with its icon dimmed when there is nowhere to go.
+/// The buttons that go back and forward through the places that the user left,
+/// each with its icon dimmed when there is nowhere to go.
 module private HistoryButtons = begin
 
   let historyButton model icon tooltip isEnabled message dispatch =
@@ -404,7 +404,7 @@ module private ViewTabActions = begin
       (IconAssets.linearIcon model)
       "Open linear view"
       true
-      (fun _ -> dispatch OpenLinearViewTab)
+      (fun _ -> dispatch (Navigate OpenLinearViewTab))
 
   let hexdumpView model dispatch =
     actionButton
@@ -412,7 +412,7 @@ module private ViewTabActions = begin
       (IconAssets.binaryIcon model)
       "Open hexdump view"
       true
-      (fun _ -> dispatch OpenHexdumpTab)
+      (fun _ -> dispatch (Navigate OpenHexdumpTab))
 
 end
 

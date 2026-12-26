@@ -193,7 +193,7 @@ let private onEdgePressed dispatch view (points: Point[]) e =
     let distToP1 = distSquared gx gy p1.X p1.Y
     let distToP2 = distSquared gx gy p2.X p2.Y
     let target = if distToP1 <= distToP2 then p2 else p1
-    dispatch (CFGPaneMsg(JumpPan(target.X, target.Y)))
+    dispatch (Navigate(CFGPaneMsg(JumpPan(target.X, target.Y))))
     e.Handled <- true
   else
     ()

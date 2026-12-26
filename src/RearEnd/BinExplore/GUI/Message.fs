@@ -76,9 +76,10 @@ type Message =
   | OpenCFGTabAt of fn: FunctionItem * addr: Addr
   /// Message to open the shared linear view at the given address.
   | OpenLinearViewAt of addr: Addr
-  /// Message to go where the given message goes, as following a reference
-  /// does, remembering the place that it leaves so that going back returns
-  /// there.
+  /// Message to go where the given message goes, remembering the place that it
+  /// leaves so that going back returns there. Whatever takes a view elsewhere
+  /// at once goes through this, while scrolling and dragging do not, nor do the
+  /// minimap of a CFG and the overview of the file, which scroll as well.
   | Navigate of Message
   /// Message to go back to the place that the last navigation left.
   | GoBack

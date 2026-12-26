@@ -27,6 +27,9 @@ namespace B2R2.RearEnd.BinExplore.Tests
 open System
 open Avalonia
 open Avalonia.Controls
+open Avalonia.Headless
+open Avalonia.Input
+open Avalonia.Interactivity
 open Avalonia.LogicalTree
 open Avalonia.Media
 open Avalonia.Threading
@@ -63,6 +66,26 @@ type ViewTests() =
   static let showsControl typeName (host: HostControl) =
     host.GetLogicalDescendants()
     |> Seq.exists (fun control -> control.GetType().Name = typeName)
+
+  /// Returns the messages that the view sends as the given function acts on
+  /// the window that shows it.
+  static let sentBy (makeView: (Message -> unit) -> IView) act =
+    let sent = ResizeArray<Message>()
+    Headless.Run(fun () ->
+      inspect (makeView sent.Add) (fun host ->
+        act host
+        Dispatcher.UIThread.RunJobs()))
+    List.ofSeq sent
+
+  /// Presses the button with the given tooltip that the host shows.
+  static let press tooltip (host: HostControl) =
+    let button =
+      host.GetVisualDescendants() |> Seq.pick (function
+        | :? Button as button when ToolTip.GetTip button = box tooltip ->
+          Some button
+        | _ ->
+          None)
+    button.RaiseEvent(RoutedEventArgs Button.ClickEvent)
 
   [<TestMethod>]
   member _.``The tab strip shows the title of each open tab``() =
@@ -172,3 +195,51 @@ type ViewTests() =
       Headless.Run(fun () ->
         inspect (CFGContent.view provider pane model ignore) texts)
     CollectionAssert.Contains(shown, "CFG is not loaded.")
+
+  (* What a view sends as a navigation is what going back returns from. *)
+  [<TestMethod>]
+  member _.``Picking a function in the list is a navigation``() =
+    let items = GUIModels.functionItems ()
+    let model =
+      GUIModels.withBinary (fun binary -> { binary with Functions = items })
+    let sent =
+      sentBy (fun send -> FunctionList.view model send) (fun host ->
+        let list = host.GetVisualDescendants() |> Seq.pick (function
+          | :? ListBox as list -> Some list
+          | _ -> None)
+        list.SelectedIndex <- 0)
+    let opened =
+      sent |> List.choose (function
+        | Navigate(OpenCFGTab fn) -> Some fn.Address
+        | OpenCFGTab _ -> failwith "The list opens it without a navigation."
+        | _ -> None)
+    Assert.AreEqual<uint64 list>([ items.Head.Address ], opened)
+
+  [<TestMethod>]
+  member _.``Pressing another tab is a navigation``() =
+    let binaryID = BinaryID.Create()
+    let tab = Tab.ofLinearView binaryID
+    let model, paneID = GUIModels.withTabs [ tab; Tab.ofHexdump binaryID ]
+    let sent =
+      sentBy (fun send -> WorkspaceTabs.view paneID model send) (fun host ->
+        let window = TopLevel.GetTopLevel host :?> Window
+        window.MouseDown(Point(20.0, 10.0), MouseButton.Right))
+    let switched =
+      sent |> List.exists (function
+        | Navigate(SwitchTab(_, tabID)) -> tabID = tab.ID
+        | _ -> false)
+    Assert.AreEqual<bool>(true, switched)
+
+  [<TestMethod>]
+  member _.``The toolbar opens the linear view and the hexdump to go to``() =
+    let model = Model.create Dark []
+    let sent =
+      sentBy (fun send -> Toolbar.view model send) (fun host ->
+        press "Open linear view" host
+        press "Open hexdump view" host)
+    let opened =
+      sent |> List.choose (function
+        | Navigate OpenLinearViewTab -> Some "linear"
+        | Navigate OpenHexdumpTab -> Some "hexdump"
+        | _ -> None)
+    Assert.AreEqual<string list>([ "linear"; "hexdump" ], opened)

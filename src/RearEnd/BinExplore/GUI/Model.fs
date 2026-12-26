@@ -64,9 +64,9 @@ type Model =
     CFGPressedPointer: (float * float) option
     /// Last pointer position used for CFG panning.
     CFGPanPointer: (float * float) option
-    /// Addresses that CFG tabs are to focus on once their graphs come, keyed
-    /// by the ID of each tab.
-    CFGFocusRequests: Map<string, Addr>
+    /// Spots that CFG tabs are to focus on once their graphs come, keyed by the
+    /// ID of each tab.
+    CFGFocusRequests: Map<string, CFGSpot>
     /// Press of the pointer that may drag the linear view, if any.
     LinearDrag: LinearDrag option
     /// List of all the references to an address, which a window over the
