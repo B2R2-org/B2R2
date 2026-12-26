@@ -126,10 +126,13 @@ let private arrowOf isOpen = if isOpen then "\u25BC" else "\u25B6"
 let private plainLabel model color text =
   HighlightedText.inlines model color "" text
 
+(* The tip goes beside the row, as below the pointer, where a tip goes by
+   default, it would cover the next row and take the press meant for it. *)
 let private withTip (tip: string) child =
   Border.create [
     Border.background Brushes.Transparent
     ToolTip.tip tip
+    ToolTip.placement PlacementMode.Right
     Border.child (child: IView<Grid>)
   ]
 

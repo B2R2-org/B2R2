@@ -33,3 +33,7 @@ module ToolTip =
   /// Sets the tool tip, given as an object or as a view.
   let inline tip value: IAttr<#Control> =
     Attr.content ToolTip.TipProperty (Conversion.content value)
+
+  /// Sets where the tool tip goes, which is below the pointer by default.
+  let placement (value: PlacementMode): IAttr<#Control> =
+    Attr.property ToolTip.PlacementProperty value
