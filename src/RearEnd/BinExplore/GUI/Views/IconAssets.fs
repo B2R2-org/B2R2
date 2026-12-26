@@ -153,6 +153,10 @@ let private backIconSources = loadIconSet "back"
 
 let private forwardIconSources = loadIconSet "forward"
 
+let private upIconSources = loadIconSet "up"
+
+let private downIconSources = loadIconSet "down"
+
 let private isBrightPrimaryText model =
   match Color.TryParse model.Theme.Text.Primary with
   | true, color ->
@@ -229,3 +233,11 @@ let backIcon model isEnabled = pickIcon model isEnabled backIconSources
 /// Returns the appropriate forward icon based on the current theme mode and
 /// text color, dimmed unless going forward is enabled.
 let forwardIcon model isEnabled = pickIcon model isEnabled forwardIconSources
+
+/// Returns the appropriate icon for going to the previous search match, based
+/// on the current theme mode and text color, dimmed unless it is enabled.
+let previousMatchIcon model isEnabled = pickIcon model isEnabled upIconSources
+
+/// Returns the appropriate icon for going to the next search match, based on
+/// the current theme mode and text color, dimmed unless it is enabled.
+let nextMatchIcon model isEnabled = pickIcon model isEnabled downIconSources

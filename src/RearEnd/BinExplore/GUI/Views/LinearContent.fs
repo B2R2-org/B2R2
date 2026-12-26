@@ -142,6 +142,7 @@ type private LinearCellKind =
   | RawAsciiCell
   | LinkageNameCell
   | CommentCell
+  | TitleCell
 
 type private LinearTextRole =
   | PrimaryText
@@ -180,6 +181,16 @@ type private CachedRowVisual =
   | CellRowVisual of
       LinearRowKind * cells: (LinearCellKind * int * FormattedSegment list) list
   | FullWidthHeaderVisual of LinearHeaderKind * title: FormattedSegment list
+
+/// Represents a cell of a row as laid out, segment by segment, which a search
+/// reads as one run of text. A header is one cell of its title.
+type private LaidCell =
+  { CellKind: LinearCellKind
+    CellLine: int
+    Pieces: (LinearTextSegment * Rect) list }
+
+/// The text that the title of the header of a section opens with.
+let [<Literal>] private SectionTitlePrefix = "Section "
 
 let private offsetDigits (doc: LinearDocument) =
   let maxOffset =
@@ -267,6 +278,8 @@ let private cellX common rowLayout = function
     | _ -> common.ValueX
   | CommentCell ->
     common.DisasmX
+  | TitleCell ->
+    common.PaddingX
 
 let private asciiOfByte value =
   if value >= 0x20uy && value <= 0x7Euy then string (char value) else "."
@@ -310,42 +323,8 @@ let private disasmCellFromWords fallback words =
       Segments = segments
       Line = 0 }
 
-let private isCommentWord word =
-  match word.AsmWordKind with
-  | AsmWordKind.CommentDelimiter | AsmWordKind.Comment -> true
-  | _ -> false
-
-/// Splits the given words of a disassembly into those of the instruction and
-/// those of its comment, which come last.
-let private splitComment (words: AsmWord[]) =
-  Array.partition (isCommentWord >> not) words
-
-/// Returns the delimiter that opens the given words of a comment, or the one
-/// that a comment of a listing opens with if they have none.
-let private delimiterOf (comment: AsmWord[]) =
-  comment
-  |> Array.tryFind (fun word -> word.AsmWordKind = AsmWordKind.CommentDelimiter)
-  |> Option.map (fun word -> word.AsmWordValue)
-  |> Option.defaultValue " ; "
-
 let private delimiterSegment text =
   segment text (TokenText AsmWordKind.CommentDelimiter)
-
-let private nameOf (doc: LinearDocument) addr =
-  match doc.FunctionNames.TryGetValue addr with
-  | true, name -> Some name
-  | false, _ -> None
-
-/// Names the place of the given address, if the file of the given document
-/// has no bytes there for the view to show: its section, if any.
-let private unshownIn (doc: LinearDocument) addr =
-  let file = doc.BinHandle.File
-  if file.IsAddrMappedToFile addr then
-    None
-  else
-    match BinFileOps.tryFindSectionNameByAddr file addr with
-    | Ok name -> Some name
-    | Error _ -> Some "no file bytes"
 
 /// Makes the segment of the given piece of a comment, which is a token if it
 /// leads somewhere or stands for references.
@@ -356,53 +335,32 @@ let private segmentOf (piece: CommentPiece) =
     Link = piece.Destination
     ListsReferences = piece.ListsReferences }
 
-/// Makes the piece of the given word of the comment that the disassembly has,
-/// which goes to the address that it names, if any, though no cross reference
-/// proves that the instruction refers there. An address that the file of the
-/// given document has no bytes for is dimmed along with its place.
-let private nativePiece doc (word: AsmWord) =
-  let text = word.AsmWordValue
-  match CrossReferenceItem.tryCommentAddress [| word |] with
-  | Some addr ->
-    match unshownIn doc addr with
-    | Some place ->
-      { CommentPiece.plain $"{text} [{place}]" with
-          IsDim = true
-          Destination = Some addr }
-    | None ->
-      { CommentPiece.plain text with Destination = Some addr }
-  | None ->
-    CommentPiece.plain text
+/// Writes the parts of the comments of a listing: the one beside the
+/// instruction at an address, given the words of the comment that its
+/// disassembly has, and the one that tells what refers to an address.
+type private Annotator =
+  { Instruction: Addr -> AsmWord[] -> (string * CommentPiece list) option
+    To: Addr -> CommentPiece list option }
 
-let private nativePieces doc (comment: AsmWord[]) =
-  let isComment word = word.AsmWordKind = AsmWordKind.Comment
-  match Array.filter isComment comment with
-  | [||] -> None
-  | words -> words |> Array.map (nativePiece doc) |> List.ofArray |> Some
-
-/// Makes the cell of the given words of a disassembly of the given document
-/// with one comment, which opens with the delimiter of the disassembly: what
-/// the instruction refers to in place of what the disassembly says, or else
-/// what the disassembly says, either followed by what refers to it.
-let private mergedDisasmCell doc fallback words refsFrom refsTo =
-  let body, comment = splitComment words
-  let first = refsFrom |> Option.orElse (nativePieces doc comment)
+/// Makes the cell of the given words of the disassembly of the instruction at
+/// the given address, with the one comment that the given annotator writes in
+/// place of the one that the disassembly has.
+let private mergedDisasmCell annotator addr fallback words =
+  let body, comment = LinearDocument.splitComment words
   let cell = disasmCellFromWords fallback body
-  match CrossReferenceItem.joinCommentPieces [ first; refsTo ] with
-  | Some pieces ->
-    let delimiter = delimiterSegment (delimiterOf comment)
-    let segments = delimiter :: List.map segmentOf pieces
+  match annotator.Instruction addr comment with
+  | Some(delimiter, pieces) ->
+    let segments = delimiterSegment delimiter :: List.map segmentOf pieces
     { cell with Segments = cell.Segments @ segments }
   | None ->
     cell
 
 /// Makes the cell of the disassembly of the instruction at the given address
 /// of the given document, along with its one comment.
-let private disasmCellAt doc address fallback from refsTo =
+let private disasmCellAt doc annotator address fallback =
   try
-    let lifter: LiftingUnit = (doc: LinearDocument).LiftingUnit
-    let words = lifter.DecomposeInstruction(addr = address)
-    mergedDisasmCell doc fallback words from refsTo
+    let words = LinearDocument.tryDecompose doc address
+    mergedDisasmCell annotator address fallback words
   with _ ->
     linearCell DisasmCell fallback PrimaryText
 
@@ -428,12 +386,6 @@ let private valueCellsOfBytes (bytes: byte[]) =
       linearCellAt 1 ValueCell
         (bytes |> Array.skip capacity |> bytesText)
         PrimaryText ]
-
-/// Writes the parts of the comments of a listing on the cross references of
-/// an address: what the instruction there refers to, and what refers to it.
-type private Annotator =
-  { From: Addr -> CommentPiece list option
-    To: Addr -> CommentPiece list option }
 
 let private commentCells parts =
   match CrossReferenceItem.joinCommentPieces parts with
@@ -469,10 +421,7 @@ let private functionTitle annotator (loc: ILinearItemLocation) name =
 /// what it refers to, and what refers to it unless it starts a function, whose
 /// header tells of that.
 let private instructionCell doc annotator loc disasm =
-  let addr = (loc: ILinearItemLocation).Address
-  let isEntry = (doc: LinearDocument).FunctionNames.ContainsKey addr
-  let refsTo = if isEntry then None else annotator.To addr
-  disasmCellAt doc addr disasm (annotator.From addr) refsTo
+  disasmCellAt doc annotator (loc: ILinearItemLocation).Address disasm
 
 /// Makes what a row of the given item shows, along with the comments that
 /// the given annotator writes on the cross references of its address.
@@ -489,7 +438,7 @@ let private toRowVisualModel doc annotator item =
       yield! commentCells [ annotator.To loc.Address ]
     ])
   | SectionHeader(_, name, _, _) ->
-    let title = [ segment $"Section {name}" PrimaryText ]
+    let title = [ segment (SectionTitlePrefix + name) PrimaryText ]
     FullWidthHeader(SectionHeaderVisual, title)
   | FunctionHeader(loc, name) ->
     FullWidthHeader(FunctionHeaderVisual, functionTitle annotator loc name)
@@ -516,15 +465,15 @@ let private toRowVisualModel doc annotator item =
     ])
 
 /// Returns the annotator of the rows of the given document along the given
-/// cross references, which writes nothing before they have come.
+/// cross references, which writes nothing of them before they have come. The
+/// comment of an instruction is the one that the search reads as well.
 let private annotatorOf doc xrefs =
-  match xrefs with
-  | Some xrefs ->
-    { From = CrossReferenceItem.tellFrom (nameOf doc) (unshownIn doc) xrefs
-      To = CrossReferenceItem.tellTo xrefs }
-  | None ->
-    { From = (fun _ -> None)
-      To = (fun _ -> None) }
+  let tellTo =
+    match xrefs with
+    | Some xrefs -> CrossReferenceItem.tellTo xrefs
+    | None -> fun _ -> None
+  { Instruction = InstructionComment.tryTell doc xrefs
+    To = tellTo }
 
 /// Lays the given segments out one after another from the given point, each
 /// with the rectangle that its text takes.
@@ -555,10 +504,9 @@ let private layOutCells common rowKind rowTop rowHeight cells =
   let firstTextY = rowTop + max 0.0 ((rowHeight - blockHeight) / 2.0)
   let rowLayout = rowLayoutOf common rowKind cells
   cells
-  |> List.collect (fun (kind, line, texts) ->
+  |> List.map (fun (kind, line, texts) ->
     let y = firstTextY + lineStep * float line
-    layOut (cellX common rowLayout kind) y texts)
-  |> numbered
+    kind, line, layOut (cellX common rowLayout kind) y texts)
 
 /// Returns where the background of a header starts, below the gap above it,
 /// and how high it is.
@@ -569,14 +517,25 @@ let private headerArea rowTop rowHeight =
 let private layOutHeader common rowTop rowHeight texts =
   let headerTop, headerHeight = headerArea rowTop rowHeight
   let y = headerTop + max 0.0 ((headerHeight - maxHeight texts) / 2.0)
-  layOut common.PaddingX y texts |> numbered
+  [ TitleCell, 0, layOut common.PaddingX y texts ]
 
-/// Lays out the segments of the given row, each numbered by its order.
+/// Lays out the segments of the given row, cell by cell.
 let private layOutRow common rowTop rowHeight = function
   | CellRowVisual(rowKind, cells) ->
     layOutCells common rowKind rowTop rowHeight cells
   | FullWidthHeaderVisual(_, texts) ->
     layOutHeader common rowTop rowHeight texts
+
+/// Returns the segments of the given laid out row, each numbered by its order.
+let private tokensOf laidRow =
+  laidRow |> List.collect (fun (_, _, laid) -> laid) |> numbered
+
+let private laidCellsOf laidRow =
+  laidRow
+  |> List.map (fun (kind, line, laid) ->
+    { CellKind = kind
+      CellLine = line
+      Pieces = laid |> List.map (fun (seg, _, rect) -> seg, rect) })
 
 /// Returns the ordinal of the token among the given ones of the row at the
 /// given index that the given selection selects, if any. A jump selects the
@@ -597,7 +556,100 @@ let private selectedOrdinal selection index tokens =
 /// stay where they are as the view scrolls.
 type private CachedRow =
   { Visual: CachedRowVisual
-    Tokens: (int * Rect * LinearTextSegment * FormattedText) list }
+    Tokens: (int * Rect * LinearTextSegment * FormattedText) list
+    Cells: LaidCell list }
+
+/// Returns where the character at the given index of the given pieces of a
+/// cell starts, or where the last one ends.
+let private charX (pieces: (LinearTextSegment * Rect) list) index =
+  let rec loop start = function
+    | (seg: LinearTextSegment, rect: Rect) :: rest ->
+      let length = seg.Text.Length
+      if length > 0 && index <= start + length then
+        Some(rect.X + float (index - start) * rect.Width / float length)
+      else
+        loop (start + length) rest
+    | [] ->
+      None
+  loop 0 pieces
+
+/// Returns the rectangle that the given characters of a cell take, as its
+/// start and length.
+let private rectOfChars (cell: LaidCell) (start, length) =
+  let pieces = cell.Pieces
+  match pieces, charX pieces start, charX pieces (start + length) with
+  | (_, rect) :: _, Some left, Some right when right > left ->
+    Some(Rect(left, rect.Y, right - left, rect.Height))
+  | _ ->
+    None
+
+let private cellText (cell: LaidCell) =
+  cell.Pieces |> List.map (fun (seg, _) -> seg.Text) |> String.concat ""
+
+/// Returns the marks on the cells of the given kind where the given function
+/// finds what the search looks for in their text, each with whether it is the
+/// current match.
+let private textMarks spansOf isCurrent kind (cells: LaidCell list) =
+  [ for cell in cells do
+      if cell.CellKind = kind then
+        for span in spansOf (cellText cell) do
+          match rectOfChars cell span with
+          | Some rect -> yield rect, isCurrent
+          | None -> ()
+      else
+        () ]
+
+let private bytesFound highlight (loc: ILinearItemLocation) =
+  SearchHighlight.bytesIn highlight (int64 loc.Offset, int64 loc.ItemLength)
+
+/// Returns the marks on the value column of a row over the bytes found in its
+/// item.
+let private valueMarks highlight loc cells =
+  [ for first, count, isCurrent in bytesFound highlight loc do
+      for line, column, length in LinearViewState.valueColumnsOf first count do
+        let inLine = cells |> List.filter (fun cell -> cell.CellLine = line)
+        let spans _ = [ column, length ]
+        yield! textMarks spans isCurrent ValueCell inLine ]
+
+/// Returns the marks on the ASCII column of the row of a byte, if it was
+/// found.
+let private asciiMarks highlight loc cells =
+  [ for first, count, isCurrent in bytesFound highlight loc do
+      let spans _ = [ first, count ]
+      yield! textMarks spans isCurrent RawAsciiCell cells ]
+
+let private findName highlight text =
+  SearchHighlight.findText highlight text
+  |> List.filter (fun (start, _) -> start >= SectionTitlePrefix.Length)
+
+/// Returns the marks that the search puts on the given row of the given item,
+/// each with whether it is the current match, where the search reads it:
+/// the bytes of a row, the address and the disassembly of an instruction,
+/// comment included, and the names of a section and of an external function.
+let private searchMarksOf highlight item cells =
+  let isCurrentAt offset length =
+    SearchHighlight.isCurrent highlight (FileRange(int64 offset, length))
+  match item with
+  | RawByte(loc, _) ->
+    valueMarks highlight loc cells @ asciiMarks highlight loc cells
+  | Disassembly(loc, _) ->
+    let isCurrent = isCurrentAt loc.Offset (int64 loc.ItemLength)
+    let findDigits = SearchHighlight.findDigits highlight
+    let findText = SearchHighlight.findText highlight
+    valueMarks highlight loc cells
+    @ textMarks findDigits isCurrent AddressCell cells
+    @ textMarks findText isCurrent DisasmCell cells
+  | LinkageTableEntry(loc, _) ->
+    valueMarks highlight loc cells
+  | SectionHeader(loc, _, _, false) ->
+    let isCurrent = isCurrentAt loc.Offset 1L
+    textMarks (findName highlight) isCurrent TitleCell cells
+  | LinkageTableHeader(loc, _) ->
+    let isCurrent = isCurrentAt loc.Offset 1L
+    let findText = SearchHighlight.findText highlight
+    textMarks findText isCurrent TitleCell cells
+  | _ ->
+    []
 
 /// The number of rows that the layer keeps ready to draw before it drops the
 /// ones far from those it draws.
@@ -730,9 +782,11 @@ type private LinearRenderLayer() =
               seg, makeFormattedText fontFamily headerFontSize color seg.Text)
           FullWidthHeaderVisual(headerKind, texts)
       let rowHeight = LinearViewState.itemHeight state index
+      let laid = layOutRow common 0.0 rowHeight visual
       let row =
         { Visual = visual
-          Tokens = layOutRow common 0.0 rowHeight visual }
+          Tokens = tokensOf laid
+          Cells = laidCellsOf laid }
       textCache[index] <- row
       row
 
@@ -772,6 +826,11 @@ type private LinearRenderLayer() =
       nameof Unchecked.defaultof<LinearRenderLayer>.Selection, None
     )
 
+  static let highlightProperty =
+    AvaloniaProperty.Register<LinearRenderLayer, SearchHighlight option>(
+      nameof Unchecked.defaultof<LinearRenderLayer>.Highlight, None
+    )
+
   static member DocumentProperty = docProperty
   static member StateProperty = stateProperty
   static member ThemeProperty = themeProperty
@@ -779,6 +838,7 @@ type private LinearRenderLayer() =
   static member EndIndexProperty = endIndexProperty
   static member XRefsProperty = xrefsProperty
   static member SelectionProperty = selectionProperty
+  static member HighlightProperty = highlightProperty
 
   member this.CurrentDocument
     with get() = this.GetValue docProperty
@@ -807,6 +867,10 @@ type private LinearRenderLayer() =
   member this.Selection
     with get() = this.GetValue selectionProperty
     and set value = this.SetValue(selectionProperty, value) |> ignore
+
+  member this.Highlight
+    with get() = this.GetValue highlightProperty
+    and set value = this.SetValue(highlightProperty, value) |> ignore
 
   static member Document value =
     AttrBuilder<'t>.CreateProperty<LinearDocument option>(
@@ -842,6 +906,28 @@ type private LinearRenderLayer() =
     AttrBuilder<'t>.CreateProperty<LinearSelection option>(
       LinearRenderLayer.SelectionProperty, value, ValueNone
     )
+
+  static member Highlighted value =
+    AttrBuilder<'t>.CreateProperty<SearchHighlight option>(
+      LinearRenderLayer.HighlightProperty, value, ValueNone
+    )
+
+  /// Draws the marks of the search on the row of the item at the given index,
+  /// under its text: the current match as a selected token is, and the other
+  /// matches in a color of their own.
+  member this.DrawSearchMarks(ctx: DrawingContext, index, rowTop, cells) =
+    match this.Highlight, this.CurrentDocument with
+    | Some highlight, Some doc ->
+      let search = this.CurrentTheme.Search
+      let item = doc.LinearItems[index]
+      for rect: Rect, isCurrent in searchMarksOf highlight item cells do
+        let color =
+          if isCurrent then search.SelectedBackground
+          else search.MatchBackground
+        let shown = rect.Translate(Vector(0.0, rowTop))
+        ctx.FillRectangle(Brush.Parse color, shown)
+    | _ ->
+      ()
 
   /// Draws the given tokens of a row, the selected one, if any, on the
   /// background that marks a selected token, as the CFG view does.
@@ -933,7 +1019,8 @@ type private LinearRenderLayer() =
        || change.Property = startIndexProperty
        || change.Property = endIndexProperty
        || change.Property = xrefsProperty
-       || change.Property = selectionProperty then
+       || change.Property = selectionProperty
+       || change.Property = highlightProperty then
       if change.Property = docProperty || change.Property = xrefsProperty then
         clearCache ()
       else
@@ -952,6 +1039,7 @@ type private LinearRenderLayer() =
         this.DrawHeaderBackground(ctx, common, rowTop, rowHeight, kind)
       | CellRowVisual _ ->
         ()
+      this.DrawSearchMarks(ctx, i, rowTop, row.Cells)
       let selected = selectedOrdinal selection i row.Tokens
       this.DrawTokens(ctx, row.Tokens, rowTop, selected))
 
@@ -1036,8 +1124,8 @@ let private navigationOf dispatch =
     TokenMenu.ToTarget = fun xref -> go xref.Target
     TokenMenu.ToAddress = go }
 
-let private tryWordsAt (doc: LinearDocument) addr =
-  try doc.LiftingUnit.DecomposeInstruction(addr = addr) with _ -> [||]
+let private tryWordsAt doc addr =
+  try LinearDocument.tryDecompose doc addr with _ -> [||]
 
 /// Returns what the menu of the given token of the given item is of, as the
 /// CFG view tells it: its word, the line that it is in, and where it leads.
@@ -1176,7 +1264,18 @@ let private onDoubleTapped provider model dispatch doc state e =
   | _ ->
     ()
 
-let private visibleItemsView provider model dispatch doc state =
+/// Returns the file offsets of the first and the last byte of the items in
+/// the given range of indices.
+let private byteRangeOf doc startIndex endIndex =
+  let locationAt index =
+    LinearDocument.tryGetItem doc index |> Option.map LinearItem.location
+  match locationAt startIndex, locationAt (endIndex - 1) with
+  | Some first, Some last ->
+    int64 first.Offset, int64 (last.Offset + max 0 (last.ItemLength - 1))
+  | _ ->
+    0L, -1L
+
+let private visibleItemsView provider model dispatch doc state highlight =
   let state: LinearViewState = state
   let xrefState = (model: Model).CrossReferences
   let xrefs = CrossReferenceState.tryGetCrossReferences xrefState
@@ -1194,6 +1293,10 @@ let private visibleItemsView provider model dispatch doc state =
     else
       0.0
   let renderHeight = max 0.0 (renderBottom - renderTop)
+  let bytes = doc.BinHandle.File.RawBytes
+  let range = byteRangeOf doc startIdx endIdxExclusive
+  let highlight =
+    highlight |> Option.map (SearchHighlight.withBytesIn bytes range)
   Canvas.create [
     Canvas.width common.ContentWidth
     Canvas.height (LinearViewState.totalHeight state)
@@ -1222,11 +1325,13 @@ let private visibleItemsView provider model dispatch doc state =
         LinearRenderLayer.EndIndex endIdxExclusive
         LinearRenderLayer.XRefs xrefs
         LinearRenderLayer.Selected state.TokenSelection
+        LinearRenderLayer.Highlighted highlight
       ]
     ]
   ]
 
-let private bodyView provider model dispatch doc (state: LinearViewState) =
+let private bodyView provider model dispatch doc state highlight =
+  let state: LinearViewState = state
   ScrollViewer.create [
     Control.focusable true
     Tunnel.OnKeyDown(onNavigationKeyDown dispatch state)
@@ -1234,7 +1339,9 @@ let private bodyView provider model dispatch doc (state: LinearViewState) =
     ScrollViewer.horizontalScrollBarVisibility ScrollBarVisibility.Auto
     ScrollViewer.onScrollChanged (onScrollChanged dispatch)
     ScrollViewer.offset (Vector(0.0, state.ScrollOffsetY))
-    ScrollViewer.content (visibleItemsView provider model dispatch doc state)
+    ScrollViewer.content (
+      visibleItemsView provider model dispatch doc state highlight
+    )
   ] :> IView
 
 let private emptyStateView model text =
@@ -1253,8 +1360,9 @@ let private emptyStateView model text =
 
 let view provider pane (model: Model) dispatch =
   match pane.ActiveTab, model.LinearDocument, model.LinearViewState with
-  | Some { Content = LinearContent }, Some doc, Some state ->
-    bodyView provider model dispatch doc state
+  | Some({ Content = LinearContent } as tab), Some doc, Some state ->
+    let highlight = SearchContext.tryGetHighlight model tab
+    bodyView provider model dispatch doc state highlight
   | Some { Content = LinearContent }, _, _ when model.LoadedBinary.IsSome ->
     let message =
       model.SelectedBinary

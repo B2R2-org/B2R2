@@ -148,8 +148,11 @@ and ToolbarTheme =
 and SearchTheme =
   { /// Background color of the dropdown panel.
     Background: string
-    /// Background color of the currently selected/highlighted result item.
+    /// Background color of the currently selected/highlighted result item,
+    /// which also marks the match that the last step or pick went to.
     SelectedBackground: string
+    /// Background color that marks the other matches in the views.
+    MatchBackground: string
     /// Foreground color of the result text.
     Foreground: string
     /// Foreground color of the clear-search button.
@@ -253,6 +256,7 @@ module Theme =
       Search =
         { Background = "#080C12"
           SelectedBackground = "#3366AA"
+          MatchBackground = "#6B5617"
           Foreground = "#FFFFFF"
           ClearForeground = "#E05A5A" }
       StatusBar =
@@ -336,6 +340,7 @@ module Theme =
       Search =
         { Background = "#FFFFFF"
           SelectedBackground = "#BEE3FF"
+          MatchBackground = "#FFE58A"
           Foreground = "#111111"
           ClearForeground = "#C42B1C" }
       StatusBar =

@@ -52,6 +52,7 @@ type private RenderSignature =
   { BytesRef: ReadOnlyMemory<byte>
     AnnotationSpansRef: HexSpanStyle list
     HighlightSpansRef: HexSpanStyle list
+    SearchSpans: HexSpanStyle list
     BaseAddress: Addr
     BytesPerRow: int
     AddressDigits: int
@@ -517,11 +518,15 @@ let private buildAnnotationRows theme docLength bytesPerRow spans =
     addSpans theme buckets 0 totalRows rowWidth spans
     collectBuckets buckets
 
-let private sliceTransientHighlights theme layout startRow endRow state =
+(* The spans of later kinds are drawn over those of earlier ones, so the other
+   matches of a search go under the one that a jump went to. *)
+let private sliceTransientHighlights theme layout rows (state, searchSpans) =
+  let startRow, endRow = rows
   let bytesPerRow = layout.BytesPerRow
   let visibleRowCount = max 0 (endRow - startRow)
   let buckets = Array.init visibleRowCount (fun _ -> ResizeArray<_>())
   let rowWidth = int64 (max 1 bytesPerRow)
+  addSpans theme buckets startRow endRow rowWidth searchSpans
   addSpans theme buckets startRow endRow rowWidth state.HighlightSpans
   match state.Selection with
   | Some selection ->
@@ -533,10 +538,11 @@ let private sliceTransientHighlights theme layout startRow endRow state =
 let private expandRowRangeWithOverscan totalRows (startRow, endRow) =
   max 0 (startRow - OverscanRows), min totalRows (endRow + OverscanRows)
 
-let private computeRenderSignature state theme startRow endRow =
+let private computeRenderSignature (state, searchSpans) theme startRow endRow =
   { BytesRef = state.Document.Bytes
     AnnotationSpansRef = state.AnnotationSpans
     HighlightSpansRef = state.HighlightSpans
+    SearchSpans = searchSpans
     BaseAddress = state.Document.BaseAddress
     BytesPerRow = state.View.BytesPerRow
     AddressDigits = state.View.AddressDigits
@@ -555,6 +561,7 @@ let private sameRenderSignature left right =
   left.BytesRef.Equals right.BytesRef
   && obj.ReferenceEquals(left.AnnotationSpansRef, right.AnnotationSpansRef)
   && obj.ReferenceEquals(left.HighlightSpansRef, right.HighlightSpansRef)
+  && left.SearchSpans = right.SearchSpans
   && left.BaseAddress = right.BaseAddress
   && left.BytesPerRow = right.BytesPerRow
   && left.AddressDigits = right.AddressDigits
@@ -742,10 +749,16 @@ type private HexdumpRenderLayer() =
       nameof Unchecked.defaultof<HexdumpRenderLayer>.RenderEndRow, 0
     )
 
+  static let searchSpansProperty =
+    AvaloniaProperty.Register<HexdumpRenderLayer, HexSpanStyle list>(
+      nameof Unchecked.defaultof<HexdumpRenderLayer>.SearchSpans, []
+    )
+
   static member StateProperty = stateProperty
   static member ThemeProperty = themeProperty
   static member StartRowProperty = startRowProperty
   static member EndRowProperty = endRowProperty
+  static member SearchSpansProperty = searchSpansProperty
 
   member this.CurrentState
     with get() = this.GetValue stateProperty
@@ -762,6 +775,11 @@ type private HexdumpRenderLayer() =
   member this.RenderEndRow
     with get() = this.GetValue endRowProperty
     and set value = this.SetValue(endRowProperty, value) |> ignore
+
+  /// The spans of the bytes that the search found among those drawn.
+  member this.SearchSpans
+    with get() = this.GetValue searchSpansProperty
+    and set value = this.SetValue(searchSpansProperty, value) |> ignore
 
   static member State value =
     AttrBuilder<'t>.CreateProperty<HexdumpState option>(
@@ -783,18 +801,27 @@ type private HexdumpRenderLayer() =
       HexdumpRenderLayer.EndRowProperty, value, ValueNone
     )
 
+  static member Found value =
+    AttrBuilder<'t>.CreateProperty<HexSpanStyle list>(
+      HexdumpRenderLayer.SearchSpansProperty, value, ValueNone
+    )
+
   override this.OnPropertyChanged change =
     base.OnPropertyChanged change
     let shouldInvalidate =
       if change.Property = stateProperty
         || change.Property = themeProperty
         || change.Property = startRowProperty
-        || change.Property = endRowProperty then
+        || change.Property = endRowProperty
+        || change.Property = searchSpansProperty then
         match this.CurrentState with
         | Some state when not (isNull (box this.CurrentTheme)) ->
           let signature =
             computeRenderSignature
-              state this.CurrentTheme this.RenderStartRow this.RenderEndRow
+              (state, this.SearchSpans)
+              this.CurrentTheme
+              this.RenderStartRow
+              this.RenderEndRow
           match lastRenderSignature with
           | Some prev when sameRenderSignature prev signature ->
             false
@@ -821,7 +848,8 @@ type private HexdumpRenderLayer() =
         let endRow = this.RenderEndRow
         let annotationRows = ensureAnnotationCache state theme layout
         let transientRows =
-          sliceTransientHighlights theme layout startRow endRow state
+          sliceTransientHighlights
+            theme layout (startRow, endRow) (state, this.SearchSpans)
         let typeface, fontSize = ensureCacheSignature state theme
         pruneRowCache startRow endRow
         for rowIdx in startRow .. endRow - 1 do
@@ -862,19 +890,54 @@ module private HexdumpRenderLayer =
   let create (attrs: IAttr<HexdumpRenderLayer> list) =
     View.createGeneric HexdumpRenderLayer attrs
 
-let private bodyView model dispatch state =
+/// Returns the spans that mark the bytes that the search found in the given
+/// range of the given document, in the color of a match that a jump has not
+/// gone to.
+let private searchSpansOf (theme: Theme) (doc: HexDocument) range highlight =
+  match highlight with
+  | Some highlight ->
+    let found = SearchHighlight.withBytesIn doc.Bytes range highlight
+    found.FoundBytes
+    |> List.map (fun (start, length) ->
+      ({ Start = start
+         Length = length
+         Foreground = None
+         Background = Some theme.Search.MatchBackground
+         Priority = 0 }: HexSpanStyle))
+  | None ->
+    []
+
+/// Returns the layer that draws the given rows of the hexdump, along with the
+/// marks on the bytes that the search found among them.
+let private renderLayerView model (state: HexdumpState) highlight rows width =
+  let startRow, endRow = rows
+  let layout = computeLayout state.View
+  let bytesPerRow = layout.BytesPerRow
+  let range = int64 (startRow * bytesPerRow), int64 (endRow * bytesPerRow) - 1L
+  let searchSpans = searchSpansOf model.Theme state.Document range highlight
+  HexdumpRenderLayer.create [
+    Canvas.left 0.0
+    Canvas.top (float startRow * layout.RowHeight)
+    Control.width width
+    Control.height (float (max 0 (endRow - startRow)) * layout.RowHeight)
+    Control.isHitTestVisible false
+    HexdumpRenderLayer.State(Some state)
+    HexdumpRenderLayer.Theme model.Theme
+    HexdumpRenderLayer.StartRow startRow
+    HexdumpRenderLayer.EndRow endRow
+    HexdumpRenderLayer.Found searchSpans
+  ]
+
+let private bodyView model dispatch state highlight =
   let viewState, doc = state.View, state.Document
   let bytesPerRow = max 1 viewState.BytesPerRow
   let totalRows = HexdumpState.computeTotalRows doc.Length bytesPerRow
-  let startRow, endRow =
+  let rows =
     HexdumpState.computeViewportRowRange viewState totalRows
     |> expandRowRangeWithOverscan totalRows
   let layout = computeLayout viewState
   let canvasWidth = layout.PaddingX * 2.0 + layout.LineWidth
   let canvasHeight = layout.RowHeight * float totalRows
-  let renderTop = float startRow * layout.RowHeight
-  let renderHeight = float (max 0 (endRow - startRow)) * layout.RowHeight
-  let scrollOffsetY = viewState.ScrollOffsetY
   ScrollViewer.create [
     ScrollViewer.onScrollChanged (onScrollChanged dispatch)
     ScrollViewer.content (
@@ -887,21 +950,11 @@ let private bodyView model dispatch state =
         Canvas.width canvasWidth
         Canvas.height canvasHeight
         Canvas.children [
-          HexdumpRenderLayer.create [
-            Canvas.left 0.0
-            Canvas.top renderTop
-            Control.width canvasWidth
-            Control.height renderHeight
-            Control.isHitTestVisible false
-            HexdumpRenderLayer.State(Some state)
-            HexdumpRenderLayer.Theme model.Theme
-            HexdumpRenderLayer.StartRow startRow
-            HexdumpRenderLayer.EndRow endRow
-          ]
+          renderLayerView model state highlight rows canvasWidth
         ]
       ]
     )
-    ScrollViewer.offset (Vector(0.0, scrollOffsetY))
+    ScrollViewer.offset (Vector(0.0, viewState.ScrollOffsetY))
   ] :> IView
 
 let private emptyStateView model =
@@ -914,5 +967,8 @@ let private emptyStateView model =
 
 let view pane (model: Model) dispatch =
   match pane.ActiveTab, model.Hexdump with
-  | Some { Content = HexContent }, Some state -> bodyView model dispatch state
-  | _ -> emptyStateView model
+  | Some({ Content = HexContent } as tab), Some state ->
+    let highlight = SearchContext.tryGetHighlight model tab
+    bodyView model dispatch state highlight
+  | _ ->
+    emptyStateView model

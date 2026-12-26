@@ -28,7 +28,9 @@ open System.Collections.Generic
 open B2R2
 open B2R2.FrontEnd
 open B2R2.FrontEnd.BinFile
+open B2R2.FrontEnd.BinLifter
 open B2R2.MiddleEnd
+open B2R2.RearEnd.BinExplore
 
 /// Represents the shared linear-view document data.
 type LinearDocument =
@@ -38,7 +40,14 @@ type LinearDocument =
     Metrics: LinearDocumentMetrics
     BinHandle: BinHandle
     LiftingUnit: LiftingUnit
-    FunctionNames: IDictionary<Addr, string> }
+    /// Builds the disassembly of an instruction as the view shows it, with
+    /// the address of a symbol beside its name.
+    Disassembler: IDisasmBuilder
+    FunctionNames: IDictionary<Addr, string>
+    /// The words of the comment that the disassembler gives each instruction
+    /// of the functions that has one, by its address. The view shows another
+    /// comment in its place once cross references tell more.
+    NativeComments: IDictionary<Addr, AsmWord[]> }
 
 /// Stores layout-oriented metrics computed once when the linear document is
 /// built.
@@ -87,13 +96,33 @@ and LinearItem =
 
 [<RequireQualifiedAccess>]
 module LinearDocument =
-  let private buildInstructionInfo brew (lifter: LiftingUnit) =
+  let private isCommentWord word =
+    match word.AsmWordKind with
+    | AsmWordKind.CommentDelimiter | AsmWordKind.Comment -> true
+    | _ -> false
+
+  /// Splits the given words of a disassembly into those of the instruction and
+  /// those of its comment, which come last.
+  let splitComment (words: AsmWord[]) =
+    Array.partition (isCommentWord >> not) words
+
+  let private joinWords (words: AsmWord[]) =
+    words |> Array.map (fun word -> word.AsmWordValue) |> String.concat ""
+
+  (* The disassembly of an instruction is the text of its words, of which those
+     of its comment are kept apart for the view to replace. *)
+  let private buildInstructionInfo brew (builder: IDisasmBuilder) =
     let disasms = Dictionary<Addr, string * uint32>()
+    let comments = Dictionary<Addr, AsmWord[]>()
     for fn in (brew: BinaryBrew<_, _>).Functions.Sequence do
       for v in fn.CFG.Vertices do
         for ins in v.VData.Internals.Instructions do
-          disasms[ins.Address] <- lifter.DisasmInstruction ins, ins.Length
-    disasms
+          let words = ins.Decompose builder
+          disasms[ins.Address] <- joinWords words, ins.Length
+          match splitComment words with
+          | _, [||] -> ()
+          | _, comment -> comments[ins.Address] <- comment
+    disasms, comments
 
   let private tryGetSectionInfo (section: SectionItem) =
     let sec = section.Section
@@ -137,11 +166,10 @@ module LinearDocument =
     | false, _ ->
       ()
 
-  let private buildItems (brew: BinaryBrew<_, _>) bytes sections funcNames =
+  let private buildItems brew bytes sections funcNames builder =
     let bytes: byte[] = bytes
-    let lifter = brew.BinHandle.NewLiftingUnit()
-    lifter.ConfigureDisassembly(showAddr = false)
-    let disasms = buildInstructionInfo brew lifter
+    let lifter = (brew: BinaryBrew<_, _>).BinHandle.NewLiftingUnit()
+    let disasms, comments = buildInstructionInfo brew builder
     let secHeaders = buildSectionHeadersByOffset sections
     let items = ResizeArray<LinearItem>(bytes.Length + secHeaders.Count)
     let mutable baseAddress = 0UL
@@ -184,7 +212,7 @@ module LinearDocument =
             match BinFileOps.tryResolveName brew.BinHandle.File addr with
             | Ok name -> items.Add(LinkageTableHeader(location, name))
             | _ -> ()
-            let disasm = lifter.DisasmInstruction ins
+            let disasm = joinWords (ins.Decompose builder)
             items.Add(LinkageTableEntry(location, disasm))
             nextInsAddr <- addr + uint64 ins.Length
           | Error _ ->
@@ -195,7 +223,7 @@ module LinearDocument =
           items.Add(RawByte(location, bytes[i]))
         else
           ()
-    items
+    items, comments
 
   let private addressDigits baseAddress (items: ResizeArray<LinearItem>) =
     let mutable maxAddr = baseAddress
@@ -233,28 +261,96 @@ module LinearDocument =
     let lifter = hdl.NewLiftingUnit()
     lifter.ConfigureDisassembly(showAddr = false)
     let funcNames = buildFunctionNameMap brew
-    let items = buildItems brew bytes sections funcNames
+    let file = hdl.File
+    let builder =
+      AddressedDisasmBuilder(false, file.NameResolver, file.ISA.WordSize)
+      :> IDisasmBuilder
+    let items, comments = buildItems brew bytes sections funcNames builder
     { LinearBaseAddress = hdl.File.BaseAddress
       LinearTotalLength = bytes.LongLength
       LinearItems = items
       Metrics = computeMetrics hdl.File.BaseAddress items
       BinHandle = hdl
       LiftingUnit = lifter
-      FunctionNames = funcNames }
+      Disassembler = builder
+      FunctionNames = funcNames
+      NativeComments = comments }
+
+  /// Returns the words of the disassembly of the instruction at the given
+  /// address as the view shows it, or none if no instruction is there.
+  let tryDecompose doc (addr: Addr) =
+    match doc.LiftingUnit.TryParseInstruction addr with
+    | Ok ins -> ins.Decompose doc.Disassembler
+    | Error _ -> [||]
+
+  /// Returns the words of the comment that the disassembler gives the
+  /// instruction at the given address, which are none if it gives none.
+  let commentOf doc (addr: Addr) =
+    match doc.NativeComments.TryGetValue addr with
+    | true, words -> words
+    | false, _ -> [||]
 
   let tryGetItem doc index =
     if index < 0 || index >= doc.LinearItems.Count then None
     else Some doc.LinearItems[index]
 
-  let itemOffset doc index =
+  let private tryGetLocation doc index =
     match tryGetItem doc index with
     | Some(RawByte(loc, _))
     | Some(SectionHeader(loc, _, _, _))
     | Some(Disassembly(loc, _))
     | Some(FunctionHeader(loc, _))
     | Some(LinkageTableHeader(loc, _))
-    | Some(LinkageTableEntry(loc, _)) -> Some loc.Offset
+    | Some(LinkageTableEntry(loc, _)) -> Some loc
     | None -> None
+
+  let itemOffset doc index =
+    tryGetLocation doc index |> Option.map (fun loc -> loc.Offset)
+
+  /// Returns the index of the first item that starts at or after the given
+  /// file offset.
+  let findFirstIndexAtOrAfterOffset doc targetOffset =
+    let rec loop low high =
+      if low >= high then
+        low
+      else
+        let mid = low + (high - low) / 2
+        match itemOffset doc mid with
+        | Some offset when offset < targetOffset -> loop (mid + 1) high
+        | _ -> loop low mid
+    loop 0 doc.LinearItems.Count
+
+  let private covers (loc: ILinearItemLocation) offset =
+    loc.Offset <= offset && offset < loc.Offset + loc.ItemLength
+
+  /// Returns the index of the first item that starts at the given file offset,
+  /// or else of the row of bytes or the instruction that covers it, or else of
+  /// the first item after it.
+  let findIndexAtOffset doc offset =
+    let index = findFirstIndexAtOrAfterOffset doc offset
+    match tryGetLocation doc (index - 1) with
+    | Some loc when covers loc offset -> index - 1
+    | _ -> index
+
+  (* Headers take no bytes, so those that start at the offset are passed over
+     on the way to the row that holds it. *)
+  let rec private tryFindCoveringFrom doc offset index =
+    match tryGetLocation doc index with
+    | Some loc when covers loc offset ->
+      Some loc
+    | Some loc when loc.Offset = offset ->
+      tryFindCoveringFrom doc offset (index + 1)
+    | _ ->
+      None
+
+  /// Returns the address of the byte at the given file offset, as the row of
+  /// bytes or the instruction that holds it shows it, or as the start of the
+  /// document places it when no item holds it.
+  let getAddressOfOffset doc (offset: int64) =
+    let offset = int offset
+    match tryFindCoveringFrom doc offset (findIndexAtOffset doc offset) with
+    | Some loc -> loc.Address + uint64 (offset - loc.Offset)
+    | None -> doc.LinearBaseAddress + uint64 offset
 
 [<RequireQualifiedAccess>]
 module LinearItem =
