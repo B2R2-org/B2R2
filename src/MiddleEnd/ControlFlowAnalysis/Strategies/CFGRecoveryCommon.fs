@@ -123,12 +123,11 @@ module internal CFGRecoveryCommon =
     if ctx.Vertices.Count = 0 then
       let ch = ctx.ManagerChannel
       ctx.NextFunctionAtStart <- ch.GetNextFunctionAddress ctx.FunctionAddress
-      ctx.FragmentStops.Clear()
-      if ctx.IsFragmentUnit then
-        let stops = ch.GetFragmentEntriesWithin ctx.FunctionAddress
-        ctx.FragmentStops.UnionWith stops
-      else
-        ()
+      ctx.FragmentStops <-
+        if ctx.IsFragmentUnit then
+          ch.GetFragmentEntriesWithin ctx.FunctionAddress
+        else
+          [||]
     else
       ()
 
@@ -326,7 +325,7 @@ module internal CFGRecoveryCommon =
   let reachesFragment (ctx: CFGBuildingContext<_, _>) addr =
     ctx.IsFragmentUnit
     && addr <> ctx.FunctionAddress
-    && ctx.FragmentStops.Contains addr
+    && Array.contains addr ctx.FragmentStops
 
   /// Judges the jump at jmpAddr to the given target, where no other function
   /// is known to start: it goes on within the function of the given context,
@@ -424,7 +423,7 @@ module internal CFGRecoveryCommon =
     let fnAddr = ctx.FunctionAddress
     let ch = ctx.ManagerChannel
     match action with
-    | MakeTlCall _ when ctx.FragmentEntries.Contains calleeAddr ->
+    | MakeTlCall _ when ctx.EntersFragmentAt calleeAddr ->
       ch.AddFragmentDependency(fnAddr, calleeAddr)
     | MakeTlCall _ ->
       ch.AddTailCallDependency(fnAddr, calleeAddr)
@@ -658,8 +657,8 @@ module internal CFGRecoveryCommon =
       let callsite = LeafCallSite jmpAddr
       let act = MakeTlCall(callsite, callee, CalleeInfo.Unknown)
       let way = struct (jmpAddr, callee, refineWayKind srcVertex kind)
-      (ctx: CFGBuildingContext<_, _>).FragmentEntries.Add callee |> ignore
-      ctx.FragmentWays.Add way |> ignore
+      let ways = (ctx: CFGBuildingContext<_, _>).GetOrCreateFragmentWays()
+      ways.Ways.Add way |> ignore
       handleCall ctx cfgRec rules srcVertex callsite callee act
     else
       MoveOn
@@ -669,7 +668,7 @@ module internal CFGRecoveryCommon =
   /// fragments to read.
   let noteLeaving (ctx: CFGBuildingContext<_, _>) judgment jmpAddr =
     if judgment = LeavesWithinRange then
-      ctx.WaysLeavingWithinRange.Add jmpAddr |> ignore
+      ctx.GetOrCreateFragmentWays().NoteLeavingWithinRange jmpAddr
     else
       ()
 
@@ -2219,13 +2218,18 @@ module internal CFGRecoveryCommon =
   /// instructions leave the stack pointer where the function entered, as
   /// keepsEntryStackPointer tells of every vertex that each ends.
   let noteWaysKeepingEntryStack (ctx: CFGBuildingContext<_, _>) =
-    let keeps = keepsEntryStackPointer ctx
-    for struct (src, _, _) in ctx.FragmentWays do
+    let isKept src =
       match ctx.CallerVertices.TryGetValue(LeafCallSite src) with
-      | true, vs when vs.Count > 0 && Seq.forall keeps vs ->
-        ctx.WaysKeepingEntryStack.Add src |> ignore
-      | _ ->
-        ()
+      | true, vs ->
+        vs.Count > 0 && Seq.forall (keepsEntryStackPointer ctx) vs
+      | false, _ ->
+        false
+    match ctx.FragmentWays with
+    | null ->
+      ()
+    | noted ->
+      for struct (src, _, _) in noted.Ways do
+        if isKept src then noted.NoteKeepingEntryStack src else ()
 
   /// Returns the registers that the callers of a function keep, as the
   /// calling convention tells, whose values on entry the code of the given

@@ -1168,7 +1168,8 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     ctx.IsFragmentUnit
     && findFragmentEntriesWithin builder.EntryPoint
        |> Array.exists (fun entry ->
-         not (ctx.FragmentStops.Contains entry) && holdsCodeAt builder entry)
+         not (Array.contains entry ctx.FragmentStops)
+         && holdsCodeAt builder entry)
 
   /// Builds again the fragment of the given builder, which holds the code of a
   /// fragment that came to light after it started to build, before the given

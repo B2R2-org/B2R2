@@ -583,6 +583,47 @@ type BinaryBrewTests() =
       [| 0x0UL; 0x20UL; 0x25UL; 0x2aUL; 0x40UL; 0x50UL; 0x60UL |]
     CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
 
+  /// Checks that code that saves a register first is no function where the
+  /// code before it runs on into it, though a function jumps there from afar
+  /// with its frame torn down: f jumps to x past g, and g runs on into x, so
+  /// both hold the code of x.
+  [<TestMethod>]
+  member _.``Code that a function runs on into is no function``() =
+    let code =
+      [ "e80b000000" (* 0x00: main: call f *)
+        "e816000000" (* call g *)
+        "c3" (* ret *)
+        String.replicate 5 "cc" (* int3 *)
+        "e911000000" (* 0x10: f: jmp x *)
+        String.replicate 11 "cc" (* int3 *)
+        "85ff" (* 0x20: g: test edi,edi *)
+        "7501" (* jne 0x25 *)
+        "c3" (* ret *)
+        "90" (* 0x25: nop *)
+        "53" (* 0x26: x: push rbx *)
+        "89fb" (* mov ebx,edi *)
+        "8d4301" (* lea eax,[rbx+1] *)
+        "5b" (* pop rbx *)
+        "c3" ] (* ret *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let brew = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64"))
+    let fns = brew.Functions
+    let holdsX addr =
+      fns[addr].CFG.Vertices
+      |> Array.exists (fun v ->
+        let bbl = v.VData.Internals
+        not bbl.IsAbstract && bbl.Range.IsIncluding 0x26UL)
+    let expected = [| 0x0UL; 0x10UL; 0x20UL |]
+    let entersFragments addr =
+      not (isNull brew.Builders[addr].Context.FragmentWays)
+    CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
+    Assert.AreEqual<bool>(true, brew.Builders.IsFragment 0x26UL)
+    Assert.AreEqual<bool>(false, entersFragments 0x0UL)
+    Assert.AreEqual<bool>(true, entersFragments 0x10UL)
+    Assert.AreEqual<bool>(false, entersFragments 0x20UL)
+    Assert.AreEqual<bool>(true, holdsX 0x10UL)
+    Assert.AreEqual<bool>(true, holdsX 0x20UL)
+
   /// Checks that a constant that a function loads back from its frame into a
   /// register that its caller keeps tells nothing of the convention: the
   /// data flow does not see every save, as __SEH_prolog4 of MSVC saves the

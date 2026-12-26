@@ -111,17 +111,21 @@ type FragmentPromotion<'FnCtx, 'GlCtx>
   let ways =
     let ways = Dictionary<Addr, List<FragmentWay>>()
     for entry in fragments do ways[entry] <- List()
-    for KeyValue(entry, ctx: CFGBuildingContext<_, _>) in contexts do
-      for struct (src, target, kind) in ctx.FragmentWays do
+    let add entry (noted: FragmentWays) =
+      for struct (src, target, kind) in noted.Ways do
         match ways.TryGetValue target with
         | true, into ->
           into.Add
             { Unit = entry
               Kind = kind
-              KeepsEntryStack = ctx.WaysKeepingEntryStack.Contains src
-              LeavesWithinRange = ctx.WaysLeavingWithinRange.Contains src }
+              KeepsEntryStack = noted.KeepsEntryStack src
+              LeavesWithinRange = noted.LeavesWithinRange src }
         | false, _ ->
           ()
+    for KeyValue(entry, ctx: CFGBuildingContext<_, _>) in contexts do
+      match ctx.FragmentWays with
+      | null -> ()
+      | noted -> add entry noted
     ways
 
   /// Checks if the code at the given entry runs on into the function after
@@ -248,11 +252,15 @@ type FragmentPromotion<'FnCtx, 'GlCtx>
     let reached = HashSet<Addr>()
     let pending = Stack<Addr>([ entry ])
     while pending.Count > 0 do
-      for struct (_, target, _) in contexts[pending.Pop()].FragmentWays do
-        if reached.Add target && ways.ContainsKey target then
-          pending.Push target
-        else
-          ()
+      match contexts[pending.Pop()].FragmentWays with
+      | null ->
+        ()
+      | noted ->
+        for struct (_, target, _) in noted.Ways do
+          if reached.Add target && ways.ContainsKey target then
+            pending.Push target
+          else
+            ()
     reached
 
   /// Checks if the given target lies in the range of what goes on into the

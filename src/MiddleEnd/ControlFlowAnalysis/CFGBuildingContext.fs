@@ -50,6 +50,45 @@ type internal FragmentWayKind =
   /// its tail on the condition.
   | CondTailCall = 4
 
+/// Represents the ways that the code of a function, or of a fragment, goes on
+/// into fragments, as it leaves its range for code where no function is known
+/// to start, which the recovery builds on its own, while the code goes there
+/// as it would to a tail.
+type internal FragmentWays() =
+  let ways = HashSet<struct (Addr * Addr * FragmentWayKind)>()
+
+  let keepingEntryStack = HashSet<Addr>()
+
+  let leavingWithinRange = HashSet<Addr>()
+
+  /// The ways, each as the address of the instruction that goes there, the
+  /// entry of the fragment, and how the instruction goes there.
+  member _.Ways with get() = ways
+
+  /// Checks if a way goes on into the fragment at the given entry.
+  member _.LeadTo(entry: Addr) =
+    ways |> Seq.exists (fun struct (_, target, _) -> target = entry)
+
+  /// Notes that the instruction at the given address leaves the stack pointer
+  /// where the code was entered, as the data flow of the code tells once it is
+  /// built through: a function goes there with its frame torn down.
+  member _.NoteKeepingEntryStack(src: Addr) =
+    keepingEntryStack.Add src |> ignore
+
+  /// Checks if the instruction at the given address has been noted to leave
+  /// the stack pointer where the code was entered.
+  member _.KeepsEntryStack(src: Addr) = keepingEntryStack.Contains src
+
+  /// Notes that the jump at the given address leaves the code for a target
+  /// within its range, as the rules of the architecture tell that a function
+  /// starts there.
+  member _.NoteLeavingWithinRange(src: Addr) =
+    leavingWithinRange.Add src |> ignore
+
+  /// Checks if the jump at the given address has been noted to leave the code
+  /// for a target within its range.
+  member _.LeavesWithinRange(src: Addr) = leavingWithinRange.Contains src
+
 /// Represents the context for building a control flow graph of a function. This
 /// exists per function, and it can include a user-defined context, too. A
 /// strategy sees only what it may use to analyze the function; the rest is the
@@ -91,19 +130,13 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
 
   let blocksPastBoundary = List<AddrRange>()
 
-  let fragmentEntries = HashSet<Addr>()
-
-  let fragmentWays = HashSet<struct (Addr * Addr * FragmentWayKind)>()
-
-  let waysKeepingEntryStack = HashSet<Addr>()
-
-  let waysLeavingWithinRange = HashSet<Addr>()
+  let mutable fragmentWays: FragmentWays | null = null
 
   let mutable breaksCallingConvention = false
 
   let mutable isTrampoline = false
 
-  let fragmentStops = HashSet<Addr>()
+  let mutable fragmentStops: Addr[] = [||]
 
   let mutable isFragmentUnit = false
 
@@ -277,26 +310,9 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   /// run past where the next function starts.
   member internal _.BlocksPastBoundary with get() = blocksPastBoundary
 
-  /// Where the fragments start that the function enters, as it leaves its
-  /// range for code where no function is known to start, which the recovery
-  /// builds on its own, while the function goes there as it would to a tail.
-  member internal _.FragmentEntries with get() = fragmentEntries
-
-  /// The ways that the function goes on into the fragments that it enters,
-  /// each as the address of the instruction that goes there, the entry of the
-  /// fragment, and how the instruction goes there.
+  /// The ways that the function goes on into fragments, or null while it goes
+  /// on into none, as most functions never do.
   member internal _.FragmentWays with get() = fragmentWays
-
-  /// Addresses of the instructions going on into fragments, of those that
-  /// FragmentWays holds, that leave the stack pointer where the function
-  /// entered, as the data flow of the function tells once it is built
-  /// through: the function goes there with its frame torn down.
-  member internal _.WaysKeepingEntryStack with get() = waysKeepingEntryStack
-
-  /// Addresses of the jumps going on into fragments, of those that
-  /// FragmentWays holds, that leave the function for code within its range,
-  /// as the rules of the architecture tell that a function starts there.
-  member internal _.WaysLeavingWithinRange with get() = waysLeavingWithinRange
 
   /// Whether the code that this context builds, as a fragment, breaks the
   /// calling convention as no function does, as the data flow tells once the
@@ -324,7 +340,9 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   /// this context builds, as the fragment started to be built from scratch:
   /// the fragment goes on into each where it reaches its entry, rather than
   /// takes in its code.
-  member internal _.FragmentStops with get() = fragmentStops
+  member internal _.FragmentStops
+    with get() = fragmentStops
+     and set v = fragmentStops <- v
 
   /// Whether the code that this context builds is a fragment, which the
   /// recovery builds on its own as functions leave their ranges for it, and
@@ -502,6 +520,23 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     let ins = blk.LastInstruction
     ins.IsRET || linkReturns.Contains ins.Address
 
+  /// Returns the ways that the function goes on into fragments, making them
+  /// for the first one to be noted.
+  member internal _.GetOrCreateFragmentWays() =
+    match fragmentWays with
+    | null ->
+      let ways = FragmentWays()
+      fragmentWays <- ways
+      ways
+    | ways ->
+      ways
+
+  /// Checks if the function goes on into the fragment at the given entry.
+  member internal _.EntersFragmentAt entry =
+    match fragmentWays with
+    | null -> false
+    | ways -> ways.LeadTo entry
+
   /// Sets how to find what this function writes through the pointers it gets,
   /// which runs only once its callers need to know, as a function often ends
   /// many times before it is done.
@@ -561,13 +596,10 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     this.LinkReturns.Clear()
     this.JumpReturns.Clear()
     this.BlocksPastBoundary.Clear()
-    this.FragmentEntries.Clear()
-    this.FragmentWays.Clear()
-    this.WaysKeepingEntryStack.Clear()
-    this.WaysLeavingWithinRange.Clear()
+    fragmentWays <- null
     this.BreaksCallingConvention <- false
     this.IsTrampoline <- false
-    this.FragmentStops.Clear()
+    this.FragmentStops <- [||]
     this.Fragments <- [||]
     this.UnwindingBytes <- 0
     this.ExitDefs <- [||]
