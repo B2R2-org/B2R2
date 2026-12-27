@@ -189,15 +189,15 @@ module private IntelCFGRecoveryRules =
     | _ -> false
 
   /// Checks if the code of the function of the given context reads memory at
-  /// the given address by a displacement, as MSVC code reads the bytes that
-  /// pick the entry of a jump table, which it keeps right past the table.
-  let readsAsData (ctx: CFGBuildingContext<_, _>) addr =
+  /// the given address, where a gap starts, by a displacement, as MSVC code
+  /// reads the bytes that pick the entry of a jump table, which it keeps right
+  /// past the table.
+  let readsAsData (ctx: CFGBuildingContext<_, _>) gapAddr =
     let baseAddr = ctx.BinHandle.File.BaseAddress
-    ctx.CFG.Vertices
-    |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
-    |> Array.collect (fun v -> v.VData.Internals.Instructions)
-    |> Array.exists (fun ins ->
-      IntelCode.addrsByDisplacement baseAddr ins |> Array.contains addr)
+    let addReads (addrs: HashSet<Addr>) (bbl: LowUIRBasicBlock) =
+      for ins in bbl.Internals.Instructions do
+        addrs.UnionWith(IntelCode.addrsByDisplacement baseAddr ins)
+    (ctx.CollectDataReads addReads).Contains gapAddr
 
   /// Checks if the gap at the given address starts with int3, which MSVC pads
   /// code with, or with data that the function of the given context reads.

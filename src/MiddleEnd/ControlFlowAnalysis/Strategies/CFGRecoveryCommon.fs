@@ -155,6 +155,7 @@ module internal CFGRecoveryCommon =
     ctx.Vertices[pp] <- v
     cfgRec.OnAddVertex(ctx, v)
     noteGapVertex ctx pp
+    ctx.NoteBlock v
     (* The block outlives a vertex, so it drops what an earlier one set. *)
     bbl.DominatingJumpTableEntry <- List.tryHead ctx.JumpTableRecoveryStatus
     bbl.IsVisited <- false
@@ -210,6 +211,7 @@ module internal CFGRecoveryCommon =
         ctx.CFG.GetPredEdges v
         |> Array.filter (fun e -> e.First.VData.Internals.PPoint <> ppoint)
       let succs = ctx.CFG.GetSuccEdges(v)
+      if v.VData.Internals.IsAbstract then () else ctx.NoteBlockRemoval v
       cfgRec.OnRemoveVertex(ctx, v)
       ctx.CFG.RemoveVertex(v)
       ctx.Vertices.Remove(ppoint) |> ignore

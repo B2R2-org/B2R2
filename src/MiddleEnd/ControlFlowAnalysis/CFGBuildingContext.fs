@@ -194,6 +194,8 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
 
   let mutable uncalledJumps: UncalledJumps | null = null
 
+  let mutable dataReads: DataReads | null = null
+
   let mutable unwindingBytes = 0
 
   let mutable exitDefs: (BinIR.LowUIR.Expr * BinIR.LowUIR.Expr)[] = [||]
@@ -243,6 +245,7 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     (bblFactory: BBLFactory).Pack cfg
     vertices <- null
     scanningUnit <- null
+    dataReads <- null
     match actionQueue with
     | null -> ()
     | queue -> if queue.IsEmpty() then actionQueue <- null else ()
@@ -677,6 +680,35 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
         | RunsOn | JumpsOnCondition -> true
         | JumpsTo _ | JumpsSomewhere | Leaves -> false)
 
+  /// Returns the addresses of the data that the code of the function reads, as
+  /// the given function adds what a block reads to a set, which has to be the
+  /// same one every time, as DataReads remembers what each block reads.
+  member internal _.CollectDataReads(addReads) =
+    let reads =
+      match dataReads with
+      | null ->
+        let made = DataReads addReads
+        for v in cfg.Vertices do
+          if v.VData.Internals.IsAbstract then () else made.Add v.VData
+        dataReads <- made
+        made
+      | reads ->
+        reads
+    reads.Addresses
+
+  /// Notes that the CFG has taken in the given vertex of a block, for what
+  /// follows the code of the function as it grows.
+  member internal _.NoteBlock(v: IVertex<LowUIRBasicBlock>) =
+    match dataReads with
+    | null -> ()
+    | reads -> reads.Add v.VData
+
+  /// Notes that the CFG drops the given vertex of a block.
+  member internal _.NoteBlockRemoval(v: IVertex<LowUIRBasicBlock>) =
+    match dataReads with
+    | null -> ()
+    | reads -> reads.Remove v.VData
+
   /// Has the given action on a call wait for the callee at the given address,
   /// telling whether it is the first one to wait for it.
   member internal _.PostponeCallAction(calleeAddr, action) =
@@ -786,6 +818,7 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     pendingCallActions <- null
     callerVertices.Clear()
     uncalledJumps <- null
+    dataReads <- null
     fragmentWays <- null
     this.BreaksCallingConvention <- false
     this.IsTrampoline <- false

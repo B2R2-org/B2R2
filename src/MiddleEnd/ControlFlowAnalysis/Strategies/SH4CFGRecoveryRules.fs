@@ -148,12 +148,9 @@ module private SH4CFGRecoveryRules =
   /// Collects where the code that the function of the given context has built
   /// reads data.
   let collectDataAddrs (ctx: CFGBuildingContext<_, _>) =
-    let addrs = HashSet<Addr>()
-    for v in ctx.CFG.Vertices do
-      let bbl = v.VData.Internals
-      if bbl.IsAbstract then ()
-      else for lifted in bbl.LiftedInstructions do addDataAddrs addrs lifted
-    addrs
+    ctx.CollectDataReads(fun addrs bbl ->
+      for lifted in bbl.Internals.LiftedInstructions do
+        addDataAddrs addrs lifted)
 
   /// Skips the NOPs at the given address, which GCC pads a literal pool or a
   /// table with up to its alignment.
