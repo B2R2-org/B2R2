@@ -17,6 +17,7 @@
     <Compile Include="FunctionDependenceMapTests.fs" />
     <Compile Include="PackableMapTests.fs" />
     <Compile Include="DataReadsTests.fs" />
+    <Compile Include="GapSearchTests.fs" />
     <Compile Include="ParallelArrayTests.fs" />
     <Compile Include="BuilderChangesTests.fs" />
     <Compile Include="CFGBuilderTableTests.fs" />

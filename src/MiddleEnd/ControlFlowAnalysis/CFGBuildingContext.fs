@@ -196,6 +196,8 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
 
   let mutable dataReads: DataReads | null = null
 
+  let mutable gapSearch: GapSearch | null = null
+
   let mutable unwindingBytes = 0
 
   let mutable exitDefs: (BinIR.LowUIR.Expr * BinIR.LowUIR.Expr)[] = [||]
@@ -246,6 +248,7 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     vertices <- null
     scanningUnit <- null
     dataReads <- null
+    gapSearch <- null
     match actionQueue with
     | null -> ()
     | queue -> if queue.IsEmpty() then actionQueue <- null else ()
@@ -257,13 +260,6 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     for v in cfg.Vertices do v.VData.ReleaseStatements()
     LowUIRCFG.trimExcess cfg
     isReleased <- true
-
-  /// Gets the addresses that the given block takes up: those of its
-  /// instructions, and the delay slot of the last one, which runs with it.
-  let coveredRange (v: IVertex<LowUIRBasicBlock>) =
-    let range = v.VData.Internals.Range
-    let last = v.VData.Internals.LastInstruction
-    AddrRange.create range.Min (last.Address + uint64 last.Extent - 1UL)
 
   /// The address of the function that is being built.
   member _.FunctionAddress with get(): Addr = entryPoint
@@ -702,12 +698,18 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     match dataReads with
     | null -> ()
     | reads -> reads.Add v.VData
+    match gapSearch with
+    | null -> ()
+    | search -> search.Add v
 
   /// Notes that the CFG drops the given vertex of a block.
   member internal _.NoteBlockRemoval(v: IVertex<LowUIRBasicBlock>) =
     match dataReads with
     | null -> ()
     | reads -> reads.Remove v.VData
+    match gapSearch with
+    | null -> ()
+    | search -> search.Remove v
 
   /// Has the given action on a call wait for the callee at the given address,
   /// telling whether it is the first one to wait for it.
@@ -819,6 +821,7 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     callerVertices.Clear()
     uncalledJumps <- null
     dataReads <- null
+    gapSearch <- null
     fragmentWays <- null
     this.BreaksCallingConvention <- false
     this.IsTrampoline <- false
@@ -977,70 +980,21 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
       | None ->
         None
 
-  member private this.AddOrIgnore(acc, gapStart, gapEnd) =
-    match this.ScanBBLs [ gapStart ] with
-    | Ok _dividedEdges ->
-      let bbl = this.BBLFactory.Find <| ProgramPoint(gapStart, 0)
-      if bbl.Internals.Range.Max > gapEnd then acc
-      else (AddrRange.create gapStart gapEnd) :: acc
-    | Error _ ->
-      acc
-
-  [<TailCall>]
-  member private this.FindGap(acc, fnEnd, gapAddr, ranges) =
-    match ranges with
-    | [] ->
-      if gapAddr < fnEnd then this.AddOrIgnore(acc, gapAddr, fnEnd) else acc
-    | (range: AddrRange) :: tl ->
-      if gapAddr < range.Min then
-        let acc = this.AddOrIgnore(acc, gapAddr, range.Min - 1UL)
-        this.FindGap(acc, fnEnd, range.Max + 1UL, tl)
-      elif gapAddr >= range.Min && gapAddr <= range.Max then
-        this.FindGap(acc, fnEnd, range.Max + 1UL, tl)
-      else
-        acc
-
-  /// Gets the addresses that the jump tables of the function take up from its
-  /// entry up to the given end, within the section that it starts in, where
-  /// no block does: data that its code reads rather than a gap, as a compiler
-  /// may keep a table among the code, as MSVC does.
-  member private this.FindTableRanges(blocks: AddrRange list, fnEnd) =
-    let lastAddr =
-      match BinFile.BinFileOps.tryFindSectionByAddr hdl.File entryPoint with
-      | Ok sec -> min fnEnd (sec.Address + sec.Size - 1UL)
-      | Error _ -> fnEnd
-    this.JumpTables.Values
-    |> Seq.filter (fun t ->
-      t.NumEntries > 0
-      && this.FunctionAddress <= t.TableAddress
-      && t.TableAddress <= lastAddr)
-    |> Seq.map (fun t ->
-      let size = uint64 (t.NumEntries * t.EntrySize)
-      AddrRange.create t.TableAddress (t.TableAddress + size - 1UL))
-    |> Seq.filter (fun table ->
-      blocks
-      |> List.forall (fun blk -> blk.Max < table.Min || table.Max < blk.Min))
-    |> Seq.toList
-
-  /// Finds a gap between the current function and the next function: code
-  /// that neither a block nor a jump table of the function takes up. This
-  /// function finds every gap between the current function and the next
-  /// function. If there are multiple gaps, this returns all of them.
+  /// Finds the gaps of the function, as GapSearch does, up to where the next
+  /// function starts, if any does. The context keeps the search, as gap
+  /// analysis goes from one gap to the next.
   member internal this.AnalyzeGap(nextFnAddrOpt) =
     match nextFnAddrOpt with
     | Some nextFnAddr ->
-      let endAddr = nextFnAddr - 1UL
-      let blocks =
-        this.CFG.Vertices
-        |> Array.fold (fun acc v ->
-          if v.VData.Internals.IsAbstract then acc
-          else coveredRange v :: acc) []
-      blocks @ this.FindTableRanges(blocks, endAddr)
-      |> List.sortBy (fun r -> r.Min)
-      |> fun ranges -> this.FindGap([], endAddr, this.FunctionAddress, ranges)
-      |> List.rev
+      let search =
+        match gapSearch with
+        | null -> GapSearch(hdl, entryPoint, bblFactory)
+        | search -> search
+      let scan addr = Result.isOk (this.ScanBBLs [ addr ])
+      gapSearch <- search
+      search.FindGaps(cfg, this.JumpTables, nextFnAddr, scan)
     | None ->
-      []
+      [||]
 
   /// Finds where the first gap of the function starts that is worth analyzing,
   /// if any, among those that AnalyzeGap finds up to the given end. Only a
@@ -1050,18 +1004,23 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     if this.JumpTables.Count = 0 then
       None
     else
-      this.AnalyzeGap gapEnd
-      |> List.map (fun gap -> gap.Min)
-      |> List.tryFind (not << this.GapBlacklist.Contains)
+      let isWorthy (gap: AddrRange) = not (this.GapBlacklist.Contains gap.Min)
+      match this.AnalyzeGap gapEnd |> Array.tryFind isWorthy with
+      | Some gap ->
+        Some gap.Min
+      | None ->
+        gapSearch <- null
+        None
 
   /// Finds the block that the gap at the given address starts right past, if
-  /// a block rather than a jump table does: the one that takes up the address
-  /// before the gap, delay slot and all, as AnalyzeGap counts it.
-  member internal this.TryFindBlockBeforeGap(gapAddr) =
-    this.CFG.Vertices
-    |> Array.tryFind (fun v ->
-      not v.VData.Internals.IsAbstract
-      && (coveredRange v).IsIncluding(gapAddr - 1UL))
+  /// a block rather than a jump table does, as GapSearch counts what a block
+  /// takes up.
+  member internal _.TryFindBlockBeforeGap(gapAddr) =
+    let search =
+      match gapSearch with
+      | null -> GapSearch(hdl, entryPoint, bblFactory)
+      | search -> search
+    search.TryFindBlockBefore(cfg, gapAddr)
 
 /// Represents a call edge from its callsite address to the callee's address.
 /// This is to uniquely identify call edges for abstracted vertices. We create

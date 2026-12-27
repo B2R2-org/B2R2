@@ -1430,11 +1430,11 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     let nextFnAddrOpt = builder.NextFunctionAddress
     if builder.Context.JumpTables.Count > 0 then
       let gap = builder.Context.AnalyzeGap nextFnAddrOpt
-      if List.isEmpty gap then
+      if Array.isEmpty gap then
         dbglog ManagerTid "Gap" $"none @ {builder.EntryPoint:x}"
       else
         gap
-        |> List.iter (fun range ->
+        |> Array.iter (fun range ->
           dbglog ManagerTid "Gap" $"{range} @ {builder.EntryPoint:x}")
     else
       ()

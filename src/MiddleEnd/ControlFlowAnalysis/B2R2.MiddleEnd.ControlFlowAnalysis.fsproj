@@ -26,6 +26,7 @@
     <Compile Include="AddressReference.fs" />
     <Compile Include="RecoveryNotes.fs" />
     <Compile Include="DataReads.fs" />
+    <Compile Include="GapSearch.fs" />
     <Compile Include="CFGBuildingContext.fs" />
     <Compile Include="Function.fs" />
     <Compile Include="IFunctionIdentifiable.fs" />
