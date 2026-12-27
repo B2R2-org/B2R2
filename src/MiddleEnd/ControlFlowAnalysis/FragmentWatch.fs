@@ -90,20 +90,32 @@ type internal FragmentWatch<'FnCtx, 'GlCtx>
           judge passOn caller callee)
     found
 
-  /// Checks if a function reaches the fragment at the given entry, as it
-  /// leaves its range for it, or for a fragment that leaves its own for it in
-  /// turn, and so on, as entersIndependently tells: a fragment that only
-  /// fragments enter, where they reach its entry amid their ranges, is
-  /// reached by none of them.
-  let isReached entry =
-    existsAncestor entry (fun passOn caller callee ->
-      if not (hasBuilt caller) || not (entersIndependently caller callee) then
+  /// Checks if a function reaches the code that the builder at the given
+  /// address has built, as it is the function itself, or a fragment that the
+  /// function enters in any way, or that another such fragment does.
+  let isCodeReached addr =
+    isBuiltFunction addr
+    || existsAncestor addr (fun passOn caller _ ->
+      if not (hasBuilt caller) then
         false
       elif builders.IsFragment caller then
         passOn caller
         false
       else
         isBuiltFunction caller)
+
+  /// Checks if a function reaches the fragment at the given entry, as code that
+  /// it reaches, as isCodeReached tells, leaves its range for the fragment, as
+  /// entersIndependently tells. A fragment that only fragments enter, where
+  /// they reach its entry amid their ranges, is reached by none of them. It
+  /// makes no difference whether the code that leaves for the fragment is
+  /// itself reached amid a range, as it would leave that range just as well if
+  /// no fragment started where it does.
+  let isReached entry =
+    dependenceMap.ExistsConfirmedCaller(entry, fun caller ->
+      hasBuilt caller
+      && entersIndependently caller entry
+      && isCodeReached caller)
 
   /// Checks if the function at the given caller address jumps to the given
   /// entry as code of another function: from past the entry, or over the
@@ -163,7 +175,9 @@ type internal FragmentWatch<'FnCtx, 'GlCtx>
 
   /// Returns the fragments that no function reaches any longer, as isReached
   /// tells, in order: those among the entries to check, and those that only
-  /// such fragments enter, leaving only the presumed functions to check.
+  /// such fragments enter. This leaves to check the presumed functions, and
+  /// what the returned fragments enter, as the fragments that take in their
+  /// code may reach it amid their ranges.
   member _.TakeUnreached() =
     let unreached = HashSet<Addr>()
     let pending = Stack<Addr>(toCheck |> Seq.filter builders.IsFragment)
@@ -178,4 +192,5 @@ type internal FragmentWatch<'FnCtx, 'GlCtx>
           pending.Push callee)
       else
         ()
+    for entry in unreached do dependenceMap.IterConfirmedCallees(entry, note)
     unreached |> Seq.sort |> Seq.toArray

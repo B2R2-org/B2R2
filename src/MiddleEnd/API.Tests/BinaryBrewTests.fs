@@ -1002,6 +1002,41 @@ type BinaryBrewTests() =
     check (brewOf [ "e806000000"; "e811000000" ]) (* call h; call j *)
     check (brewOf [ "e816000000"; "e801000000" ]) (* call j; call h *)
 
+  /// Checks that the recovery ends where fragments on either side of a
+  /// function jump to each other: f branches to A past g, A runs on into B,
+  /// which branches to C past h, and C jumps back to B. Only B and C leave
+  /// their ranges for each other, as A goes on into B amid its own, but A would
+  /// leave it for C if no fragment started at B, so they all stay fragments.
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``Fragments may jump to each other past a function``() =
+    let code =
+      [ "e81b000000" (* 0x00: main: call g *)
+        "e836000000" (* call h *)
+        "e801000000" (* call f *)
+        "c3" (* ret *)
+        "85ff" (* 0x10: f: test edi,edi *)
+        "751c" (* jne A *)
+        "c3" (* ret *)
+        String.replicate 11 "cc" (* int3 *)
+        "c3" (* 0x20: g: ret *)
+        String.replicate 15 "cc" (* int3 *)
+        "31c0" (* 0x30: A: xor eax,eax *)
+        "85f6" (* 0x32: B: test esi,esi *)
+        "751a" (* jne C *)
+        "c3" (* ret *)
+        String.replicate 9 "cc" (* int3 *)
+        "c3" (* 0x40: h: ret *)
+        String.replicate 15 "cc" (* int3 *)
+        "ffce" (* 0x50: C: dec esi *)
+        "ebde" ] (* jmp B *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let fragments = fns[0x10UL].Fragments |> Array.map (fun r -> r.Min, r.Max)
+    let expected = [| 0x0UL; 0x10UL; 0x20UL; 0x40UL |]
+    CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
+    CollectionAssert.AreEqual([| 0x30UL, 0x36UL; 0x50UL, 0x53UL |], fragments)
+
   /// Checks that a jump below the entry of its function goes on into the code
   /// there, which nothing else tells a function starts at: f jumps to t with
   /// what it pushed still on the stack, as code that a compiler splits off a

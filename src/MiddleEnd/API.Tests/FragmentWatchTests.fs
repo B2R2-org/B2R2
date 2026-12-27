@@ -94,6 +94,44 @@ type FragmentWatchTests() =
     CollectionAssert.AreEqual([| 0x20UL |], watch.TakeUnreached())
 
   [<TestMethod>]
+  member _.``Fragments past a function that only each other enter stay``() =
+    (* The fragment at 0x10 goes on into the one at 0x18, which enters the one
+       at 0x28 past the function at 0x20, which goes back to it. The one at
+       0x10, whose code a function reaches, would enter the one at 0x28 itself
+       if no fragment started at 0x18, so the two have a place there. *)
+    let table = tableOf [ 0x0UL; 0x20UL ] [ 0x10UL; 0x18UL; 0x28UL ]
+    let map = FunctionDependenceMap()
+    let watch = FragmentWatch(table, map)
+    map.AddDependency(0x0UL, 0x10UL, false)
+    map.AddDependency(0x10UL, 0x18UL, false)
+    map.AddDependency(0x18UL, 0x28UL, false)
+    map.AddDependency(0x28UL, 0x18UL, false)
+    for entry in [ 0x10UL; 0x18UL; 0x28UL ] do watch.Note entry
+    CollectionAssert.AreEqual(none, watch.TakeUnreached())
+    forget watch map 0x0UL
+    let unreached = watch.TakeUnreached()
+    CollectionAssert.AreEqual([| 0x10UL; 0x18UL; 0x28UL |], unreached)
+
+  [<TestMethod>]
+  member _.``What a fragment enters is checked again once it retires``() =
+    (* The fragment at 0x10 goes on into the one at 0x20, which jumps back to
+       the one at 0x18. Once the one at 0x20 retires, the one at 0x10 takes in
+       its code, which reaches the one at 0x18 amid the range that it is a
+       part of from then on. *)
+    let table = tableOf [ 0x0UL ] [ 0x10UL; 0x18UL; 0x20UL ]
+    let map = FunctionDependenceMap()
+    let watch = FragmentWatch(table, map)
+    map.AddDependency(0x0UL, 0x10UL, false)
+    map.AddDependency(0x10UL, 0x20UL, false)
+    map.AddDependency(0x20UL, 0x18UL, false)
+    for entry in [ 0x10UL; 0x18UL; 0x20UL ] do watch.Note entry
+    CollectionAssert.AreEqual([| 0x20UL |], watch.TakeUnreached())
+    table.Retire 0x20UL
+    forget watch map 0x10UL
+    map.AddDependency(0x10UL, 0x18UL, false)
+    CollectionAssert.AreEqual([| 0x18UL |], watch.TakeUnreached())
+
+  [<TestMethod>]
   member _.``A jump from right before shows no function``() =
     (* The jump of the function at 0x0 shows a function at 0x20 as it goes
        there over the one at 0x18, without which the code there would lie in
