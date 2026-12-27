@@ -27,7 +27,9 @@ namespace B2R2.MiddleEnd.BinGraph
 /// Raised when an edge is not found in the graph.
 exception EdgeNotFoundException
 
-/// Represents an edge of a graph.
+/// Represents an edge of a graph. A graph may make the object of an edge anew
+/// for each caller that asks for the edge, rather than hold one, so that two
+/// objects stand for one edge when they are equal, not when they are the same.
 type Edge<'V, 'E when 'V: equality and 'E: equality>
   internal(fst, snd, label: 'E, hasLabel: bool) =
 

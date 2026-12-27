@@ -114,14 +114,13 @@ type BasicTests() =
   member _.``Double Transposition Test``(t) =
     let g, vmap = digraph1 t
     let r = (g.Reverse [ vmap[6] ]).Reverse [ vmap[1] ]
-    (* The transpose of a transpose spans the pairs the graph spans, and it
-       spans them with the very edges of that graph, a pair turned around
-       twice being the pair it was. *)
+    (* The transpose of a transpose spans the pairs the graph spans, a pair
+       turned around twice being the pair it was. *)
     let succIDs = r.GetSuccs vmap[2] |> Array.map (_.ID) |> Array.sort
     CollectionAssert.AreEqual([| 3; 4; 6 |], succIDs)
     Assert.AreSame(vmap[2], r.FindVertexByData 2)
-    Assert.AreSame(g.FindEdge(vmap[1], vmap[2]),
-                   r.FindEdge(vmap[1], vmap[2]))
+    Assert.AreEqual<Edge<int, int>>(g.FindEdge(vmap[1], vmap[2]),
+                                    r.FindEdge(vmap[1], vmap[2]))
     Assert.AreEqual<int>(7, r.EdgeCount)
     CollectionAssert.AreEqual([| 1 |], r.Roots |> Array.map (_.ID))
     (* It is not that graph, though, and it cannot be: it takes its roots
@@ -145,10 +144,11 @@ type BasicTests() =
     Assert.AreEqual<int>(3, sub.Edges.Length)
     CollectionAssert.AreEqual([| 3 |], sub.GetSuccs vmap[2] |> Array.map (_.ID))
     CollectionAssert.AreEqual([| 5 |], sub.GetPreds vmap[2] |> Array.map (_.ID))
-    (* The vertices and the edges are the very ones of the graph it views. *)
+    (* The vertices are the very ones of the graph it views, and the edges span
+       the same pairs. *)
     Assert.AreEqual<bool>(true, sub.Contains vmap[3])
-    Assert.AreSame(g.FindEdge(vmap[2], vmap[3]),
-                   sub.FindEdge(vmap[2], vmap[3]))
+    Assert.AreEqual<Edge<int, int>>(g.FindEdge(vmap[2], vmap[3]),
+                                    sub.FindEdge(vmap[2], vmap[3]))
     (* A vertex the set leaves out is no vertex of this graph. *)
     Assert.AreEqual<bool>(false, sub.Contains vmap[1])
     Assert.AreEqual<int>(0, (sub.GetSuccs vmap[1]).Length)
@@ -571,7 +571,7 @@ type BasicTests() =
     g.AddEdge(d, c, 4)
     g.RemoveEdge(a, a)
     g.RemoveEdge(a, c)
-    Assert.AreSame(ab, (g.GetSuccEdges a)[0])
+    Assert.AreEqual<Edge<int, int>>(ab, (g.GetSuccEdges a)[0])
     g.AddEdge(a, c, 5)
     g.AddEdge(a, d, 6)
     g.RemoveVertex b
@@ -597,7 +597,7 @@ type BasicTests() =
     Assert.AreEqual("first", outgoing[0].Label)
     Assert.AreSame(b, outgoing[0].Second)
     let e = m.FindEdge(a, b)
-    Assert.AreSame(e, m.GetPredEdges(b)[0])
+    Assert.AreEqual<Edge<int, string>>(e, m.GetPredEdges(b)[0])
     m.RemoveVertex b
     let c = m.AddVertex(3, 1000000)
     m.AddEdge(a, c, "second")
@@ -686,6 +686,40 @@ type BasicTests() =
     let x = copy.FindVertexByData 1
     let y = copy.FindVertexByData 3
     CollectionAssert.AreEqual([| y; x |], copy.GetSuccs x)
-    Assert.AreSame(copy.FindEdge(x, y), (copy.GetPredEdges y)[0])
+    Assert.AreEqual<Edge<int, string>>(copy.FindEdge(x, y),
+                                       (copy.GetPredEdges y)[0])
     Assert.AreEqual<string>("loop", copy.FindEdge(x, x).Label)
     Assert.AreEqual<int>(0, g.EdgeCount)
+
+  /// Checks that a graph that gave back the room it had left grows again and
+  /// still finds its vertices by their IDs, whichever slots they take.
+  [<TestMethod>]
+  member _.``A trimmed compact graph goes on growing``() =
+    let graph = CompactDiGraph<int, string>()
+    let g = graph :> IMutableDiGraph<_, _>
+    let a, b, c = g.AddVertex 1, g.AddVertex 2, g.AddVertex(3, 1000)
+    g.AddEdge(a, b, "first")
+    g.AddEdge(a, c, "second")
+    g.RemoveVertex b
+    Assert.AreSame(c, graph.FindVertexByID 1000)
+    graph.TrimExcess()
+    let ds = Array.init 9 (fun i -> g.AddVertex(4 + i))
+    for d in ds do g.AddEdge(c, d, "more")
+    Assert.AreSame(c, graph.FindVertexByID 1000)
+    Assert.AreEqual<bool>(false, graph.HasVertexByID b.ID)
+    CollectionAssert.AreEqual([| c |], g.GetSuccs a)
+    CollectionAssert.AreEqual(ds, g.GetSuccs c)
+    Assert.AreEqual<int>(10, g.EdgeCount)
+
+  [<TestMethod>]
+  member _.``Only edges with labels take part in a label search``() =
+    let graph = CompactDiGraph<int, string>()
+    let g = graph :> IMutableDiGraph<_, _>
+    let a, b = g.AddVertex 1, g.AddVertex 2
+    g.AddEdge(a, b)
+    Assert.AreEqual<bool>(false, graph.ExistsLabel(fun _ -> true))
+    g.AddEdge(b, a, "label")
+    Assert.AreEqual<bool>(true, graph.ExistsLabel((=) "label"))
+    Assert.AreEqual<bool>(false, graph.ExistsLabel((=) "other"))
+    g.RemoveEdge(b, a)
+    Assert.AreEqual<bool>(false, graph.ExistsLabel(fun _ -> true))
