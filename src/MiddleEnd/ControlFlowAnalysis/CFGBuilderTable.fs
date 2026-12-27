@@ -512,11 +512,13 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
   /// address and below the given end, if any, in order.
   member internal _.FindFragmentEntriesWithin(addr: Addr, until: Addr option) =
     let isBelowEnd key = Option.forall (fun e -> key < e) until
-    let start = indexBelow (addr + 1UL) + 1
-    Seq.init (builders.Count - start) (fun i -> builders.Keys[start + i])
-    |> Seq.takeWhile isBelowEnd
-    |> Seq.filter isLiveFragment
-    |> Seq.toArray
+    let entries = List<Addr>()
+    let mutable idx = indexBelow (addr + 1UL) + 1
+    while idx < builders.Count && isBelowEnd builders.Keys[idx] do
+      if isLiveFragment builders.Keys[idx] then entries.Add builders.Keys[idx]
+      else ()
+      idx <- idx + 1
+    entries.ToArray()
 
   /// Takes the fragment at the given address for a function from now on, as
   /// a function proves to start there, so that it bounds the functions around
