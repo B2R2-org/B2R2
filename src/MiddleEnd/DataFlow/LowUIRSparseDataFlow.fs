@@ -166,38 +166,21 @@ type State<'Lattice when 'Lattice: equality>
   let initialValueProvider =
     defaultArg initialValueProvider (RegisterInitialValueProvider.create hdl)
 
-  /// Caches the statements of every CFG vertex, along with their program
-  /// points.
-  let stmtCache = LowUIRStmtCache()
+  /// The tables of what the state knows, or null while it knows nothing.
+  let mutable ownTables: StateTables | null = null
 
-  let piInfos = Dictionary<IVertex<LowUIRBasicBlock>, PiInfo>()
+  let tables () =
+    match ownTables with
+    | null ->
+      let made = StateTables()
+      ownTables <- made
+      made
+    | tables ->
+      tables
 
   let mutable domain: Lazy<DemandSolver<'Lattice>> option = None
 
   let mutable addresses: DemandSolver<AddressDomain.Lattice> option = None
-
-  let phiInfos = Dictionary<IVertex<LowUIRBasicBlock>, PhiInfo>()
-
-  let perVertexIncomingDefs =
-    Dictionary<IVertex<LowUIRBasicBlock>, Map<VarKind, VarPoint>>()
-
-  let perVertexOutgoingDefs =
-    Dictionary<IVertex<LowUIRBasicBlock>, Map<VarKind, VarPoint>>()
-
-  let defUseMap = Dictionary<VarPoint, HashSet<VarPoint>>()
-
-  let useDefMap = Dictionary<VarPoint, VarPoint>()
-
-  /// Maps a program point to the stack slot in which the statement there saves
-  /// what a register holds on entry.
-  let registerSaves = Dictionary<ProgramPoint, int>()
-
-  /// Holds the offsets of the stack slots that the function reads anywhere.
-  let usedStackOffsets = SortedSet<int>()
-
-  /// Maps a call to the offsets of the stack slots that its callee may write,
-  /// in ascending order.
-  let callClobbers = Dictionary<IVertex<LowUIRBasicBlock>, int[]>()
 
   /// Holds the registers in which the calling convention passes arguments.
   let argRegisters =
@@ -211,21 +194,8 @@ type State<'Lattice when 'Lattice: equality>
           | ArgLocation.Reg rid -> Some rid
           | _ -> None)
 
-  /// Holds the vertices that need to be analyzed for reconstructing data flow
-  /// information.
-  let verticesForProcessing = HashSet<IVertex<LowUIRBasicBlock>>()
-
-  /// Holds the vertices that need to be removed.
-  let verticesForRemoval = Queue<IVertex<LowUIRBasicBlock>>()
-
   /// Counts up to give every SSA variable a fresh identifier.
   let mutable ssaVarCounter = 0
-
-  /// Maps a variable point to its corresponding SSA variable.
-  let vpToSSAVar = Dictionary<VarPoint, SSA.Variable>()
-
-  /// Maps an SSA variable to its corresponding variable point.
-  let ssaVarToVp = Dictionary<SSA.Variable, VarPoint>()
 
   let domainGetAbsValue (vp: VarPoint) =
     if vp.ProgramPoint.IsFake then
@@ -269,7 +239,7 @@ type State<'Lattice when 'Lattice: equality>
   let tryFindReachingDef vp =
     match queries with
     | Some q -> q.Resolve vp
-    | None -> useDefMap.TryGetValue vp
+    | None -> (tables ()).UseDefMap.TryGetValue vp
 
   let spEvaluateVar varKind pp =
     let vp = { ProgramPoint = pp; VarKind = varKind }
@@ -279,7 +249,7 @@ type State<'Lattice when 'Lattice: equality>
 
   let spEvaluateExpr pp e = LowUIRAddress.evalExpr spEvaluateVar pp e
 
-  let getStatements v = stmtCache.GetStmtInfos v
+  let getStatements v = (tables ()).StmtCache.GetStmtInfos v
 
   /// Finds how far the canonical frame address lies above the stack pointer at
   /// the given address, as the FDE that starts at the given entry tells, if
@@ -308,7 +278,7 @@ type State<'Lattice when 'Lattice: equality>
   /// the stack pointer, so that the stack pointer holds past the instruction
   /// what the statement puts there.
   let tryFindAddrPastSolePut (pp: ProgramPoint) =
-    match stmtCache.StmtOfBBLs.TryGetValue pp with
+    match (tables ()).StmtCache.StmtOfBBLs.TryGetValue pp with
     | true, (_, v) when not v.VData.Internals.IsAbstract ->
       let puts =
         getStatements v
@@ -375,7 +345,7 @@ type State<'Lattice when 'Lattice: equality>
 
   /// Returns an SSA variable for the given variable point.
   let getSSAVar vp =
-    match vpToSSAVar.TryGetValue vp with
+    match (tables ()).VpToSSAVar.TryGetValue vp with
     | true, v ->
       v
     | false, _ when vp.ProgramPoint.IsFake ->
@@ -384,8 +354,8 @@ type State<'Lattice when 'Lattice: equality>
       let ssaVarId = getNewVarId ()
       let ssaVarKind = toSSAVarKind vp.VarKind
       let ssaVar = { SSA.Kind = ssaVarKind; SSA.Identifier = ssaVarId }
-      vpToSSAVar[vp] <- ssaVar
-      ssaVarToVp[ssaVar] <- vp
+      (tables ()).VpToSSAVar[vp] <- ssaVar
+      (tables ()).SSAVarToVp[ssaVar] <- vp
       ssaVar
 
   /// Returns an SSA variable for the given use.
@@ -401,7 +371,7 @@ type State<'Lattice when 'Lattice: equality>
     | Num(Value = bv) ->
       SSA.Num bv
     | PCVar(Type = rt) ->
-      assert (Option.isNone pp.CallSite)
+      assert (not pp.HasCallSite)
       SSA.Num <| BitVector(pp.Address, rt)
     | Var _ | TempVar _ ->
       let vk = VarKind.ofIRExpr e
@@ -524,8 +494,8 @@ type State<'Lattice when 'Lattice: equality>
 
   /// Generates a phi statement for the given variable point.
   let generatePhiSSAStmt vp =
-    let _, v = stmtCache.StmtOfBBLs[vp.ProgramPoint]
-    let phiInfo = phiInfos[v]
+    let _, v = (tables ()).StmtCache.StmtOfBBLs[vp.ProgramPoint]
+    let phiInfo = (tables ()).PhiInfos[v]
     let varKind = vp.VarKind
     let defs = phiInfo[varKind]
     let var = getSSAVar vp
@@ -557,10 +527,10 @@ type State<'Lattice when 'Lattice: equality>
 
   /// Gets the definitions that the phi at the given variable point joins.
   let tryGetPhiOperands vp =
-    match stmtCache.StmtOfBBLs.TryGetValue vp.ProgramPoint with
+    match (tables ()).StmtCache.StmtOfBBLs.TryGetValue vp.ProgramPoint with
     | true, (_, v) when v.VData.Internals.PPoint = vp.ProgramPoint ->
       tryGetIncomingDef v vp.VarKind |> ignore
-      match phiInfos.TryGetValue v with
+      match (tables ()).PhiInfos.TryGetValue v with
       | true, phiInfo when phiInfo.ContainsKey vp.VarKind ->
         Some(Seq.toArray phiInfo[vp.VarKind].Values)
       | _ ->
@@ -573,7 +543,7 @@ type State<'Lattice when 'Lattice: equality>
   let tryGetCallDefining vp =
     match vp.VarKind with
     | StackLocal _ ->
-      match stmtCache.StmtOfBBLs.TryGetValue vp.ProgramPoint with
+      match (tables ()).StmtCache.StmtOfBBLs.TryGetValue vp.ProgramPoint with
       | true, (_, v) when v.VData.Internals.IsAbstract -> Some v
       | _ -> None
     | _ ->
@@ -617,7 +587,7 @@ type State<'Lattice when 'Lattice: equality>
         if depth = 0 || p.Position <= 0 then
           value
         else
-          match stmtCache.StmtOfBBLs.TryGetValue p with
+          match (tables ()).StmtCache.StmtOfBBLs.TryGetValue p with
           | true, (Put(Src = e), _) ->
             match e with
             | Var _ | TempVar _
@@ -635,23 +605,12 @@ type State<'Lattice when 'Lattice: equality>
     queries <- None
     full <- false
     boundaries <- false
-    stmtCache.Clear()
-    piInfos.Clear()
     domain <- None
     addresses <- None
-    phiInfos.Clear()
-    perVertexIncomingDefs.Clear()
-    perVertexOutgoingDefs.Clear()
-    defUseMap.Clear()
-    useDefMap.Clear()
-    verticesForProcessing.Clear()
-    verticesForRemoval.Clear()
-    registerSaves.Clear()
-    usedStackOffsets.Clear()
-    callClobbers.Clear()
-    vpToSSAVar.Clear()
     ssaVarCounter <- 0
-    ssaVarToVp.Clear()
+    match ownTables with
+    | null -> ()
+    | tables -> tables.Clear()
 
   /// Returns the binary handle associated with this state.
   member _.BinHandle with get() = hdl
@@ -663,51 +622,51 @@ type State<'Lattice when 'Lattice: equality>
   member _.PhiInfos
     with get() =
       ensureFull false
-      phiInfos :> IReadOnlyDictionary<_, _>
+      (tables ()).PhiInfos :> IReadOnlyDictionary<_, _>
 
-  member internal _.MutablePhiInfos with get() = phiInfos
+  member internal _.MutablePhiInfos with get() = (tables ()).PhiInfos
 
-  member internal _.PiInfos = piInfos
+  member internal _.PiInfos = (tables ()).PiInfos
 
   /// Maps a CFG vertex to its incoming definitions.
   member _.PerVertexIncomingDefs
     with get() =
       ensureFull true
-      perVertexIncomingDefs :> IReadOnlyDictionary<_, _>
+      (tables ()).PerVertexIncomingDefs :> IReadOnlyDictionary<_, _>
 
   member internal _.MutablePerVertexIncomingDefs
-    with get() = perVertexIncomingDefs
+    with get() = (tables ()).PerVertexIncomingDefs
 
   /// Maps a CFG vertex to its outgoing definitions.
   member _.PerVertexOutgoingDefs
     with get() =
       ensureFull true
-      perVertexOutgoingDefs :> IReadOnlyDictionary<_, _>
+      (tables ()).PerVertexOutgoingDefs :> IReadOnlyDictionary<_, _>
 
   member internal _.MutablePerVertexOutgoingDefs
-    with get() = perVertexOutgoingDefs
+    with get() = (tables ()).PerVertexOutgoingDefs
 
   /// Maps a variable def to its uses.
   member _.DefUseMap
     with get() =
       ensureFull false
-      defUseMap :> IReadOnlyDictionary<_, _>
+      (tables ()).DefUseMap :> IReadOnlyDictionary<_, _>
 
-  member internal _.MutableDefUseMap with get() = defUseMap
+  member internal _.MutableDefUseMap with get() = (tables ()).DefUseMap
 
   /// Maps a variable use to its definition.
   member _.UseDefMap
     with get() =
       ensureFull false
-      useDefMap :> IReadOnlyDictionary<_, _>
+      (tables ()).UseDefMap :> IReadOnlyDictionary<_, _>
 
-  member internal _.MutableUseDefMap with get() = useDefMap
+  member internal _.MutableUseDefMap with get() = (tables ()).UseDefMap
 
-  member internal _.RegisterSaves with get() = registerSaves
+  member internal _.RegisterSaves with get() = (tables ()).RegisterSaves
 
-  member internal _.UsedStackOffsets with get() = usedStackOffsets
+  member internal _.UsedStackOffsets with get() = (tables ()).UsedStackOffsets
 
-  member internal _.CallClobbers with get() = callClobbers
+  member internal _.CallClobbers with get() = (tables ()).CallClobbers
 
   member internal _.ArgRegisters with get() = argRegisters.Value
 
@@ -719,11 +678,12 @@ type State<'Lattice when 'Lattice: equality>
   member val TracksCallClobbers = true with get, set
 
   /// Maps an SSA variable to its corresponding variable point.
-  member _.SSAVarToVp with get() = ssaVarToVp :> IReadOnlyDictionary<_, _>
+  member _.SSAVarToVp
+    with get() = (tables ()).SSAVarToVp :> IReadOnlyDictionary<_, _>
 
   /// Maps a program point to `StmtOfBBL`, which is a pair of a Low-UIR
   /// statement and its corresponding vertex that contains the statement.
-  member _.StmtOfBBLs with get() = stmtCache.StmtOfBBLs
+  member _.StmtOfBBLs with get() = (tables ()).StmtCache.StmtOfBBLs
 
   member internal _.Queries
     with get() = queries
@@ -737,11 +697,16 @@ type State<'Lattice when 'Lattice: equality>
 
   /// Returns the vertices that are currently pending for processing.
   member _.PendingVertices with get(): IEnumerable<IVertex<LowUIRBasicBlock>> =
-    verticesForProcessing
+    (tables ()).VerticesForProcessing
 
   /// Checks if any vertex is pending for processing or for removal.
   member internal _.HasVerticesToProcess with get() =
-    verticesForProcessing.Count > 0 || verticesForRemoval.Count > 0
+    match ownTables with
+    | null ->
+      false
+    | tables ->
+      tables.VerticesForProcessing.Count > 0
+      || tables.VerticesForRemoval.Count > 0
 
   /// Finds the definition reaching a use without enumerating other chains.
   member _.TryFindReachingDef vp =
@@ -758,6 +723,7 @@ type State<'Lattice when 'Lattice: equality>
   member _.TryGetOutgoingDef(v, vk) = tryGetDef _.Outgoing v vk
 
   member internal _.PrepareDomains(sp, evalAddress, evalDomain) =
+    let stmtCache = (tables ()).StmtCache
     addresses <- Some(DemandSolver(sp, stmtCache, evalAddress))
     domain <- Some(lazy (DemandSolver(lattice, stmtCache, evalDomain)))
 
@@ -793,38 +759,40 @@ type State<'Lattice when 'Lattice: equality>
 
   /// Marks the given vertex as pending, which means that the vertex needs to be
   /// processed.
-  member _.MarkVertexAsPending v = verticesForProcessing.Add v |> ignore
+  member _.MarkVertexAsPending v =
+    (tables ()).VerticesForProcessing.Add v |> ignore
 
   /// Marks the given vertex as removal, which means that the vertex needs to be
   /// removed.
-  member _.MarkVertexAsRemoval v = verticesForRemoval.Enqueue v |> ignore
+  member _.MarkVertexAsRemoval v =
+    (tables ()).VerticesForRemoval.Enqueue v |> ignore
 
   /// Checks if the given vertex is pending for processing.
-  member _.IsVertexPending v = verticesForProcessing.Contains v
+  member _.IsVertexPending v = (tables ()).VerticesForProcessing.Contains v
 
   /// Clears the pending vertices.
-  member _.ClearPendingVertices() = verticesForProcessing.Clear()
+  member _.ClearPendingVertices() = (tables ()).VerticesForProcessing.Clear()
 
   /// Dequeues the vertex for removal. When there is no vertex to remove, it
   /// returns `false`.
   member _.DequeueVertexForRemoval() =
-    let found, v = verticesForRemoval.TryDequeue()
+    let found, v = (tables ()).VerticesForRemoval.TryDequeue()
     (* A pending vertex would repopulate the cache after removal. *)
-    if found then verticesForProcessing.Remove v |> ignore
+    if found then (tables ()).VerticesForProcessing.Remove v |> ignore
     else ()
     found, v
 
   /// Returns the array of StmtInfos of the given vertex.
   member _.GetStmtInfos v = getStatements v
 
-  member internal _.PeekStmtInfos v = stmtCache.PeekStmtInfos v
+  member internal _.PeekStmtInfos v = (tables ()).StmtCache.PeekStmtInfos v
 
   /// Retires a definition whose meaning changes at the same program point.
   member internal _.RetireDefinition vp =
-    match vpToSSAVar.TryGetValue vp with
+    match (tables ()).VpToSSAVar.TryGetValue vp with
     | true, var ->
-      ssaVarToVp.Remove var |> ignore
-      vpToSSAVar.Remove vp |> ignore
+      (tables ()).SSAVarToVp.Remove var |> ignore
+      (tables ()).VpToSSAVar.Remove vp |> ignore
     | false, _ ->
       ()
 
@@ -832,7 +800,7 @@ type State<'Lattice when 'Lattice: equality>
   member _.GetSSAVar vp = getSSAVar vp
 
   /// Forgets the statements of the given vertex.
-  member internal _.RemoveStmtsOf v = stmtCache.Remove v
+  member internal _.RemoveStmtsOf v = (tables ()).StmtCache.Remove v
 
   /// Returns the terminator statement of the given vertex in an SSA form.
   member _.GetTerminatorInSSA v =
@@ -847,18 +815,18 @@ type State<'Lattice when 'Lattice: equality>
     if pp <> v.VData.Internals.PPoint then
       StatementDef
     else
-      match piInfos.TryGetValue v with
+      match (tables ()).PiInfos.TryGetValue v with
       | true, pi -> PiDef pi
       | false, _ -> PhiDef
 
   /// Tries to get the definition of the given SSA variable in an SSA form.
   member this.TryGetSSADef var =
-    match ssaVarToVp.TryGetValue var with
+    match (tables ()).SSAVarToVp.TryGetValue var with
     | false, _ ->
       None
     | true, vp ->
       let pp = vp.ProgramPoint
-      let stmt, v = stmtCache.StmtOfBBLs[pp]
+      let stmt, v = (tables ()).StmtCache.StmtOfBBLs[pp]
       match this.ClassifyDefSite(v, pp) with
       | StatementDef ->
         (* A call can define a stack slot at a statement defining another
@@ -884,11 +852,11 @@ type State<'Lattice when 'Lattice: equality>
   /// from pred to v, as an SSA variable. Returns None unless a phi of v defines
   /// the variable.
   member _.TryGetSSAPhiOperand(var, pred, v: IVertex<LowUIRBasicBlock>) =
-    match ssaVarToVp.TryGetValue var with
+    match (tables ()).SSAVarToVp.TryGetValue var with
     | true, vp when vp.ProgramPoint = v.VData.Internals.PPoint ->
       tryGetIncomingDef v vp.VarKind |> ignore
       let _, endPP = getStatements pred |> Array.last
-      match phiInfos.TryGetValue v with
+      match (tables ()).PhiInfos.TryGetValue v with
       | true, phiInfo when phiInfo.ContainsKey vp.VarKind ->
         match phiInfo[vp.VarKind].TryGetValue endPP with
         | true, def -> Some(getSSAVar def)
@@ -932,7 +900,7 @@ type State<'Lattice when 'Lattice: equality>
   /// that comes in from outside the function holds what the analysis assumes
   /// on entry. It returns None for a variable that the analysis never defined.
   member _.TryGetAbsValueOfSSAVar v =
-    match ssaVarToVp.TryGetValue v with
+    match (tables ()).SSAVarToVp.TryGetValue v with
     | true, vp ->
       Some <| domainGetAbsValue vp
     | false, _ when v.Identifier = 0 ->
@@ -947,23 +915,80 @@ type State<'Lattice when 'Lattice: equality>
   /// took up, as a function that is done needs none of them until the CFG
   /// recovery comes back to it, which marks every vertex pending again.
   member _.Release() =
+    ownTables <- null
     reset ()
-    stmtCache.Release()
-    piInfos.TrimExcess()
-    phiInfos.TrimExcess()
-    perVertexIncomingDefs.TrimExcess()
-    perVertexOutgoingDefs.TrimExcess()
-    defUseMap.TrimExcess()
-    useDefMap.TrimExcess()
-    verticesForProcessing.TrimExcess()
-    verticesForRemoval.TrimExcess()
-    registerSaves.TrimExcess()
-    callClobbers.TrimExcess()
-    vpToSSAVar.TrimExcess()
-    ssaVarToVp.TrimExcess()
 
   interface IAbsValProvider<VarPoint, 'Lattice> with
     member _.GetAbsValue absLoc = domainGetAbsValue absLoc
+
+/// Holds what a state knows of the CFG that it analyzes, which it lets go of as
+/// a whole once the function is done, as the CFG recovery of a big binary holds
+/// the states of every function at once.
+and private StateTables() =
+  /// Caches the statements of every CFG vertex, along with their program
+  /// points.
+  member val StmtCache: LowUIRStmtCache = LowUIRStmtCache()
+
+  member val PiInfos: Dictionary<IVertex<LowUIRBasicBlock>, PiInfo> =
+    Dictionary()
+
+  member val PhiInfos: Dictionary<IVertex<LowUIRBasicBlock>, PhiInfo> =
+    Dictionary()
+
+  member val PerVertexIncomingDefs:
+    Dictionary<IVertex<LowUIRBasicBlock>, Map<VarKind, VarPoint>> =
+    Dictionary()
+
+  member val PerVertexOutgoingDefs:
+    Dictionary<IVertex<LowUIRBasicBlock>, Map<VarKind, VarPoint>> =
+    Dictionary()
+
+  member val DefUseMap: Dictionary<VarPoint, HashSet<VarPoint>> = Dictionary()
+
+  member val UseDefMap: Dictionary<VarPoint, VarPoint> = Dictionary()
+
+  /// Maps a program point to the stack slot in which the statement there saves
+  /// what a register holds on entry.
+  member val RegisterSaves: Dictionary<ProgramPoint, int> = Dictionary()
+
+  /// Holds the offsets of the stack slots that the function reads anywhere.
+  member val UsedStackOffsets: SortedSet<int> = SortedSet()
+
+  /// Maps a call to the offsets of the stack slots that its callee may write,
+  /// in ascending order.
+  member val CallClobbers: Dictionary<IVertex<LowUIRBasicBlock>, int[]> =
+    Dictionary()
+
+  /// Holds the vertices that need to be analyzed for reconstructing data flow
+  /// information.
+  member val VerticesForProcessing: HashSet<IVertex<LowUIRBasicBlock>> =
+    HashSet()
+
+  /// Holds the vertices that need to be removed.
+  member val VerticesForRemoval: Queue<IVertex<LowUIRBasicBlock>> = Queue()
+
+  /// Maps a variable point to its corresponding SSA variable.
+  member val VpToSSAVar: Dictionary<VarPoint, SSA.Variable> = Dictionary()
+
+  /// Maps an SSA variable to its corresponding variable point.
+  member val SSAVarToVp: Dictionary<SSA.Variable, VarPoint> = Dictionary()
+
+  /// Forgets everything, keeping the room that it took up.
+  member this.Clear() =
+    this.StmtCache.Clear()
+    this.PiInfos.Clear()
+    this.PhiInfos.Clear()
+    this.PerVertexIncomingDefs.Clear()
+    this.PerVertexOutgoingDefs.Clear()
+    this.DefUseMap.Clear()
+    this.UseDefMap.Clear()
+    this.RegisterSaves.Clear()
+    this.UsedStackOffsets.Clear()
+    this.CallClobbers.Clear()
+    this.VerticesForProcessing.Clear()
+    this.VerticesForRemoval.Clear()
+    this.VpToSSAVar.Clear()
+    this.SSAVarToVp.Clear()
 
 /// Represents a substate for the LowUIR-based sparse dataflow analysis.
 and ISubState<'Lattice when 'Lattice: equality> =
@@ -1291,7 +1316,7 @@ module internal AnalysisCore = begin
   /// Gets the stack slots that a call defines at the statement at pp, if it
   /// is the one at which the call lets its callee write them.
   let tryGetClobbersAt (state: State<_>) (pp: ProgramPoint) =
-    if pp.CallSite.IsSome then
+    if pp.HasCallSite then
       match state.StmtOfBBLs.TryGetValue pp with
       | true, (_, v) ->
         match tryGetCallClobbers state v with
