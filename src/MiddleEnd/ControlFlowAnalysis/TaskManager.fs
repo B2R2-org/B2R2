@@ -149,6 +149,7 @@ and private TaskWorker<'FnCtx, 'GlCtx>
         try
           let res = builder.Build strategy
           scheduler.ReadBuilt(builder, res)
+          builder.Context.ReleaseBefore res
           scheduler.PostCommand <| ReportCFGResult(builder.EntryPoint, res)
         with e ->
           scheduler.PostCommand <| ReportCFGException(builder.EntryPoint, e)

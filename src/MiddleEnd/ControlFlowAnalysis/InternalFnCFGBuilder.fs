@@ -191,7 +191,7 @@ type internal InternalFnCFGBuilder<'FnCtx, 'GlCtx>
       assert (state = InProgress)
       (* Keep the CFG and incremental facts while waiting for callees.
          A resumed scan can parse and lift the blocks it needs again. *)
-      ctx.BBLFactory.ReleaseWhileWaiting()
+      ctx.ReleaseWhileWaiting()
       state <- Stopped
 
     member _.ForceFinish info =

@@ -72,6 +72,10 @@ type internal RecoveryNotes() =
   /// Gets the jump tables of the function by their addresses.
   member val JumpTables = Dictionary<Addr, JmpTableInfo>()
 
+  /// Tells whether the function has ever had a jump table, even before it
+  /// started over.
+  member val HasHadJumpTable = false with get, set
+
   /// Forgets what a function finds again as it starts over, but keeps what
   /// makes it build otherwise than before.
   member this.Reset() =

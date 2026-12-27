@@ -220,6 +220,10 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
      again since anything made it. *)
   let mutable isReleased = false
 
+  (* Whether the context has let go of what its builder does not need while it
+     waits, since the builder last went on. *)
+  let mutable isReleasedToWait = false
+
   let indexVertices () =
     let index = Dictionary<ProgramPoint, IVertex<LowUIRBasicBlock>>()
     for v in cfg.Vertices do index[v.VData.Internals.PPoint] <- v
@@ -794,10 +798,17 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   /// progress, the statements of its BBLs, the instructions that its scans
   /// parsed, the states of its analyses, and its indices, which come back once
   /// they are asked for, and packs what it has to keep. A recovery of a big
-  /// binary otherwise holds those of every function at once.
+  /// binary otherwise holds those of every function at once. This has little
+  /// left to do if the context has done so before its builder reported.
   member internal _.ReleaseRecoveryState() =
     if isReleased then () else releaseRecoveryState ()
     bblFactory.PackRest((notesSoFar ()).JumpTables.Count > 0)
+
+  /// Releases what a builder that waits for a callee does not need until it
+  /// goes on, the statements of its BBLs and the instructions that its scans
+  /// parsed, unless it has done so already.
+  member internal _.ReleaseWhileWaiting() =
+    if isReleasedToWait then () else bblFactory.ReleaseWhileWaiting()
 
   /// Notes that the recovery of the entry of the table at the given address
   /// starts.
@@ -811,12 +822,38 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   /// Records the given jump table of the function, in place of the one that it
   /// had at the same address, if any.
   member internal this.SetJumpTable(jmptbl: JmpTableInfo) =
-    this.NotesToUpdate.JumpTables[jmptbl.TableAddress] <- jmptbl
+    let notes = this.NotesToUpdate
+    notes.JumpTables[jmptbl.TableAddress] <- jmptbl
+    notes.HasHadJumpTable <- true
+
+  /// Releases what nothing needs until the manager has handled the given result
+  /// of building the function, as long as it comes back the same should the
+  /// function go on from there. The worker that built it does this before it
+  /// reports the result, as the manager may take long to get to it, while a
+  /// function holds many times as much while it is built as once it is done. A
+  /// function that has ever had a jump table reports right away, with all that
+  /// it holds: the manager may find a gap in it to go on with, and has it start
+  /// over if a callee that it waits for is done before it reports, which the
+  /// time that the release takes would make all the more likely.
+  member internal _.ReleaseBefore(result) =
+    match result with
+    | Wait | MoveOn | MoveOnButReloadCallers _
+      when (notesSoFar ()).HasHadJumpTable ->
+      ()
+    | Wait ->
+      bblFactory.ReleaseWhileWaiting()
+      isReleasedToWait <- true
+    | MoveOn | MoveOnButReloadCallers _ ->
+      if tracksPointerWrites then pointerWrites.Force() |> ignore else ()
+      releaseRecoveryState ()
+    | StopAndReload | FailStop _ ->
+      releaseRecoveryState ()
 
   /// Takes back what the building of the function changes as it goes on, as a
   /// worker is about to build it.
   member internal _.PrepareToBuild() =
     isReleased <- false
+    isReleasedToWait <- false
     bblFactory.Unpack()
 
   /// Scans basic blocks starting from the given entry points. By discovering

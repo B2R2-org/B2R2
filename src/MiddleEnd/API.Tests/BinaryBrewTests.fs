@@ -1394,6 +1394,33 @@ type BinaryBrewTests() =
     builder.StartVerifying()
     builder.Finalize()
 
+  /// Checks that a worker lets go of what it built before it reports the
+  /// function, as the manager may take long to get to it, but keeps a function
+  /// with a jump table whole, as the manager may find a gap in it to go on
+  /// with.
+  [<TestMethod>]
+  member _.``Reported functions let go unless a gap may follow``() =
+    let bytes = readZippedBinary "elf_x64_jmptbl"
+    let brew = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64"))
+    let holdsAfterReport hasTable =
+      let builder =
+        brew.Builders.Values
+        |> Array.filter (fun b -> b.BuilderState = Finished && not b.IsExternal)
+        |> Array.map (fun b -> brew.Builders[b.EntryPoint])
+        |> Array.find (fun b -> (b.Context.JumpTables.Count > 0) = hasTable)
+      let blocks =
+        builder.Context.CFG.Vertices
+        |> Array.map _.VData
+        |> Array.filter (fun bbl -> not bbl.Internals.IsAbstract)
+      builder.ReInitialize()
+      builder.Authorize()
+      builder.Context.PrepareToBuild()
+      for bbl in blocks do bbl.IR |> ignore
+      builder.Context.ReleaseBefore MoveOn
+      blocks |> Array.exists _.HoldsStatements
+    Assert.AreEqual<bool>(false, holdsAfterReport false)
+    Assert.AreEqual<bool>(true, holdsAfterReport true)
+
   /// Checks that the factory of a done function takes its blocks back from
   /// the CFG, the very ones, once something asks for them, and has no other
   /// block unless the function has a jump table, in which gap analysis may
