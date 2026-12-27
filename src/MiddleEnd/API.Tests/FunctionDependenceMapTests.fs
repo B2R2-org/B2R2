@@ -42,6 +42,30 @@ type FunctionDependenceMapTests() =
     let callers = map.GetConfirmedCallers 0x100UL
     CollectionAssert.AreEqual([| 0x10UL; 0x30UL |], callers)
 
+  /// Checks that calls keep the order in which they came on either side of
+  /// each, however many have come and gone in between.
+  [<TestMethod>]
+  member _.``Calls keep their order as others come and go``() =
+    let map = FunctionDependenceMap()
+    let call caller callee = map.AddDependency(caller, callee, false)
+    let calleesOf caller =
+      let callees = List<Addr>()
+      map.IterConfirmedCallees(caller, callees.Add)
+      callees.ToArray()
+    for callee in [ 0x100UL; 0x200UL; 0x300UL ] do
+      for caller in [ 0x10UL; 0x20UL; 0x30UL ] do call caller callee
+    map.RemoveCallEdgesFrom 0x10UL
+    map.RemoveCallEdgesFrom 0x30UL
+    call 0x30UL 0x300UL
+    call 0x10UL 0x200UL
+    call 0x30UL 0x100UL
+    CollectionAssert.AreEqual([| 0x20UL; 0x30UL |],
+                              map.GetConfirmedCallers 0x100UL)
+    CollectionAssert.AreEqual([| 0x20UL; 0x10UL |],
+                              map.GetConfirmedCallers 0x200UL)
+    CollectionAssert.AreEqual([| 0x300UL; 0x100UL |], calleesOf 0x30UL)
+    CollectionAssert.AreEqual([| 0x100UL; 0x200UL; 0x300UL |], calleesOf 0x20UL)
+
   [<TestMethod>]
   member _.``Removing a function drops the calls from and to it``() =
     let map = FunctionDependenceMap()
