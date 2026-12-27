@@ -89,6 +89,25 @@ type InstructionCollectionTests() =
     | _ ->
       Assert.Fail()
 
+  (* The unit that parses on demand stays inside an IT block once it has read an
+     IT, as the instruction right past it needs. One anywhere else used to come
+     out as part of the block as well. *)
+  [<TestMethod>]
+  member _.``[InstructionCollection] IT block ends at another address test``() =
+    let code = ByteArray.ofHexString "08bf012001200120" (* it eq; movs r0, 1 *)
+    let hdl = BinHandle.LoadRawImage(code, ISA "thumb")
+    let collector: IInstructionCollectable = LinearSweepInstructionCollector hdl
+    let conditionAt addr =
+      match collector.ParseInstructionCandidate addr with
+      | Ok(OnlyOne ins) -> (ins :?> ARM32.Instruction).Condition
+      | _ -> ARM32.Condition.NV
+    let beforeIT = conditionAt 0x4UL
+    conditionAt 0x0UL |> ignore
+    Assert.AreEqual<ARM32.Condition>(ARM32.Condition.EQ, conditionAt 0x2UL)
+    conditionAt 0x0UL |> ignore
+    Assert.AreEqual<ARM32.Condition>(beforeIT, conditionAt 0x4UL)
+    Assert.AreNotEqual<ARM32.Condition>(ARM32.Condition.EQ, beforeIT)
+
   [<TestMethod>]
   member _.``[InstructionCollection] find at a bad address raises test``() =
     let instrs = newCollection ()
