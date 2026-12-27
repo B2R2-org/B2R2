@@ -539,13 +539,14 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
 
   /// Takes the fragment at the given address for a function from now on, as
   /// a function proves to start there, so that it bounds the functions around
-  /// it, telling whether it was a fragment, which a presumed function there
-  /// was not, as it builds as a function already. The proof stays, so that a
-  /// jump there that comes before the builder of the function gets that
-  /// builder rather than a fragment.
+  /// it, even if the fragment had retired, telling whether it was a fragment,
+  /// which a presumed function there was not, as it builds as a function
+  /// already. The proof stays, so that a jump there that comes before the
+  /// builder of the function gets that builder rather than a fragment.
   member internal _.Promote(addr: Addr) =
     provenEntries.Add addr |> ignore
     let wasFragment = fragments.Remove addr
+    if wasFragment then retired.Remove addr |> ignore else ()
     if presumed.Remove addr || wasFragment then refreshUnitAt addr else ()
     wasFragment
 

@@ -84,6 +84,19 @@ type CFGBuilderTableTests() =
     CollectionAssert.AreEqual(Array.empty<Addr>, stops ())
 
   [<TestMethod>]
+  member _.``A retired fragment that a call proves a function is back``() =
+    (* The fragment at 0x20 retires, as nothing goes there any longer, and a
+       call that comes to light later proves that a function starts there,
+       which bounds the one before it like any other. *)
+    let table = tableOf ()
+    table.TryGetOrCreateBuilder(null, 0x0UL) |> ignore
+    table.TryGetOrCreateFragmentBuilder(null, 0x20UL, 0x0UL) |> ignore
+    table.Retire 0x20UL
+    Assert.AreEqual<bool>(true, table.Promote 0x20UL)
+    Assert.AreEqual<bool>(false, table.IsRetired 0x20UL)
+    Assert.AreEqual<Addr option>(Some 0x20UL, table[0x0UL].NextFunctionAddress)
+
+  [<TestMethod>]
   member _.``A presumed function bounds those before it until doubted``() =
     (* The fragment at 0x20 bounds nothing until a jump shows a function
        there, and again once the function turns out none. *)
