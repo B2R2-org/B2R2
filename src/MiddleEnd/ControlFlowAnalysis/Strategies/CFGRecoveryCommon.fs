@@ -2742,6 +2742,14 @@ module internal CFGRecoveryCommon =
           ()
     found
 
+  /// Checks if the given vertex is a block of the code that the function of the
+  /// given context reaches, rather than an abstract vertex of a callee or code
+  /// that gap analysis alone has built: nothing is known to lead there, so it
+  /// tells nothing of what the function does with what it gets.
+  let isReachedBlock (ctx: CFGBuildingContext<_, _>) v =
+    let bbl = (v: IVertex<LowUIRBasicBlock>).VData.Internals
+    not bbl.IsAbstract && not (ctx.GapAnalysisVertices.Contains bbl.PPoint)
+
   /// Checks if the code of the given context may return with one of the given
   /// registers holding a constant that it computes, as
   /// returnsChangedKeptRegister looks for, as the given definitions on entry
@@ -2762,7 +2770,7 @@ module internal CFGRecoveryCommon =
     ctx.CFG.Vertices
     |> Array.exists (fun v ->
       let bbl = v.VData.Internals
-      not bbl.IsAbstract
+      isReachedBlock ctx v
       && bbl.LastInstruction.IsRET
       && not bbl.LastInstruction.IsCondBranch
       && (let instructions = collectInstructionStatements ctx v
@@ -2788,6 +2796,7 @@ module internal CFGRecoveryCommon =
       let ins = v.VData.Internals.LastInstruction
       ins.IsRET
       && not ins.IsCondBranch
+      && isReachedBlock ctx v
       && Set.exists (holdsComputedConstant ctx stmtsAt v) kept)
 
   /// Checks if the code of the given context breaks the calling convention as
@@ -2801,7 +2810,7 @@ module internal CFGRecoveryCommon =
     let onEntry = findDefinedOnEntry ctx false
     let blocks =
       ctx.CFG.Vertices
-      |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+      |> Array.filter (isReachedBlock ctx)
       |> Array.map (collectInstructionStatements ctx)
     let rset = Collections.RegisterSet()
     let readsKept check = readsKeptRegisterBy rset check blocks kept
