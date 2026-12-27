@@ -274,6 +274,50 @@ module private ARM32CFGRecoveryRules =
     addr >= 4UL
     && (loadsBuiltLiteral ctx (addr - 4UL) || isLiteralNearby ctx (addr - 4UL))
 
+  /// Returns the address that the given instruction takes of what lies at a
+  /// fixed distance from it, if it takes one, as an ADR does, which code in the
+  /// ARM instruction set writes as an addition to the PC or a subtraction.
+  let tryFindTakenAddress (ins: ARM32.Instruction) =
+    let pc = (ins :> IInstruction).Address + 8UL
+    match ins.Opcode, ins.Operands with
+    | ARM32.Opcode.ADR, _ ->
+      match (ins :> IInstruction).MemoryDereferences() with
+      | true, [| addr |] -> Some addr
+      | _ -> None
+    | ARM32.Opcode.ADD,
+      ARM32.ThreeOperands(_, ARM32.OprReg ARM32.Register.PC, ARM32.OprImm n) ->
+      Some(pc + uint64 n)
+    | ARM32.Opcode.SUB,
+      ARM32.ThreeOperands(_, ARM32.OprReg ARM32.Register.PC, ARM32.OprImm n) ->
+      Some(pc - uint64 n)
+    | _ ->
+      None
+
+  /// Adds to the given set where the code of the given block reads data that
+  /// lies among the code: the literals that it loads, on whatever condition,
+  /// and what it takes the address of, as it does of constants that a vector
+  /// load reads.
+  let addDataReads (addrs: HashSet<Addr>) (bbl: LowUIRBasicBlock) =
+    for ins in bbl.Internals.Instructions do
+      let arm = ins :?> ARM32.Instruction
+      tryFindLoadedLiteral arm |> Option.iter (addrs.Add >> ignore)
+      tryFindTakenAddress arm |> Option.iter (addrs.Add >> ignore)
+
+  /// Skips what pads data up to its alignment from the given address on: nops,
+  /// and the halfword of zeros that aligns a word in Thumb.
+  let rec skipPadding ctx (addr: Addr) =
+    match (scanningUnitOf ctx).TryParseInstruction addr with
+    | Ok ins when ins.IsNop -> skipPadding ctx (addr + uint64 ins.Length)
+    | _ when addr % 4UL = 2UL && isZeroPadAt ctx addr -> addr + 2UL
+    | _ -> addr
+
+  /// Checks if what lies at the given address, past any padding, is data that
+  /// the function reads, as addDataReads tells of the code that it has built,
+  /// or a literal that code yet to be built loads, as isLoadedLiteral tells.
+  let startsWithData (ctx: CFGBuildingContext<_, _>) addr =
+    let addr = skipPadding ctx addr
+    ctx.CollectDataReads(addDataReads).Contains addr || isLoadedLiteral ctx addr
+
   /// Checks if the code of the function runs from its entry to the jump at
   /// jmpAddr with no branch or return on the way, so that the jump is its only
   /// way out.
@@ -377,11 +421,12 @@ module private ARM32CFGRecoveryRules =
 /// Represents the rules of the CFG recovery for 32-bit ARM. Besides the rules
 /// of every architecture, a call that switches Thumb code to ARM enters a PLT
 /// entry past the Thumb stub that starts it, while a call right before a
-/// literal that the code loads never returns, and a jump table entry to such a
-/// literal is a hole, as a compiler lays a literal pool only where control
-/// never comes. Functions come to light as calls reach them, so a function may
-/// turn out to start in code that another one has taken for its own or left
-/// out, which is then built again.
+/// literal that the code loads never returns, a jump table entry to such a
+/// literal is a hole, and a gap that starts with one holds no code, as a
+/// compiler lays a literal pool only where control never comes. Functions come
+/// to light as calls reach them, so a function may turn out to start in code
+/// that another one has taken for its own or left out, which is then built
+/// again.
 type internal ARM32CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
@@ -417,6 +462,8 @@ type internal ARM32CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   override _.JudgeCondTailCall(ctx, jmpAddr, target) =
     base.JudgeCondTailCall(ctx, jmpAddr, target)
     |> refuteByLiteral ctx jmpAddr target
+
+  override _.RefutesGap(ctx, gapAddr) = startsWithData ctx gapAddr
 
   /// Finds the literals that the function loads, which lie amid its code.
   override _.FindReadData ctx =

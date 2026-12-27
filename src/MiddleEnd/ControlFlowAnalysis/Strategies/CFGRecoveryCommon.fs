@@ -2947,6 +2947,24 @@ module internal CFGRecoveryCommon =
     v.VData.Internals.IsAbstract &&
     v.VData.Internals.AbstractContent.ReturningStatus = NoRet
 
+  /// Checks if the block of the given instructions is padding that runs on into
+  /// the code past it, such as the nops that align a loop, rather than a trap,
+  /// which ends the code before it.
+  let isPaddingRunningOn (rules: ICFGRecoveryRules<_, _>) instrs =
+    Array.forall rules.IsPadding instrs
+    && not ((Array.last instrs: IInstruction).IsTerminator null)
+
+  /// Checks if the gap at the given address holds no code: data, as the rules
+  /// tell, or padding, as isPaddingRunningOn tells of the block that starts
+  /// there. Nothing leads to such padding, while it leads to the code past it,
+  /// as if there were one more way in there.
+  let holdsNoCode ctx (rules: ICFGRecoveryRules<_, _>) gapAddr =
+    let factory = (ctx: CFGBuildingContext<_, _>).BBLFactory
+    rules.RefutesGap(ctx, gapAddr)
+    || match factory.TryFind(ProgramPoint(gapAddr, 0)) with
+       | Ok bbl -> isPaddingRunningOn rules bbl.Internals.Instructions
+       | Error _ -> false
+
   /// Goes on with the next gap of the function that is worth analyzing, if any,
   /// once the code of the last one is built. The function finishes only after
   /// the last gap, as finishing it goes through all of its code, while a big

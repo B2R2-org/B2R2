@@ -1887,6 +1887,36 @@ type BinaryBrewTests() =
     CollectionAssert.AreEqual(expected, starts)
     Assert.AreEqual<int>(2, finishes.Value)
 
+  /// Checks that nops that nothing reaches, such as those that align a case of
+  /// a switch, are no gap to build, unless they run on into code that nothing
+  /// else reaches either.
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``BinaryBrew takes padding alone for no gap``() =
+    let bytes = readZippedBinary "elf_x64_jmptbl"
+    let table = "b6100000c0100000" (* the cases less 0x20025c *)
+    let code =
+      [ "89f8" (* 0x00: pick: mov eax,edi *)
+        "488d0d53efffff" (* lea rcx,[rip-0x10ad], 0x20025c *)
+        "48630481" (* movsxd rax,[rcx+rax*4] *)
+        "4801c8" (* add rax,rcx *)
+        "ffe0" (* jmp rax *)
+        "b801000000c3" (* 0x12: mov eax,1; ret *)
+        "0f1f4000" (* 0x18: nop *)
+        "b802000000c3" (* 0x1c: mov eax,2; ret *)
+        "669031c0c3" (* 0x22: nop; xor eax,eax; ret *)
+        String.replicate 25 "cc" ] (* int3, up to next *)
+    (ByteArray.ofHexString(String.replicate 3 table)).CopyTo(bytes, 0x25c)
+    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x300)
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    let starts =
+      fns[0x201300UL].CFG.Vertices
+      |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+      |> Array.map (fun v -> v.VData.Internals.BlockAddress)
+      |> Array.sort
+    let expected = [| 0x201300UL; 0x201312UL; 0x20131cUL; 0x201322UL |]
+    CollectionAssert.AreEqual(expected, starts)
+
   [<TestMethod>]
   [<Timeout(10000)>]
   member _.``BinaryBrew analyzes the gaps of a function found to return``() =
