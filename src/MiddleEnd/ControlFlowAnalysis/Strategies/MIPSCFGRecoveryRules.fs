@@ -134,6 +134,28 @@ module private MIPSCFGRecoveryRules =
     if mayChangeGP && MIPSCode.readsGPFirst hdl retAddr then Some(NoRet, 0)
     else None
 
+  /// Checks if the call that ends the given block reads the PC, as it calls
+  /// the code right past it, which adds to the address that the call leaves in
+  /// ra: startup code computes gp from it, and clang computes from it where a
+  /// jump goes that no branch reaches, as in the parser of PostgreSQL. A
+  /// function that never returns may lie right past a call to it, too.
+  let readsPC (ctx: CFGBuildingContext<_, _>) (bbl: ILowUIRBasicBlock) callee =
+    callee = ReturnAddress.ofCall bbl.LastInstruction
+    && MIPSCode.addsToRAFirst ctx.BinHandle callee
+
+  /// Finds where the indirect jump ending the given vertex goes, if the code
+  /// computes the address from the PC, which the call right before the vertex
+  /// reads, as readsPC tells.
+  let tryFindFarTarget (ctx: CFGBuildingContext<_, _>) v =
+    match ctx.CFG.GetPreds(v: IVertex<LowUIRBasicBlock>) with
+    | [| pred |] when not pred.VData.Internals.IsAbstract
+                      && pred.VData.Internals.LastInstruction.IsCall ->
+      v.VData.Internals.Instructions
+      |> Array.append pred.VData.Internals.Instructions
+      |> MIPSCode.tryFindFarTarget ctx.BinHandle
+    | _ ->
+      None
+
 /// Represents the rules of the CFG recovery for MIPS: the rules of every
 /// architecture, except that a jump table ends where the range check right
 /// before its indirect branch says, or where a mask on its index does. PIC
@@ -152,9 +174,15 @@ module private MIPSCFGRecoveryRules =
 /// the code reads gp before it sets it, where a callee may change gp, as GCC
 /// sets gp again past each call that returns. As a range check ends a table,
 /// a call forgets the stack slots that its callee writes through the pointers
-/// that it gets, lest the check read what a slot held before.
+/// that it gets, lest the check read what a slot held before. A call to the
+/// code right past it calls no function where that code computes with ra, as
+/// the function reads the PC that way, and a jump from there goes where the
+/// code computes from the PC.
 type internal MIPSCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
+
+  override _.JudgeCallee(ctx, bbl, callee) =
+    if readsPC ctx bbl callee then StaysWithin else EntersFunction
 
   override _.TryResolveIndirectCallee(ctx, caller) =
     MIPSCode.tryFindT9Callee ctx.BinHandle caller.VData.Internals.Instructions
@@ -162,6 +190,8 @@ type internal MIPSCFGRecoveryRules<'FnCtx, 'GlCtx>() =
     |> Option.orElseWith (fun () -> tryFindSlotCallee ctx caller)
 
   override _.TryFindCalleeSlot(ctx, caller) = tryFindCalleeSlot ctx caller
+
+  override _.TryResolveIndirectJump(ctx, v) = tryFindFarTarget ctx v
 
   override _.TryJudgeIndirectReturn(ctx, caller) =
     base.TryJudgeIndirectReturn(ctx, caller)

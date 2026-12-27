@@ -870,3 +870,83 @@ module internal MIPSCode =
       | _ ->
         search rest
     (tryFindGOT hdl).IsSome && search [ addr ]
+
+  let [<Literal>] private RANumber = 31
+
+  /// The most instructions that a search for an addition to ra goes through.
+  let [<Literal>] private RASearchLimit = 8
+
+  /// Checks if the code at the given address adds to what ra holds before it
+  /// does anything else with ra or branches, as code does that has called
+  /// itself there to compute an address from its own, whereas a function
+  /// saves ra, or returns through it.
+  let addsToRAFirst (hdl: BinHandle) addr =
+    let lu = hdl.NewLiftingUnit()
+    let rec search addr limit =
+      match lu.TryParseInstruction(addr = addr) with
+      | Ok ins when limit > 0 && not ins.IsBranch ->
+        let ins = ins :?> Instruction
+        let written, reads = accessesOf ins
+        let readsRA = List.contains RANumber reads
+        match ins.Opcode with
+        | Opcode.ADDU | Opcode.DADDU when readsRA -> true
+        | _ when readsRA || written = Some RANumber -> false
+        | _ -> search ins.FallThroughAddress (limit - 1)
+      | _ ->
+        false
+    search addr RASearchLimit
+
+  /// Updates the numbers that the code computes in the registers, zero always
+  /// holding its own, by the given instruction, which is no branch.
+  let private stepNumber (held: Map<int, uint64>) (ins: Instruction) =
+    let carry d value =
+      match value with
+      | _ when d = 0 -> held
+      | Some v -> Map.add d v held
+      | None -> Map.remove d held
+    match ins.Opcode, ins.Operands with
+    | Opcode.LUI, TwoOperands(OpReg d, OpImm imm) ->
+      carry (int d) (Some(highOf imm))
+    | (Opcode.ADDIU | Opcode.DADDIU),
+      ThreeOperands(OpReg d, OpReg s, OpImm imm) ->
+      held.TryFind(int s)
+      |> Option.map (fun v -> v + signExtend16 imm)
+      |> carry (int d)
+    | Opcode.DSLL, ThreeOperands(OpReg d, OpReg s, OpShiftAmount n) ->
+      held.TryFind(int s)
+      |> Option.map (fun v -> v <<< int n)
+      |> carry (int d)
+    | (Opcode.ADDU | Opcode.DADDU), ThreeOperands(OpReg d, OpReg s, OpReg t) ->
+      Option.map2 (+) (held.TryFind(int s)) (held.TryFind(int t))
+      |> carry (int d)
+    | _ ->
+      match accessesOf ins |> fst with
+      | Some d -> carry d None
+      | None -> held
+
+  /// Updates the numbers in the registers, as stepNumber does, by the given
+  /// instruction and its delay slot, if any. A call leaves in ra the address
+  /// that it returns to.
+  let private stepNumberPastSlot held (ins: IInstruction) =
+    let mips = ins :?> Instruction
+    let held =
+      if ins.IsCall then Map.add RANumber mips.FallThroughAddress held
+      else stepNumber held mips
+    mips.DelaySlot |> Option.fold stepNumber held
+
+  /// Finds where the jump through a register that ends the given instructions
+  /// goes, if they compute the address from numbers and the one that a call
+  /// among them leaves in ra, as clang does to jump farther than a branch
+  /// reaches.
+  let tryFindFarTarget (hdl: BinHandle) (instrs: IInstruction[]) =
+    match Array.tryLast instrs with
+    | Some(:? Instruction as jmp) when jmp.Opcode = Opcode.JR ->
+      let held =
+        instrs[..instrs.Length - 2]
+        |> Array.fold stepNumberPastSlot (Map.ofList [ 0, 0UL ])
+      accessesOf jmp
+      |> snd
+      |> List.tryPick held.TryFind
+      |> Option.map (fun target -> target &&& maskOf hdl.File.ISA.WordSize)
+    | _ ->
+      None
