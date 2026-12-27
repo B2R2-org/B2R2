@@ -99,6 +99,12 @@ type ARMBinaryBrewTests() =
     let bytes = code |> String.concat "" |> ByteArray.ofHexString
     BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "thumb")).Functions
 
+  /// Returns where the blocks of the function start.
+  static let blockAddressesOf (fn: Function) =
+    fn.CFG.Vertices
+    |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+    |> Array.map (fun v -> v.VData.Internals.BlockAddress)
+
   /// Returns the kinds of the edges that leave the block of the function that
   /// ends at the given address.
   static let edgeKindsFrom (fn: Function) insAddr =
@@ -1947,6 +1953,32 @@ type ARMBinaryBrewTests() =
       |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
       |> Array.map (fun v -> v.VData.Internals.PPoint.Address)
     CollectionAssert.DoesNotContain(blocks, 0x26UL)
+
+  (* The code past main tests its argument first, which does not tell that a
+     function starts there, and nothing leads to it. It may well be one, though,
+     as the recovery finds functions as it goes, so main does not take it in. *)
+  [<TestMethod>]
+  member _.``Code past the last block of an ARM function is no gap of it``() =
+    let fns =
+      recoverThumbCode
+        [ "00f00df8" (* main: bl g *)
+          "0128" (* cmp r0, #1 *)
+          "04d8" (* bhi.n 0x12 *)
+          "dfe800f0" (* tbb [pc, r0] *)
+          "0102" (* .byte 1, 2 *)
+          "7047" (* 0x0e: bx lr *)
+          "0120" (* 0x10: movs r0, #1 *)
+          "7047" (* 0x12: bx lr *)
+          "08b1" (* 0x14: cbz r0, 0x1a, which no path reaches *)
+          "0130" (* adds r0, #1 *)
+          "7047" (* bx lr *)
+          "0220" (* 0x1a: movs r0, #2 *)
+          "7047" (* bx lr *)
+          "7047" (* 0x1e: g: bx lr *) ]
+    let targets = indirectJumpTargetsOf fns[0x0UL]
+    CollectionAssert.AreEqual([| 0xeUL; 0x10UL |], targets)
+    CollectionAssert.AreEqual([| 0x0UL; 0x1eUL |], Seq.toArray fns.Addresses)
+    CollectionAssert.DoesNotContain(blockAddressesOf fns[0x0UL], 0x14UL)
 
   (* Each entry of a GCC table counts words from the jump, so the bytes after
      the table in .rodata send the jump into its function as well, and only

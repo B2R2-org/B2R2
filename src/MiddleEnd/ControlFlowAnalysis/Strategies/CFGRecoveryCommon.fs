@@ -635,6 +635,13 @@ module internal CFGRecoveryCommon =
       let bbl = v.VData.Internals
       not bbl.IsAbstract && bbl.Range.IsIncluding addr)
 
+  /// Checks if the given address lies past every block that the function has
+  /// built so far.
+  let liesPastBuiltCode (ctx: CFGBuildingContext<_, _>) addr =
+    ctx.CFG.Vertices
+    |> Array.forall (fun v ->
+      v.VData.Internals.IsAbstract || v.VData.Internals.Range.Max < addr)
+
   /// Checks if a block that the function reaches but leaves out, as it runs
   /// past where the next function starts, covers the given address.
   let leavesOutAddr (ctx: CFGBuildingContext<_, _>) addr =

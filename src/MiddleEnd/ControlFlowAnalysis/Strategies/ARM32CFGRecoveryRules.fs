@@ -100,13 +100,6 @@ module private ARM32CFGRecoveryRules =
     elif blockLoadsLiteralAt ctx.CFG nextAddr caller then Some(NoRet, 0)
     else None
 
-  /// Checks if the given address lies past every block that the function has
-  /// built so far.
-  let liesPastBuiltCode (ctx: CFGBuildingContext<_, _>) addr =
-    ctx.CFG.Vertices
-    |> Array.forall (fun v ->
-      v.VData.Internals.IsAbstract || v.VData.Internals.Range.Max < addr)
-
   /// Returns the address of the literal that the given instruction loads
   /// whenever it runs. A literal mostly holds a small number, whose top bits
   /// read as the condition EQ, so a load that runs on a condition may be a
@@ -426,7 +419,7 @@ module private ARM32CFGRecoveryRules =
 /// compiler lays a literal pool only where control never comes. Functions come
 /// to light as calls reach them, so a function may turn out to start in code
 /// that another one has taken for its own or left out, which is then built
-/// again.
+/// again, and code past a function that nothing leads to is no gap of it.
 type internal ARM32CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
@@ -463,7 +456,12 @@ type internal ARM32CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     base.JudgeCondTailCall(ctx, jmpAddr, target)
     |> refuteByLiteral ctx jmpAddr target
 
-  override _.RefutesGap(ctx, gapAddr) = startsWithData ctx gapAddr
+  /// Leaves alone the code past the last block of the function as well as data:
+  /// the functions of 32-bit ARM code come to light one after another, each in
+  /// one piece, so code there that nothing leads to may be a function that is
+  /// yet to be found, which the function would otherwise take in.
+  override _.RefutesGap(ctx, gapAddr) =
+    liesPastBuiltCode ctx gapAddr || startsWithData ctx gapAddr
 
   /// Finds the literals that the function loads, which lie amid its code.
   override _.FindReadData ctx =

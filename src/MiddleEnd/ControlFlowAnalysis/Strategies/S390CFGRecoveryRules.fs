@@ -191,7 +191,8 @@ module private S390CFGRecoveryRules =
 /// not zero, where the recovery may not tell. A jump within the range of its
 /// function to code that starts like a function leaves the function for it,
 /// as clang lays a function that only such jumps lead to right past the one
-/// that jumps to it, before the recovery knows of the next function.
+/// that jumps to it, before the recovery knows of the next function, and for
+/// the same reason code past a function that nothing leads to is no gap of it.
 type internal S390CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
@@ -214,6 +215,12 @@ type internal S390CFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
   override _.IsJumpTableHole(ctx, target) =
     isExecuteTemplate ctx target
+
+  /// Leaves alone the code past the last block of the function: clang emits no
+  /// call frame information for C code, so functions come to light one after
+  /// another, and code there that nothing leads to may be a function that is
+  /// yet to be found, which the function would otherwise take in.
+  override _.RefutesGap(ctx, gapAddr) = liesPastBuiltCode ctx gapAddr
 
   /// Takes a nop, or a template that EXRL runs, for padding.
   override _.IsPadding ins = S390Code.isPadding ins

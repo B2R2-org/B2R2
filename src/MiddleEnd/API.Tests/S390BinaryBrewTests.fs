@@ -379,6 +379,36 @@ type S390BinaryBrewTests() =
     CollectionAssert.AreEqual([| 4 |], entries)
     CollectionAssert.AreEqual([| 0x858UL; 0x85aUL |], targets)
 
+  (* The code past the last case of main reads a register that main never set,
+     which does not tell that a function starts there, and nothing leads to it.
+     It may well be one, though, as the recovery finds the functions of clang
+     as it goes, so main does not take it in. *)
+  [<TestMethod>]
+  member _.``Code past the last block of an s390x function is no gap of it``() =
+    let fns =
+      recoverPatchedMain
+        [ "ec220018017d" (* clgijh %r2,1,0x840 *)
+          "eb120003000d" (* sllg %r1,%r2,3 *)
+          "c0300000000a" (* larl %r3,0x830 *)
+          "e31130000004" (* lg %r1,0(%r1,%r3) *)
+          "47f13000" (* b 0(%r1,%r3) *)
+          "07070707" (* nopr %r7; nopr %r7 *)
+          "0000000000000010" (* 0x830: .quad 0x840 - 0x830 *)
+          "0000000000000012" (* .quad 0x842 - 0x830 *)
+          "07fe" (* 0x840: br %r14 *)
+          "a729000107fe" (* 0x842: lghi %r2,1; br %r14 *)
+          "b904002c07fe" (* 0x848: lgr %r2,%r12; br %r14 *) ]
+    let main = fns[0x810UL]
+    let coversPast =
+      main.CFG.Vertices
+      |> Array.exists (fun v ->
+        not v.VData.Internals.IsAbstract
+        && v.VData.Internals.Range.IsIncluding 0x848UL)
+    let targets = indirectJumpTargetsOf main
+    CollectionAssert.AreEqual([| 0x840UL; 0x842UL |], targets)
+    CollectionAssert.DoesNotContain(Seq.toArray fns.Addresses, 0x848UL)
+    Assert.AreEqual<bool>(false, coversPast)
+
   (* The first entry sends the jump below main, to the return of
      __do_global_dtors_aux, where no switch of main lays a case, as clang
      indexes a table of callbacks that way to call one as its tail. *)
