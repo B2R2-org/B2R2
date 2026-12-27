@@ -132,6 +132,22 @@ type FragmentWatchTests() =
     CollectionAssert.AreEqual([| 0x18UL |], watch.TakeUnreached())
 
   [<TestMethod>]
+  member _.``A function that has retired reaches no fragment``() =
+    (* The function at 0x20 has retired, although the one at 0x0 calls it, and
+       enters the fragment at 0x30, which enters the one at 0x10. Neither has
+       a place, however far it is from the retired function, or the first would
+       bring back the second each time that it retires. *)
+    let table = tableOf [ 0x0UL; 0x20UL ] [ 0x10UL; 0x30UL ]
+    let map = FunctionDependenceMap()
+    let watch = FragmentWatch(table, map)
+    map.AddDependency(0x0UL, 0x20UL, false)
+    map.AddDependency(0x20UL, 0x30UL, false)
+    map.AddDependency(0x30UL, 0x10UL, false)
+    table.Retire 0x20UL
+    for entry in [ 0x10UL; 0x30UL ] do watch.Note entry
+    CollectionAssert.AreEqual([| 0x10UL; 0x30UL |], watch.TakeUnreached())
+
+  [<TestMethod>]
   member _.``A jump from right before shows no function``() =
     (* The jump of the function at 0x0 shows a function at 0x20 as it goes
        there over the one at 0x18, without which the code there would lie in

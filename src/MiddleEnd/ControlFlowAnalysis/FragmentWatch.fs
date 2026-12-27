@@ -92,17 +92,20 @@ type internal FragmentWatch<'FnCtx, 'GlCtx>
 
   /// Checks if a function reaches the code that the builder at the given
   /// address has built, as it is the function itself, or a fragment that the
-  /// function enters in any way, or that another such fragment does.
+  /// function enters in any way, or that another such fragment does. One that
+  /// has retired reaches nothing, whatever calls it.
   let isCodeReached addr =
-    isBuiltFunction addr
-    || existsAncestor addr (fun passOn caller _ ->
-      if not (hasBuilt caller) then
-        false
-      elif builders.IsFragment caller then
-        passOn caller
-        false
-      else
-        isBuiltFunction caller)
+    if builders.IsFragment addr then
+      existsAncestor addr (fun passOn caller _ ->
+        if not (hasBuilt caller) then
+          false
+        elif builders.IsFragment caller then
+          passOn caller
+          false
+        else
+          isBuiltFunction caller)
+    else
+      isBuiltFunction addr
 
   /// Checks if a function reaches the fragment at the given entry, as code that
   /// it reaches, as isCodeReached tells, leaves its range for the fragment, as
