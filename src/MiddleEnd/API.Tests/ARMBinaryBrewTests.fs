@@ -1924,7 +1924,7 @@ type ARMBinaryBrewTests() =
      here, whose halfword reads as an IT. The read must leave no IT block for
      the code that the sweep of the binary skips and the recovery reads later,
      as x is, which the halfword before it swallows. x jumps on no condition,
-     so nothing runs on past it. *)
+     so it never runs on into the code past it. *)
   [<TestMethod>]
   member _.``Reading Thumb code for literals leaves no IT block``() =
     let fns =
@@ -1948,11 +1948,43 @@ type ARMBinaryBrewTests() =
           "0020" (* movs r0, #0 *)
           "7047" (* bx lr *)
           "7047" (* bx lr *) ]
-    let blocks =
-      fns[0x0UL].CFG.Vertices
-      |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
-      |> Array.map (fun v -> v.VData.Internals.PPoint.Address)
-    CollectionAssert.DoesNotContain(blocks, 0x26UL)
+    let cfg = fns[0x0UL].CFG
+    let x =
+      cfg.FindVertexBy(fun v -> v.VData.Internals.PPoint.Address = 0x24UL)
+    let targets =
+      cfg.GetSuccs x |> Array.map (fun v -> v.VData.Internals.PPoint.Address)
+    CollectionAssert.AreEqual([| 0x28UL |], targets)
+
+  (* The first case returns, so nothing runs on into the mov past it, which
+     gap analysis builds. The other case branches over the pool that holds what
+     the code before the switch loads on a condition, which is a gap of the
+     function as well, but one of data, though its words read as code. *)
+  [<TestMethod>]
+  member _.``A literal pool amid Thumb code is no gap to build``() =
+    let fns =
+      recoverThumbCode
+        [ "00f010f8" (* bl 0x24 *)
+          "0128" (* cmp r0, #1 *)
+          "08bf" (* it eq *)
+          "0449" (* ldreq r1, [pc, #16] *)
+          "0ad8" (* bhi.n 0x22 *)
+          "dfe800f0" (* tbb [pc, r0] *)
+          "0103" (* .byte 1, 3 *)
+          "7047" (* 0x12: bx lr *)
+          "0920" (* 0x14: movs r0, #9, which no path reaches *)
+          "0120" (* 0x16: movs r0, #1 *)
+          "02e0" (* b.n 0x20 *)
+          "00bf" (* 0x1a: nop *)
+          "09210000" (* 0x1c: .word 0x2109 *)
+          "0021" (* 0x20: movs r1, #0 *)
+          "7047" (* 0x22: bx lr *)
+          "7047" (* 0x24: bx lr *) ]
+    let blocks = blockAddressesOf fns[0x0UL]
+    let targets = indirectJumpTargetsOf fns[0x0UL]
+    CollectionAssert.AreEqual([| 0x12UL; 0x16UL |], targets)
+    CollectionAssert.Contains(blocks, 0x14UL)
+    CollectionAssert.DoesNotContain(blocks, 0x1aUL)
+    CollectionAssert.DoesNotContain(blocks, 0x1cUL)
 
   (* The code past main tests its argument first, which does not tell that a
      function starts there, and nothing leads to it. It may well be one, though,
@@ -1979,6 +2011,35 @@ type ARMBinaryBrewTests() =
     CollectionAssert.AreEqual([| 0xeUL; 0x10UL |], targets)
     CollectionAssert.AreEqual([| 0x0UL; 0x1eUL |], Seq.toArray fns.Addresses)
     CollectionAssert.DoesNotContain(blockAddressesOf fns[0x0UL], 0x14UL)
+
+  (* f calls x as its tail past g, which only the end of the recovery finds, as
+     it does no function but one that keeps the calling convention. The mov
+     that no path of x reaches, which gap analysis builds, reads r4, which x
+     never saves, but it tells nothing of what x does. *)
+  [<TestMethod>]
+  member _.``Code that no path reaches breaks no calling convention``() =
+    let fns =
+      recoverThumbCode
+        [ "10b5" (* main: push {r4, lr} *)
+          "00f005f8" (* bl f *)
+          "00f004f8" (* bl g *)
+          "00f00df8" (* bl h *)
+          "10bd" (* pop {r4, pc} *)
+          "00e0" (* 0x10: f: b.n x *)
+          "7047" (* 0x12: g: bx lr *)
+          "0128" (* 0x14: x: cmp r0, #1 *)
+          "06d8" (* bhi.n 0x26 *)
+          "dfe800f0" (* tbb [pc, r0] *)
+          "0102" (* .byte 1, 2 *)
+          "7047" (* 0x1e: bx lr *)
+          "0220" (* 0x20: movs r0, #2 *)
+          "7047" (* bx lr *)
+          "2046" (* 0x24: mov r0, r4, which no path reaches *)
+          "7047" (* 0x26: bx lr *)
+          "7047" (* 0x28: h: bx lr *) ]
+    let expected = [| 0x0UL; 0x10UL; 0x12UL; 0x14UL; 0x28UL |]
+    CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
+    CollectionAssert.Contains(blockAddressesOf fns[0x14UL], 0x24UL)
 
   (* Each entry of a GCC table counts words from the jump, so the bytes after
      the table in .rodata send the jump into its function as well, and only

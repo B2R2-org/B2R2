@@ -133,6 +133,37 @@ type GapSearchTests() =
     addTable 0x8UL 8
     check [ 0x1UL, 0x4UL; 0x6UL, 0x7UL ]
 
+  /// Checks that the search goes on past the blocks that lie within the ones
+  /// before them, as those that one instruction makes do: here a div, which
+  /// checks its divisor and its quotient.
+  [<TestMethod>]
+  member _.``Blocks within one instruction do not end the search``() =
+    let code = ByteArray.ofHexString "9048f7f1c390c3c3" (* nop; div rcx; ... *)
+    let hdl = BinHandle.LoadRawImage(code, ISA "x64")
+    let instrs = InstructionCollection(LinearSweepInstructionCollector hdl)
+    let factory = BBLFactory(hdl, instrs)
+    let cfg = LowUIRCFG.create Mutable
+    let scan addr = Result.isOk (factory.ScanBBLs [ addr ])
+    factory.ScanBBLs [ 0x0UL; 0x7UL ] |> ignore
+    [ for addr in 0x0UL .. 0x7UL do
+        for pos in 0 .. 0x10 -> ProgramPoint(addr, pos) ]
+    |> List.filter factory.Contains
+    |> List.iter (fun pp -> cfg.AddVertex(factory.Find pp) |> ignore)
+    let search = GapSearch(hdl, 0x0UL, factory)
+    let gaps = search.FindGaps(cfg, jmptbls, 0x8UL, scan)
+    Assert.AreEqual<bool>(true, cfg.Vertices.Length > 3)
+    CollectionAssert.AreEqual([| AddrRange.create 0x5UL 0x6UL |], gaps)
+
+  /// Checks that the search goes on past a block that lies ahead of the entry
+  /// of the function, as a part that a compiler splits off the function may.
+  [<TestMethod>]
+  member _.``A block ahead of the entry does not end the search``() =
+    for addr in [ 0x0UL; 0x4UL; 0x8UL ] do add addr |> ignore
+    let search = GapSearch(hdl, 0x4UL, factory)
+    let gaps = search.FindGaps(cfg, jmptbls, 0x10UL, scan)
+    let expected = [| 0x5UL, 0x7UL; 0x9UL, 0xfUL |]
+    CollectionAssert.AreEqual(expected, gaps |> Array.map _.ToTuple())
+
   /// Checks that the block before a gap is the one that takes up the address
   /// right before it.
   [<TestMethod>]

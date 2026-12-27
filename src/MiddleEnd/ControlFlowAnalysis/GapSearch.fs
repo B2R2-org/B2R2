@@ -199,14 +199,10 @@ type internal GapSearch(hdl: BinHandle, entryPoint: Addr, factory: BBLFactory) =
       else
         ()
     let mutable addr = entryPoint
-    let mutable i = 0
-    let mutable hasEnded = false
-    while not hasEnded && i < ranges.Count do
-      let range = ranges[i].Range
-      if addr < range.Min then check addr (range.Min - 1UL) else ()
-      if addr <= range.Max then addr <- range.Max + 1UL else hasEnded <- true
-      i <- i + 1
-    if not hasEnded && addr < fnEnd then check addr fnEnd else ()
+    for r in ranges do
+      if addr < r.Range.Min then check addr (r.Range.Min - 1UL) else ()
+      addr <- max addr (r.Range.Max + 1UL)
+    if addr < fnEnd then check addr fnEnd else ()
     gaps.ToArray()
 
   /// Finds the block that the gap at the given address starts right past, if
