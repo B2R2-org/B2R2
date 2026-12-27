@@ -1877,6 +1877,39 @@ type BinaryBrewTests() =
     Assert.AreEqual<NonReturningStatus>(NotNoRet, pick.NoRet)
     CollectionAssert.Contains(blocks, 0x201323UL)
 
+  /// Checks that a call that never returns, as its callee never does when it
+  /// gets a non-zero argument, returns once the callee turns out to return on
+  /// whatever it gets. f and g call each other, so one of them is taken to
+  /// return nowhere at first, and f, which calls g only when its argument is
+  /// not zero, to return on zero alone, which main does not pass.
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A call returns once its callee returns on any argument``() =
+    let code =
+      [ "bf01000000" (* 0x00: main: mov edi,1 *)
+        "e816000000" (* call f *)
+        "b807000000c3" (* 0x0a: mov eax,7; ret *)
+        String.replicate 16 "cc" (* int3 *)
+        "85ff" (* 0x20: f: test edi,edi *)
+        "7405" (* je 0x29 *)
+        "e807000000" (* call g *)
+        "c3" (* 0x29: ret *)
+        String.replicate 6 "cc" (* int3 *)
+        "ffcf" (* 0x30: g: dec edi *)
+        "e8e9ffffff" (* call f *)
+        "c3" ] (* 0x37: ret *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let starts =
+      fns[0UL].CFG.Vertices
+      |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+      |> Array.map (fun v -> v.VData.Internals.BlockAddress)
+      |> Array.sort
+    let statuses = [ 0UL; 0x20UL; 0x30UL ] |> List.map (fun a -> fns[a].NoRet)
+    CollectionAssert.AreEqual([| 0x0UL; 0xaUL |], starts)
+    Assert.AreEqual<NonReturningStatus list>(List.replicate 3 NotNoRet,
+                                             statuses)
+
   [<TestMethod>]
   [<Timeout(10000)>]
   member _.``BinaryBrew reads no RIP displacement as an address``() =

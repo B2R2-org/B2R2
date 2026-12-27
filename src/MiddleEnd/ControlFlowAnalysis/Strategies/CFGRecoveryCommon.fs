@@ -1781,8 +1781,14 @@ module internal CFGRecoveryCommon =
 #endif
       MoveOn
 
-  let isNoRet (v: IVertex<LowUIRBasicBlock>) =
-    v.VData.Internals.AbstractContent.ReturningStatus = NoRet
+  /// Checks if the given abstract vertex says that its callee never returns, or
+  /// never does on some argument, when the callee, as it turns out, returns in
+  /// more cases than that.
+  let underestimatesReturn calleeInfo (absV: IVertex<LowUIRBasicBlock>) =
+    match absV.VData.Internals.AbstractContent.ReturningStatus with
+    | NoRet -> true
+    | ConditionalNoRet _ -> calleeInfo.Status = NotNoRet
+    | _ -> false
 
   let updateCallEdgesForEachCallsite ctx
                                      cfgRec
@@ -1792,7 +1798,7 @@ module internal CFGRecoveryCommon =
     for callsite in callsites do
       let absPp = ProgramPoint(callsite, calleeAddr, 0)
       match (ctx: CFGBuildingContext<_, _>).Vertices.TryGetValue absPp with
-      | true, absV when isNoRet absV ->
+      | true, absV when underestimatesReturn calleeInfo absV ->
         let edge = ctx.CFG.GetPredEdges absV |> Array.exactlyOne
         let isTailCall = edge.Label = TailCallEdge
         let action =
@@ -1888,7 +1894,8 @@ module internal CFGRecoveryCommon =
     ctx.ExitDefs <- ExitEvaluation.computeExitDefs ctx
     match oldNoRetStatus, newNoRetStatus with
     | NoRet, NotNoRet
-    | NoRet, ConditionalNoRet _ -> MoveOnButReloadCallers oldNoRetStatus
+    | NoRet, ConditionalNoRet _
+    | ConditionalNoRet _, NotNoRet -> MoveOnButReloadCallers oldNoRetStatus
     | _ -> MoveOn
 
   /// Finds the blocks of the function that start before the given block and
