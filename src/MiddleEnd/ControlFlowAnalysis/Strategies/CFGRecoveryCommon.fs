@@ -24,6 +24,7 @@
 
 namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
+open System.Collections.Concurrent
 open System.Collections.Generic
 open System.Runtime.CompilerServices
 open B2R2
@@ -1088,22 +1089,33 @@ module internal CFGRecoveryCommon =
     | _ ->
       wordSize
 
-  /// Creates an exception abstraction. Without calculating CFA, we can compute
-  /// how much stack pointer is adjusted before entering the landing pad, as we
-  /// introduce this abstraction only after a function call and thus we can
-  /// simply unwind the stack by the size of a single element for the return
-  /// address pushed by the call instruction.
+  /// The exception abstractions made so far, by the stack pointer that each
+  /// moves and how far, as the calls of a big C++ binary that may raise an
+  /// exception move it by hardly a dozen amounts.
+  let private exceptionAbstractions =
+    ConcurrentDictionary<struct (LowUIR.Expr * int), FunctionSummary<_>>()
+
+  /// Returns the exception abstraction for the given call site and landing pad.
+  /// Without calculating CFA, we can compute how much stack pointer is adjusted
+  /// before entering the landing pad, as we introduce this abstraction only
+  /// after a function call and thus we can simply unwind the stack by the size
+  /// of a single element for the return address pushed by the call instruction.
   let getExceptionAbstraction (hdl: BinHandle) callsiteAddr lpAddr =
     let rid = hdl.RegisterFactory.StackPointer.Value
-    let rname = hdl.RegisterFactory.GetRegisterName(rid)
-    let rt = hdl.RegisterFactory.GetRegType(rid)
-    let dst = LowUIR.AST.var rt rid rname
+    let rname = hdl.RegisterFactory.GetRegisterName rid
+    let rt = hdl.RegisterFactory.GetRegType rid
     let sp = LowUIR.AST.var rt rid rname
     let unwinding = getExceptionUnwindingAmount hdl callsiteAddr lpAddr
-    let unwindingAmount = BitVector(unwinding, rt) |> LowUIR.AST.num
-    let src = LowUIR.AST.binop BinOpType.ADD sp unwindingAmount
-    let rundown = [| LowUIR.AST.assign dst src |]
-    FunctionSummary(0UL, 0, rundown, false, NotNoRet)
+    let make () =
+      let unwindingAmount = BitVector(unwinding, rt) |> LowUIR.AST.num
+      let src = LowUIR.AST.binop BinOpType.ADD sp unwindingAmount
+      let rundown = [| LowUIR.AST.assign sp src |]
+      FunctionSummary(0UL, 0, rundown, false, NotNoRet)
+    match exceptionAbstractions.TryGetValue(struct (sp, unwinding)) with
+    | true, abs ->
+      abs
+    | false, _ ->
+      exceptionAbstractions.GetOrAdd(struct (sp, unwinding), make ())
 
   let connectAbsVertex ctx cfgRec caller calleeAddr isTail abs =
     let callerBBL = (caller: IVertex<LowUIRBasicBlock>).VData.Internals
@@ -1279,15 +1291,18 @@ module internal CFGRecoveryCommon =
     else
       0
 
-  /// Copies the given summary, saying that its function has the given
-  /// non-returning status.
+  /// Returns the given summary, or a copy of it if it does not say already
+  /// that its function has the given non-returning status, which the copy says.
   let withReturningStatus status (abs: FunctionSummary<_>) =
-    FunctionSummary(abs.EntryPoint,
-                    abs.UnwindingBytes,
-                    abs.Rundown,
-                    abs.IsExternal,
-                    status,
-                    abs.PointerWrites)
+    if abs.ReturningStatus = status then
+      abs
+    else
+      FunctionSummary(abs.EntryPoint,
+                      abs.UnwindingBytes,
+                      abs.Rundown,
+                      abs.IsExternal,
+                      status,
+                      abs.PointerWrites)
 
   /// Computes the summary of the callee of the given indirect call, which the
   /// rules decide when they tell, and the sret analysis otherwise.

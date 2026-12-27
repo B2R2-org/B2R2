@@ -118,9 +118,7 @@ module private CalleeClobberHelper =
 
   /// Updates the registers of the context that the function may modify.
   let update (ctx: CFGBuildingContext<_, _>) =
-    let modified = compute ctx
-    ctx.ClobberedRegs.Clear()
-    ctx.ClobberedRegs.UnionWith modified
+    ctx.ClobberedRegs <- ClobberedRegisters.share ctx.BinHandle (compute ctx)
 
 /// Finds the caller-saved registers that a function may modify, by collecting
 /// the registers that the function writes before it returns. The result is

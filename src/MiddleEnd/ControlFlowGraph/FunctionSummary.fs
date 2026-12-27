@@ -26,6 +26,8 @@ namespace B2R2.MiddleEnd.ControlFlowGraph
 
 open B2R2
 open B2R2.ABI
+open B2R2.BinIR
+open B2R2.BinIR.LowUIR
 
 /// Represents what an intra-procedural CFG knows about a function it calls,
 /// summarizing the callee in place of its body. This exists per function call,
@@ -54,7 +56,12 @@ type FunctionSummary<'Stmt>(entryPoint,
   member _.UnwindingBytes with get(): int = unwindingBytes
 
   /// Gets a rundown of the function in SSA form.
-  member _.Rundown with get(): Rundown<'Stmt> = rundown
+  member this.Rundown with get(): Rundown<'Stmt> = this.MakeRundown()
+
+  /// Gets the statements that the summary holds: its whole rundown, or what is
+  /// left of it without the jump that ends it, for a summary that makes the
+  /// jump only when asked for its rundown.
+  member internal _.HeldStatements with get(): 'Stmt[] = rundown
 
   /// Checks if this is an external function.
   member _.IsExternal with get(): bool = isExternal
@@ -66,6 +73,11 @@ type FunctionSummary<'Stmt>(entryPoint,
   /// to an object on the stack of its caller, which the caller then no longer
   /// knows once this function returns.
   member _.PointerWrites with get(): PointerWrites = pointerWrites
+
+  /// Makes the rundown out of the statements that the summary holds.
+  abstract MakeRundown: unit -> Rundown<'Stmt>
+
+  default _.MakeRundown() = rundown
 
 /// Represents a rundown of a function, which is really just an array of
 /// statements summarizing the function.
@@ -103,3 +115,28 @@ and WriteExtent =
   /// Any bytes around where the pointer points, as an index or another offset
   /// leaves them unknown.
   | AnyBytes
+
+/// Represents the summary of a function that a call goes on past, whose rundown
+/// ends by jumping to where the call returns. It holds only the statements
+/// before the jump, which the summaries of the calls to every function that
+/// leaves its caller the same share, and where the call returns, as a big
+/// binary makes millions of calls.
+type internal ReturningCallSummary(entry,
+                                   unwind,
+                                   effects: LowUIR.Stmt[],
+                                   returnAddress: Addr,
+                                   addrType: RegType,
+                                   isExt,
+                                   status,
+                                   writes) =
+  inherit FunctionSummary<Stmt>(entry, unwind, effects, isExt, status, writes)
+
+  /// Width of the return address, which takes no more room than the summary
+  /// leaves unused as it is.
+  let addrBits = byte addrType
+
+  override this.MakeRundown() =
+    let addrType = RegType.fromBitWidth (int addrBits)
+    let target = AST.num (BitVector(returnAddress, addrType))
+    let jump = AST.interjmp target InterJmpKind.Base
+    Array.append this.HeldStatements [| jump |]

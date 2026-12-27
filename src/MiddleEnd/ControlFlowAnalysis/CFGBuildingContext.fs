@@ -183,7 +183,7 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
 
   let mutable exitDefs: (BinIR.LowUIR.Expr * BinIR.LowUIR.Expr)[] = [||]
 
-  let clobberedRegs = HashSet(ClobberedRegisters.ofCallingConvention hdl)
+  let mutable clobberedRegs = ClobberedRegisters.ofCallingConvention hdl
 
   let mutable pointerWrites = lazy UnknownPointerWrites
 
@@ -461,7 +461,9 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   /// with every register that the calling convention lets a callee modify,
   /// which is the safe assumption, and the analysis at the end of the
   /// recovery narrows it down.
-  member _.ClobberedRegs with get() = clobberedRegs
+  member _.ClobberedRegs
+    with get() = clobberedRegs
+     and internal set v = clobberedRegs <- v
 
   /// What this function writes through the pointers it gets. It starts with
   /// anything, which is the safe assumption, and the analysis at the end of
@@ -590,7 +592,7 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     else
       { Status = this.NonReturningStatus
         Unwinding = this.UnwindingBytes
-        Clobbered = Set.ofSeq this.ClobberedRegs
+        Clobbered = this.ClobberedRegs
         ExitDefs = this.ExitDefs
         IsExternal = false
         PointerWrites = this.PointerWrites }

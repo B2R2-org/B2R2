@@ -107,6 +107,35 @@ type FunctionSummaryTests() =
     for g in groups do
       for stmt in g do Assert.AreSame(g[0], stmt)
 
+  /// Checks that the summaries of the calls to functions that leave their
+  /// callers the same hold one array of statements, and that each still ends
+  /// its rundown by jumping to where its own call returns.
+  [<TestMethod>]
+  member _.``Summaries of like calls hold their statements once``() =
+    let code =
+      [ "e80b000000" (* 0x00: call 0x10 *)
+        "e816000000" (* 0x05: call 0x20 *)
+        "c3" (* 0x0a: ret *)
+        String.replicate 5 "cc" (* int3 *)
+        "c3" (* 0x10: ret *)
+        String.replicate 15 "cc" (* int3 *)
+        "c3" ] (* 0x20: ret *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let hdl = BinHandle.LoadRawImage(bytes, ISA "x64")
+    let summaries =
+      BinaryBrew(hdl).Functions[0x0UL].CFG.Vertices
+      |> Array.filter _.VData.Internals.IsAbstract
+      |> Array.map _.VData.Internals.AbstractContent
+      |> Array.sortBy _.EntryPoint
+    let returnOf (summary: FunctionSummary<Stmt>) =
+      match Array.last summary.Rundown with
+      | InterJmp(Target = Num(Value = n)) -> n.ToUInt64()
+      | _ -> 0UL
+    Assert.AreEqual<int>(2, summaries.Length)
+    Assert.AreSame(summaries[0].HeldStatements, summaries[1].HeldStatements)
+    Assert.AreEqual<Addr>(0x5UL, returnOf summaries[0])
+    Assert.AreEqual<Addr>(0xaUL, returnOf summaries[1])
+
   /// Checks that a return that disagrees with the others, as the bytes in the
   /// middle of an instruction may make one, does not tell how many bytes the
   /// function pops, wherever it lies.

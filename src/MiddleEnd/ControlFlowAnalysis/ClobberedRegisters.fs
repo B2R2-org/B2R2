@@ -24,18 +24,19 @@
 
 namespace B2R2.MiddleEnd.ControlFlowAnalysis
 
+open System.Collections.Concurrent
+open System.Collections.Generic
+open System.Runtime.CompilerServices
 open B2R2
 open B2R2.ABI
 open B2R2.FrontEnd
 
-/// Provides the registers that a callee is assumed to modify.
+/// Provides the registers that a callee is assumed to modify. Equal sets of
+/// them are one object for the functions of a binary, as a big one has as many
+/// functions as only few such sets tell apart.
 [<RequireQualifiedAccess>]
 module internal ClobberedRegisters =
-  /// Returns the caller-saved registers that the calling convention lets a
-  /// callee modify. The return value registers are excluded because a call
-  /// summary defines them as return values. EVM has no such registers, as it
-  /// summarizes a function by itself.
-  let ofCallingConvention (hdl: BinHandle) =
+  let private findCallerSaved (hdl: BinHandle) =
     match hdl.ISA.Arch with
     | Architecture.EVM ->
       Set.empty
@@ -45,3 +46,38 @@ module internal ClobberedRegisters =
         ArgLocation.toRegisters cc.IntReturnLocation
         @ ArgLocation.toRegisters cc.FloatReturnLocation
       cc.CallerSavedRegisters - Set.ofList returns
+
+  (* Comparing two sets the way F# does makes a list of each, which costs more
+     than anything else here, as every function that is done asks for its set.
+     A set of as many registers that lies within the other equals it. *)
+  let private comparer =
+    { new IEqualityComparer<Set<RegisterID>> with
+        member _.Equals(lhs, rhs) =
+          obj.ReferenceEquals(lhs, rhs)
+          || (lhs.Count = rhs.Count && Set.isSubset lhs rhs)
+
+        member _.GetHashCode regs =
+          regs |> Set.fold (fun hash rid -> hash * 31 + int rid) 17 }
+
+  /// The registers of the calling convention of each binary, along with the
+  /// other sets that its functions share.
+  let private sharedByBinary =
+    ConditionalWeakTable<BinHandle,
+                         Set<RegisterID> * ConcurrentDictionary<_, _>>()
+
+  let private sharedOf hdl =
+    sharedByBinary.GetValue(hdl, fun hdl ->
+      findCallerSaved hdl, ConcurrentDictionary comparer)
+
+  /// Returns the caller-saved registers that the calling convention lets a
+  /// callee modify. The return value registers are excluded because a call
+  /// summary defines them as return values. EVM has no such registers, as it
+  /// summarizes a function by itself.
+  let ofCallingConvention hdl = fst (sharedOf hdl)
+
+  /// Returns the set that equals the given one and that the functions of the
+  /// given binary share.
+  let share hdl (regs: Set<RegisterID>) =
+    let all, others = sharedOf hdl
+    if comparer.Equals(regs, all) then all
+    else others.GetOrAdd(regs, regs)

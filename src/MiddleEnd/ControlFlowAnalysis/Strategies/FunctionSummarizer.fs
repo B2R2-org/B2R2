@@ -26,6 +26,7 @@ namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
 open System
 open System.Collections.Concurrent
+open System.Collections.Generic
 open B2R2
 open B2R2.ABI
 open B2R2.FrontEnd
@@ -34,6 +35,51 @@ open B2R2.BinIR
 open B2R2.BinIR.LowUIR
 open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.MiddleEnd.ControlFlowAnalysis
+
+/// Holds the statements that calls in a binary run before they return, by what
+/// tells apart the callees that leave their callers otherwise, so that the
+/// summaries of the calls share them: a big binary makes millions of calls,
+/// and hardly a few hundred kinds of them.
+type private SharedCallEffects(hdl: BinHandle | null) =
+  (* The functions of a binary share the sets of registers, so one that is the
+     same object is all there is to compare. A set that is not shared makes one
+     more kind of callee, of which there are only so many. *)
+  let comparer =
+    { new IEqualityComparer<struct (Set<RegisterID> * int * bool)> with
+        member _.Equals(struct (r1, n1, e1), struct (r2, n2, e2)) =
+          obj.ReferenceEquals(r1, r2) && n1 = n2 && e1 = e2
+
+        member _.GetHashCode(struct (regs, unwinding, isExternal)) =
+          let hash = LanguagePrimitives.PhysicalHash regs
+          HashCode.Combine(hash, unwinding, isExternal) }
+
+  let maxKinds = 4096
+
+  let known =
+    ConcurrentDictionary<struct (Set<RegisterID> * int * bool), Stmt[]> comparer
+
+  let unknown = ConcurrentDictionary<struct (int * bool), Stmt[]>()
+
+  /// Gets the binary whose calls these are.
+  member _.BinHandle with get() = hdl
+
+  /// Finds the statements for a callee that the given information tells about,
+  /// or makes them with the given function for the first such callee.
+  member _.FindKnown(info: CalleeInfo, make: unit -> Stmt[]) =
+    let key = struct (info.Clobbered, info.Unwinding, info.IsExternal)
+    match known.TryGetValue key with
+    | true, stmts -> stmts
+    | false, _ when known.Count >= maxKinds -> make ()
+    | false, _ -> known.GetOrAdd(key, make ())
+
+  /// Finds the statements for a callee that nothing tells about, whose call
+  /// pops the given number of bytes, and saves the TOC pointer or not, or
+  /// makes them with the given function for the first such call.
+  member _.FindUnknown(unwindingBytes, savesTOC, make: unit -> Stmt[]) =
+    let key = struct (unwindingBytes, savesTOC)
+    match unknown.TryGetValue key with
+    | true, stmts -> stmts
+    | false, _ -> unknown.GetOrAdd(key, make ())
 
 /// Represents a base class for summarizing a function in a lightweight manner.
 /// One can extend this class to implement a more sophisticated function
@@ -210,7 +256,7 @@ type FunctionSummarizer<'FnCtx, 'GlCtx>() =
     | _ ->
       [||]
 
-  let computeLiveDefs hdl callee calleeInfo =
+  let computeLiveDefs hdl liveVarDefs calleeInfo =
     let unwindingAmount, clobbered = calleeInfo.Unwinding, calleeInfo.Clobbered
     if calleeInfo.IsExternal then
       [| yield! intReturnValueDef hdl
@@ -226,7 +272,6 @@ type FunctionSummarizer<'FnCtx, 'GlCtx>() =
          yield! floatReturnValueDef hdl
          yield! callerSavedValueDefs hdl clobbered |]
     else
-      let liveVarDefs = initializeLiveVarMap hdl callee
       [| if Array.isEmpty liveVarDefs then
            yield! intReturnValueDef hdl
            yield! floatReturnValueDef hdl
@@ -270,25 +315,88 @@ type FunctionSummarizer<'FnCtx, 'GlCtx>() =
   /// makes millions of calls.
   let put (dst, src) = puts.GetOrAdd(struct (dst, src), newPut)
 
-  /// Makes the statements of a callee that nothing tells about, called with
-  /// the given instruction, which leave unknown every register that the
-  /// calling convention lets a callee modify, as an external callee does,
-  /// apart from what every callee leaves, and pop the given number of bytes,
-  /// and save the TOC pointer for a direct call, as the stub that it may go
-  /// through does. A callee that the call links to elsewhere than the
-  /// convention says keeps a convention of its own, so its statements only pop
-  /// the bytes.
-  let unknownCalleeStmts hdl callIns unwindingBytes =
+  /// Statements that calls run before they return, for the binary that the
+  /// summarizer has seen last.
+  let mutable effects = SharedCallEffects(null)
+
+  let effectsIn hdl =
+    let shared = effects
+    if obj.ReferenceEquals(shared.BinHandle, hdl) then
+      shared
+    else
+      let shared = SharedCallEffects hdl
+      effects <- shared
+      shared
+
+  /// Finds the statements that a call of the given callee runs before it
+  /// returns, sharing them among the calls whose callees leave their callers
+  /// the same, as nearly all do that keep the calling convention.
+  let findEffects hdl callee calleeInfo =
+    let liveVarDefs = initializeLiveVarMap hdl callee
+    let make () =
+      [| yield! computeLiveDefs hdl liveVarDefs calleeInfo |> Array.map put
+         yield! tocSaveDefs hdl |]
+    if Array.isEmpty calleeInfo.ExitDefs && Array.isEmpty liveVarDefs then
+      (effectsIn hdl).FindKnown(calleeInfo, make)
+    else
+      make ()
+
+  /// Finds the statements that a call of a callee that nothing tells about,
+  /// made with the given instruction, runs before it returns, which leave
+  /// unknown every register that the calling convention lets a callee modify,
+  /// as an external callee does, and pop the given number of bytes, and save
+  /// the TOC pointer for a direct call, as the stub that it may go through
+  /// does. A callee that the call links to elsewhere than the convention says
+  /// keeps a convention of its own, so its statements only pop the bytes.
+  let findUnknownEffects hdl callIns unwindingBytes =
     if linksByConvention hdl callIns then
       let clobbered = ClobberedRegisters.ofCallingConvention hdl
-      [| yield! intReturnValueDef hdl |> Array.map put
-         yield! floatReturnValueDef hdl |> Array.map put
-         yield! callerSavedValueDefs hdl clobbered |> Array.map put
-         yield! stackPointerDef hdl unwindingBytes |> Array.map put
-         yield! directCallTOCSaveDefs hdl callIns
-         yield! returnLinkDefs hdl (ReturnAddress.ofCall callIns) |]
+      let tocSaves = directCallTOCSaveDefs hdl callIns
+      let savesTOC = not (Array.isEmpty tocSaves)
+      let make () =
+        [| yield! intReturnValueDef hdl |> Array.map put
+           yield! floatReturnValueDef hdl |> Array.map put
+           yield! callerSavedValueDefs hdl clobbered |> Array.map put
+           yield! stackPointerDef hdl unwindingBytes |> Array.map put
+           yield! tocSaves |]
+      (effectsIn hdl).FindUnknown(unwindingBytes, savesTOC, make)
     else
       stackPointerDef hdl unwindingBytes |> Array.map put
+
+  /// Makes the definition that the given call leaves in the link register as
+  /// it returns, as returnLinkDefs does, unless the call links elsewhere than
+  /// the convention says.
+  let linkDefsPast hdl callIns =
+    if linksByConvention hdl callIns then
+      returnLinkDefs hdl (ReturnAddress.ofCall callIns)
+    else
+      [||]
+
+  let addrTypeOf (hdl: BinHandle) = WordSize.toRegType hdl.ISA.WordSize
+
+  let jumpTo hdl (returnAddress: Addr) =
+    let target = AST.num (BitVector(returnAddress, addrTypeOf hdl))
+    AST.interjmp target InterJmpKind.Base
+
+  /// Checks if the given rundown runs the given statements and then only jumps
+  /// to the given address, where the call returns.
+  let onlyReturnsTo hdl returnAddress (effects: Stmt[]) (rundown: Stmt[]) =
+    let isReturn = function
+      | InterJmp(Target = Num(Value = n); Kind = InterJmpKind.Base) ->
+        n.Length = addrTypeOf hdl && n.ToUInt64() = returnAddress
+      | _ ->
+        false
+    let rec isSameFrom i =
+      i = effects.Length
+      || (obj.ReferenceEquals(effects[i], rundown[i]) && isSameFrom (i + 1))
+    rundown.Length = effects.Length + 1
+    && isReturn rundown[effects.Length]
+    && isSameFrom 0
+
+  (* Nothing tells which registers a callee takes that nothing tells about, so
+     it writes through none, rather than through every one that happens to hold
+     a pointer as the call starts. *)
+  let writesNothing = PointerWritesOf Map.empty
 
   /// Computes how many bytes are unwound by this function.
   abstract ComputeUnwindingAmount:
@@ -320,44 +428,56 @@ type FunctionSummarizer<'FnCtx, 'GlCtx>() =
   /// Simply over-approximates the function semantics. Particularly, we are
   /// interested in several well-known "getpc" functions for x86.
   default _.Summarize(ctx, callee, calleeInfo, callInstruction) =
+    let hdl = ctx.BinHandle
     let returnAddress = ReturnAddress.ofCall callInstruction
-    let stmts = (* For abstraction, we check which var can be defined. *)
-      computeLiveDefs ctx.BinHandle callee calleeInfo
-      |> Array.map put
-    let regType = ctx.BinHandle.ISA.WordSize |> WordSize.toRegType
-    let fallThrough = AST.num <| BitVector(returnAddress, regType)
-    let jmpToFallThrough = AST.interjmp fallThrough InterJmpKind.Base
-    [| yield! stmts
-       yield! tocSaveDefs ctx.BinHandle
-       yield! returnLinkDefs ctx.BinHandle returnAddress
-       jmpToFallThrough |]
+    [| yield! findEffects hdl callee calleeInfo
+       yield! returnLinkDefs hdl returnAddress
+       jumpTo hdl returnAddress |]
 
   interface IFunctionSummarizable<'FnCtx, 'GlCtx> with
     member this.Summarize(ctx, callee, calleeInfo, ins) =
-      FunctionSummary(callee,
-                      calleeInfo.Unwinding,
-                      this.Summarize(ctx, callee, calleeInfo, ins),
-                      calleeInfo.IsExternal,
-                      calleeInfo.Status,
-                      calleeInfo.PointerWrites)
+      let hdl = ctx.BinHandle
+      let returnAddress = ReturnAddress.ofCall ins
+      let rundown = this.Summarize(ctx, callee, calleeInfo, ins)
+      let effects = findEffects hdl callee calleeInfo
+      if onlyReturnsTo hdl returnAddress effects rundown then
+        ReturningCallSummary(callee,
+                             calleeInfo.Unwinding,
+                             effects,
+                             returnAddress,
+                             addrTypeOf hdl,
+                             calleeInfo.IsExternal,
+                             calleeInfo.Status,
+                             calleeInfo.PointerWrites)
+      else
+        FunctionSummary(callee,
+                        calleeInfo.Unwinding,
+                        rundown,
+                        calleeInfo.IsExternal,
+                        calleeInfo.Status,
+                        calleeInfo.PointerWrites)
 
     member _.MakeUnknownFunctionSummary(hdl, callIns, unwindingBytes) =
       let returnAddress = ReturnAddress.ofCall callIns
-      let wordSize = hdl.ISA.WordSize
-      let regType = wordSize |> WordSize.toRegType
-      let fallThrough = AST.num <| BitVector(returnAddress, regType)
-      let jmpToFallThrough = AST.interjmp fallThrough InterJmpKind.Base
-      let ssaRundown =
-        [| yield! unknownCalleeStmts hdl callIns unwindingBytes
-           jmpToFallThrough |]
-      (* Nothing tells which registers the callee takes, so it writes through
-         none, rather than through every one that happens to hold a pointer
-         as the call starts. *)
-      FunctionSummary(0UL,
-                      unwindingBytes,
-                      ssaRundown,
-                      false,
-                      NotNoRet,
-                      PointerWritesOf Map.empty)
+      let effects = findUnknownEffects hdl callIns unwindingBytes
+      match linkDefsPast hdl callIns with
+      | [||] ->
+        ReturningCallSummary(0UL,
+                             unwindingBytes,
+                             effects,
+                             returnAddress,
+                             addrTypeOf hdl,
+                             false,
+                             NotNoRet,
+                             writesNothing)
+      | links ->
+        let jump = [| jumpTo hdl returnAddress |]
+        let rundown = Array.concat [ effects; links; jump ]
+        FunctionSummary(0UL,
+                        unwindingBytes,
+                        rundown,
+                        false,
+                        NotNoRet,
+                        writesNothing)
 
     member this.ComputeUnwindingAmount ctx = this.ComputeUnwindingAmount ctx
