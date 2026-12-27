@@ -26,6 +26,7 @@ namespace B2R2.MiddleEnd.ControlFlowAnalysis
 
 open System.Collections.Generic
 open B2R2
+open B2R2.FrontEnd
 open B2R2.FrontEnd.BinFile
 open B2R2.MiddleEnd.BinGraph
 open B2R2.MiddleEnd.ControlFlowGraph
@@ -114,6 +115,7 @@ module private FragmentJoin =
         if joined.HasEdge(e.First, root) then ()
         else joined.AddEdge(e.First, root, edgeKindInto e.First)
       joined.RemoveVertex jump
+    LowUIRCFG.trimExcess joined
     joined, Seq.toArray fragments.Values
 
 /// Represents a function in a binary, which is one continuous chunk of code,
@@ -123,14 +125,21 @@ module private FragmentJoin =
 /// function too, as hand-written code shares its code. A jump to where
 /// another function starts calls that function as its tail.
 type Function(entryPoint,
-              name,
+              name: string | null,
               cfg,
               isNoRet,
               callees,
               callers,
               jmptbls,
               isExtern,
-              references: Lazy<AddressReference[]>) =
+              references: Lazy<AddressReference[]> | null) =
+
+  /// The binary to collect the references from, unless they came along.
+  let mutable referredBinary: BinHandle | null = null
+
+  let mutable tracksCallClobbers = true
+
+  let mutable collected: AddressReference[] | null = null
 
   let mutable fragments: AddrRange[] = [||]
 
@@ -150,7 +159,7 @@ type Function(entryPoint,
              callers,
              jmptbls,
              isExtern,
-             lazy [||])
+             null)
 
   /// Returns the entry point address of the function.
   member _.EntryPoint with get(): Addr = entryPoint
@@ -160,7 +169,11 @@ type Function(entryPoint,
   member _.ID with get(): string = Addr.toFuncName entryPoint
 
   /// Returns the name of the function.
-  member _.Name with get(): string = name
+  member _.Name
+    with get(): string =
+      match name with
+      | null -> Addr.toFuncName entryPoint
+      | name -> name
 
   /// Returns the control flow graph of the function.
   member _.CFG with get(): LowUIRCFG = cfg
@@ -184,7 +197,11 @@ type Function(entryPoint,
   /// read or write, sorted by the address of the instruction. The first access
   /// computes them along a constant propagation over the whole CFG, which
   /// raises whatever that raises.
-  member _.References with get(): AddressReference[] = references.Value
+  member this.References
+    with get(): AddressReference[] =
+      match references with
+      | null -> lock this this.CollectReferences
+      | references -> references.Value
 
   /// Returns the ranges of the fragments of this function that its CFG holds,
   /// in address order, merged where they overlap or touch: the parts that a
@@ -251,18 +268,25 @@ type Function(entryPoint,
     |> List.rev
     |> List.toArray
 
+  /// Returns the jump tables that the given context has built so far, sharing
+  /// one empty array among the functions without any.
+  static member private CollectJumpTables(ctx: CFGBuildingContext<_, _>) =
+    let tables = ctx.JumpTables
+    if tables.Count = 0 then [||] else Seq.toArray tables.Values
+
   /// Creates a function of what the given context has built so far.
   static member internal OfContext(ctx: CFGBuildingContext<_, _>) =
     let fn =
       Function(ctx.FunctionAddress,
-               ctx.FunctionName,
+               ctx.KnownName,
                ctx.CFG,
                ctx.NonReturningStatus,
                ctx.IntraCallTable.Callees,
                ctx.Callers,
-               Seq.toArray ctx.JumpTables.Values,
+               Function.CollectJumpTables ctx,
                false,
-               ctx.References)
+               null)
+    fn.CollectReferencesFrom(ctx.BinHandle, ctx.ForgetsWrittenSlots)
     fn.Fragments <-
       Array.append (Function.FindFragments ctx) ctx.Fragments
       |> Function.Merge
@@ -292,7 +316,7 @@ type Function(entryPoint,
         |> Seq.toArray
       let fn =
         Function(ctx.FunctionAddress,
-                 ctx.FunctionName,
+                 ctx.KnownName,
                  cfg,
                  ctx.NonReturningStatus,
                  callees,
@@ -312,6 +336,28 @@ type Function(entryPoint,
       Some fn
     else
       None
+
+  /// Collects the references of the function unless another thread has done so
+  /// meanwhile.
+  member private _.CollectReferences() =
+    match collected with
+    | null ->
+      let refs =
+        match referredBinary with
+        | null -> [||]
+        | hdl -> AddressReference.collect hdl entryPoint tracksCallClobbers cfg
+      collected <- refs
+      refs
+    | refs ->
+      refs
+
+  /// Has the function collect its references from the given binary once they
+  /// are asked for, which the recovery never does, letting each call write the
+  /// stack slots that its callee may write if the given flag tells so. A big
+  /// binary has as many functions as would make closures for this costly.
+  member internal _.CollectReferencesFrom(hdl: BinHandle, tracksCalls) =
+    referredBinary <- hdl
+    tracksCallClobbers <- tracksCalls
 
   interface ILinkage with
     member _.IsExternal with get() = isExtern

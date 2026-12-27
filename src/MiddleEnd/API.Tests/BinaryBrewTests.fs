@@ -1394,6 +1394,30 @@ type BinaryBrewTests() =
     builder.StartVerifying()
     builder.Finalize()
 
+  /// Checks that the factory of a done function takes its blocks back from
+  /// the CFG, the very ones, once something asks for them, and has no other
+  /// block unless the function has a jump table, in which gap analysis may
+  /// come to need those that the scans have cut.
+  [<TestMethod>]
+  member _.``Factories of done functions find the blocks of the CFG``() =
+    let bytes = readZippedBinary "elf_x64_jmptbl"
+    let brew = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64"))
+    let contexts =
+      brew.Builders.Values
+      |> Array.filter (fun b -> b.BuilderState = Finished && not b.IsExternal)
+      |> Array.map (fun b -> brew.Builders[b.EntryPoint].Context)
+    Assert.AreNotEqual<int>(0, contexts.Length)
+    for ctx in contexts do
+      let blocks =
+        ctx.CFG.Vertices
+        |> Array.map _.VData
+        |> Array.filter (fun bbl -> not bbl.Internals.IsAbstract)
+      let others = ctx.BBLFactory.Count - blocks.Length
+      Assert.AreEqual<bool>(true, others >= 0)
+      Assert.AreEqual<bool>(true, (others = 0 || ctx.JumpTables.Count > 0))
+      for bbl in blocks do
+        Assert.AreSame(bbl, ctx.BBLFactory.Find bbl.Internals.PPoint)
+
   /// Each round of identification asks every finished builder for its
   /// function, which stays the same until the builder finishes again.
   [<TestMethod>]

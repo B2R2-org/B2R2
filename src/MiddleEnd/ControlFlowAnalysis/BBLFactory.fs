@@ -33,6 +33,13 @@ open B2R2.FrontEnd
 open B2R2.FrontEnd.BinLifter
 open B2R2.MiddleEnd.ControlFlowGraph
 
+[<AutoOpen>]
+module private BBLFactory =
+  /// How many of the last instructions that the scans parsed a factory keeps
+  /// for an architecture whose instructions parse on their own.
+  [<Literal>]
+  let RecentCacheSize = 32
+
 /// Represents how the functions of a binary have their instructions parsed and
 /// lifted, which their factories share. It lifts instructions again as a
 /// factory first lifted them, each from the counters that it recorded, so that
@@ -106,41 +113,105 @@ type internal BlockSource(hdl: BinHandle,
 /// satisfies this as each builder is owned by one thread at a time and handed
 /// over through the scheduler's message channels.
 type BBLFactory internal(source: BlockSource) =
-  let irBuilder =
-    let hdl = source.BinHandle
-    ArchSupport.createBuilder hdl.ISA hdl.RegisterFactory
+  /// Lifts the instructions, or null while the factory lifts none, as it packs
+  /// once its function is done.
+  let mutable irBuilder: ILowUIRBuilder | null = null
+
+  /// Where the counters of temporaries and labels stood as the factory let go
+  /// of the builder, from which the next one goes on, so that no two liftings
+  /// name a temporary alike.
+  let mutable counters = { TempVars = 0; Labels = 0 }
 
   (* Intel instructions can be parsed independently. Cache only the most
      recent instruction per slot, and keep the full map on other ISAs. *)
-  let cacheSize = 32
+  let cachesRecent =
+    match source.BinHandle.ISA with
+    | Intel -> true
+    | _ -> false
 
   let mutable recent = Array.empty<IInstruction | null>
 
-  let mutable parsed: Dictionary<Addr, IInstruction> | null =
-    match source.BinHandle.ISA with
-    | Intel -> null
-    | _ -> Dictionary()
+  let mutable parsed: Dictionary<Addr, IInstruction> | null = null
 
-  /// Inter-instruction (i.e., disassembly level) leaders.
-  let mutable interLeaders = LeaderSet()
+  /// The BBLs, or null while the factory is packed.
+  let mutable bblIndex: CompactBlockIndex | null = CompactBlockIndex()
+
+  /// Inter-instruction (i.e., disassembly level) leaders, or null while the
+  /// factory is packed, as its BBLs tell where they are.
+  let mutable leaderSet: LeaderSet | null = LeaderSet()
+
+  /// The CFG that holds the BBLs of the function while the factory is packed.
+  /// It stays once the factory is not, so that two threads that ask for the
+  /// BBLs at once both find them.
+  let mutable packedCFG: LowUIRCFG | null = null
+
+  /// The BBLs that the CFG has no vertex for, but that the factory keeps while
+  /// it is packed.
+  let mutable packedOthers: LowUIRBasicBlock[] = [||]
 
   /// Leaders added since the last commit, which are the only ones that can
   /// cut a BBL.
-  let newLeaders = List<Addr>()
-
-  let mutable bbls = CompactBlockIndex()
+  let mutable newLeaders: List<Addr> | null = null
 
   /// Upper bound on the byte length of every BBL. If a BBL contains an address
   /// A, the BBL must start within this many bytes before A, so commit only
   /// needs to look that far back from each new leader.
   let mutable maxBBLLen = 1UL
 
-  let cacheIndex addr = int (addr &&& uint64 (cacheSize - 1))
+  let getIRBuilder () =
+    match irBuilder with
+    | null ->
+      let hdl = source.BinHandle
+      let builder = ArchSupport.createBuilder hdl.ISA hdl.RegisterFactory
+      builder.Stream.RewindCounters(counters.TempVars, counters.Labels)
+      irBuilder <- builder
+      builder
+    | builder ->
+      builder
+
+  let getBBLs () =
+    match bblIndex with
+    | null ->
+      let index = CompactBlockIndex()
+      (* The CFG may hold a BBL whole that a scan has cut, whose parts come
+         first, as they are what the factory held. *)
+      for bbl in packedOthers do
+        index.TryAdd(bbl.Internals.PPoint, bbl) |> ignore
+      match packedCFG with
+      | null ->
+        ()
+      | cfg ->
+        for v in cfg.Vertices do
+          let bbl = v.VData.Internals
+          if bbl.IsAbstract then ()
+          else index.TryAdd(bbl.PPoint, v.VData) |> ignore
+      bblIndex <- index
+      index
+    | index ->
+      index
+
+  /// Returns the leaders. Every leader starts a BBL at the first statement of
+  /// its instruction, and every such BBL starts at a leader.
+  let getLeaders () =
+    match leaderSet with
+    | null ->
+      let leaders =
+        (getBBLs ()).Values
+        |> Seq.map _.Internals.PPoint
+        |> Seq.filter (fun pp -> pp.Position = 0)
+        |> Seq.map _.Address
+        |> Seq.toArray
+        |> LeaderSet
+      leaderSet <- leaders
+      leaders
+    | leaders ->
+      leaders
+
+  let cacheIndex addr = int (addr &&& uint64 (RecentCacheSize - 1))
 
   let lookup addr =
-    match parsed with
-    | null ->
-      let slots = recent
+    let slots = recent
+    if cachesRecent then
       if slots.Length = 0 then
         ValueNone
       else
@@ -148,21 +219,28 @@ type BBLFactory internal(source: BlockSource) =
         | null -> ValueNone
         | ins when ins.Address = addr -> ValueSome ins
         | _ -> ValueNone
-    | table ->
-      match table.TryGetValue addr with
-      | true, ins -> ValueSome ins
-      | _ -> ValueNone
+    else
+      match parsed with
+      | null ->
+        ValueNone
+      | table ->
+        match table.TryGetValue addr with
+        | true, ins -> ValueSome ins
+        | _ -> ValueNone
 
   let remember addr ins =
-    match parsed with
-    | null ->
-      if recent.Length = 0 then
-        recent <- Array.zeroCreate cacheSize
-      else
-        ()
+    if cachesRecent then
+      if recent.Length = 0 then recent <- Array.zeroCreate RecentCacheSize
+      else ()
       recent[cacheIndex addr] <- ins
-    | table ->
-      table[addr] <- ins
+    else
+      match parsed with
+      | null ->
+        let table = Dictionary<Addr, IInstruction>()
+        table[addr] <- ins
+        parsed <- table
+      | table ->
+        table[addr] <- ins
 
   let findInstruction addr =
     match lookup addr with
@@ -185,7 +263,7 @@ type BBLFactory internal(source: BlockSource) =
     match findInstruction addr with
     | Ok ins ->
       let nextAddr = addr + uint64 ins.Length
-      if ins.IsTerminator prev || interLeaders.Contains nextAddr then
+      if ins.IsTerminator prev || (getLeaders ()).Contains nextAddr then
         blocks.Add(leader, ins :: acc, insCount + 1)
         if ins.IsCall then
           Ok [||]
@@ -217,7 +295,7 @@ type BBLFactory internal(source: BlockSource) =
   /// exists a BBL at the given address, then this simply returns an empty
   /// array. When parsing fails, this function can return an error result.
   let tryParse blocks addr =
-    if interLeaders.Contains addr || isUnbackedImport addr then Ok [||]
+    if (getLeaders ()).Contains addr || isUnbackedImport addr then Ok [||]
     else parseBlock blocks [] 0 addr addr null
 
   /// Collects every block reachable from the given addresses, and answers
@@ -335,10 +413,15 @@ type BBLFactory internal(source: BlockSource) =
       []
 
   let addInterInstructionLeader addr =
-    if interLeaders.Add addr then newLeaders.Add addr else ()
+    if (getLeaders ()).Add addr then
+      match newLeaders with
+      | null -> newLeaders <- List [ addr ]
+      | leaders -> leaders.Add addr
+    else
+      ()
 
   let addBBL ppoint (bbl: LowUIRBasicBlock) =
-    if bbls.TryAdd(ppoint, bbl) then
+    if (getBBLs ()).TryAdd(ppoint, bbl) then
       maxBBLLen <- max maxBBLLen (bbl :> IAddressable).Range.Count
     else
       ()
@@ -385,6 +468,7 @@ type BBLFactory internal(source: BlockSource) =
   (* The parser prepends instructions. Record their boundaries in reverse
      order and preserve statement order within each instruction. *)
   let liftBlock leaderAddr (instrs: IInstruction list) insCount =
+    let irBuilder = getIRBuilder ()
     let stream = irBuilder.Stream
     let intoStream = source.LiftsIntoStream
     let buffer =
@@ -435,7 +519,7 @@ type BBLFactory internal(source: BlockSource) =
   /// Lifts the collected blocks in order, stopping at the first one the lifter
   /// cannot take, and answers whether all of them were lifted.
   let liftBlocks blocks =
-    irBuilder.BeginRegion()
+    (getIRBuilder ()).BeginRegion()
     Seq.forall tryLiftBlock blocks
 
   /// Collects the leaders whose BBLs may have to be cut: the new leaders and
@@ -444,10 +528,15 @@ type BBLFactory internal(source: BlockSource) =
   /// findOverlappingLeader) can sit between a BBL and the leader cutting it.
   let collectCommitCandidates () =
     let candidates = SortedSet<Addr>()
-    for addr in newLeaders do
-      let lo = addr - min addr (maxBBLLen - 1UL)
-      interLeaders.CopyRangeTo(lo, addr, candidates)
-    newLeaders.Clear()
+    match newLeaders with
+    | null ->
+      ()
+    | added ->
+      let leaders = getLeaders ()
+      for addr in added do
+        let lo = addr - min addr (maxBBLLen - 1UL)
+        leaders.CopyRangeTo(lo, addr, candidates)
+      added.Clear()
     candidates
 
   /// Finds a subsequent leader that lies on an instruction boundary within the
@@ -474,7 +563,7 @@ type BBLFactory internal(source: BlockSource) =
   let findOverlappingLeader (currentBBL: LowUIRBasicBlock) leader =
     let range = (currentBBL :> IAddressable).Range
     if leader < range.Max then
-      interLeaders.TryPick(leader + 1UL, range.Max, false, fun addr ->
+      (getLeaders ()).TryPick(leader + 1UL, range.Max, false, fun addr ->
         if currentBBL.ContainsInstructionAddress addr then Some addr
         else None)
     else
@@ -485,6 +574,7 @@ type BBLFactory internal(source: BlockSource) =
   /// checked again, as it may contain yet another leader.
   let commit () =
     let candidates = collectCommitCandidates ()
+    let bbls = getBBLs ()
     let dividedEdges = List()
     while candidates.Count <> 0 do
       let leader = candidates.Min
@@ -517,7 +607,7 @@ type BBLFactory internal(source: BlockSource) =
     BBLFactory(hdl, instrs, null)
 
   /// Returns the number of BBLs in the factory.
-  member _.Count with get() = bbls.Count
+  member _.Count with get() = (getBBLs ()).Count
 
   /// Gets how many of the instructions that the scans parsed the factory
   /// keeps.
@@ -530,23 +620,77 @@ type BBLFactory internal(source: BlockSource) =
   /// Releases the statements of every BBL in the factory, which lifting their
   /// instructions again gives back once they are asked for.
   member _.ReleaseStatements() =
-    for bbl in bbls.Values do bbl.ReleaseStatements()
+    for bbl in (getBBLs ()).Values do bbl.ReleaseStatements()
 
-  /// Forgets the instructions that the scans parsed, along with the room that
-  /// lifting them took. The BBLs keep their own instructions, and a scan
-  /// parses again those it needs.
+  /// Forgets the instructions that the scans parsed, along with the builder
+  /// that lifted them. The BBLs keep their own instructions, and a scan parses
+  /// again those it needs.
   member internal _.ReleaseInstructions() =
-    match parsed with
-    | null -> recent <- Array.empty
-    | _ -> parsed <- Dictionary()
-    irBuilder.Stream.TrimExcess()
+    recent <- Array.empty
+    parsed <- null
+    match irBuilder with
+    | null ->
+      ()
+    | builder ->
+      let stream = builder.Stream
+      counters <- { TempVars = stream.TempVarCount; Labels = stream.LabelCount }
+      irBuilder <- null
 
   /// A suspended scan may still need the parser state behind a cached
   /// instruction, for example when resuming inside a Thumb IT block.
   member internal this.ReleaseWhileWaiting() =
     let scratch = HashSet<RegisterID>()
-    for bbl in bbls.Values do bbl.ReleaseWhileWaiting scratch
+    for bbl in (getBBLs ()).Values do bbl.ReleaseWhileWaiting scratch
     if source.CanReparse then this.ReleaseInstructions() else ()
+
+  /// Finds the BBLs that the given CFG has no vertex for, which most functions
+  /// have none of, as counting tells: a scan that cuts a BBL of the CFG makes
+  /// two in its place.
+  member private _.FindOthers(cfg: LowUIRCFG) =
+    let bbls = getBBLs ()
+    let vertices = cfg.Vertices
+    let mutable count = 0
+    for v in vertices do
+      if v.VData.Internals.IsAbstract then () else count <- count + 1
+    if count = bbls.Count then
+      [||]
+    else
+      let held = HashSet<LowUIRBasicBlock>(HashIdentity.Reference)
+      for v in vertices do held.Add v.VData |> ignore
+      bbls.Values |> Seq.filter (held.Contains >> not) |> Seq.toArray
+
+  /// Packs the factory as its function, whose CFG is the given one, reports: a
+  /// scan or a lookup makes again what it needs, taking the BBLs back from the
+  /// CFG. The function may yet go on, so the factory keeps what would not come
+  /// back the same: the instructions that do not parse again, and the BBLs that
+  /// the CFG has no vertex for, such as those that a scan found past a jump
+  /// which calls a function as its tail, as the scans to come cut the code
+  /// where they start.
+  member internal this.Pack(cfg: LowUIRCFG) =
+    if source.CanReparse then this.ReleaseInstructions() else ()
+    packedOthers <- this.FindOthers cfg
+    for bbl in packedOthers do bbl.ReleaseStatements()
+    packedCFG <- cfg
+    bblIndex <- null
+    leaderSet <- null
+    newLeaders <- null
+
+  /// Lets go of what the factory still keeps since it packed, as its function
+  /// is done, but for the BBLs that the CFG has no vertex for if the given flag
+  /// tells so: gap analysis reads the code of a gap as the scans before it have
+  /// cut it.
+  member internal this.PackRest(keepsOthers) =
+    this.ReleaseInstructions()
+    if keepsOthers then
+      ()
+    else
+      packedOthers <- [||]
+      bblIndex <- null
+      leaderSet <- null
+
+  /// Takes the BBLs back from the CFG if the factory is packed, before the
+  /// building of the function goes on and changes the CFG.
+  member internal _.Unpack() = getBBLs () |> ignore
 
   /// Forgets every BBL and every leader, so that the scans that follow cut no
   /// BBL where a walk that the function has abandoned found a leader, as when
@@ -554,9 +698,11 @@ type BBLFactory internal(source: BlockSource) =
   /// reader still looking them up. The parsed instructions stay, as the same
   /// address parses to the same instruction however the BBLs are cut.
   member internal _.Reset() =
-    interLeaders <- LeaderSet()
-    newLeaders.Clear()
-    bbls <- CompactBlockIndex()
+    leaderSet <- LeaderSet()
+    newLeaders <- null
+    packedCFG <- null
+    packedOthers <- [||]
+    bblIndex <- CompactBlockIndex()
     maxBBLLen <- 1UL
 
   /// Scans all directly reachable intra-procedural BBLs from the given
@@ -600,24 +746,25 @@ type BBLFactory internal(source: BlockSource) =
   member _.PeekInstruction(addr) = peekInstruction addr
 
   /// Checks if there is a BBL at the given program point.
-  member _.Contains(ppoint: ProgramPoint) = bbls.ContainsKey ppoint
+  member _.Contains(ppoint: ProgramPoint) = (getBBLs ()).ContainsKey ppoint
 
   /// Finds an existing BBL that is located at the given program point. If there
   /// is no such BBL, then this function will return an error.
   member _.TryFind(ppoint: ProgramPoint) =
-    match bbls.TryGetValue ppoint with
+    match (getBBLs ()).TryGetValue ppoint with
     | true, bbl -> Ok bbl
     | false, _ -> Error ErrorCase.ItemNotFound
 
   /// Finds an existing BBL that is located at the given program point.
-  member _.Find(ppoint: ProgramPoint) = bbls[ppoint]
+  member _.Find(ppoint: ProgramPoint) = (getBBLs ())[ppoint]
 
   /// Finds an existing BBL that holds the instruction at the given address,
   /// which starts no farther before the address than the longest BBL is long.
   /// If there is no such BBL, then this function will return an error.
   member _.TryFindHolder(addr: Addr) =
     let lo = addr - min addr (maxBBLLen - 1UL)
-    interLeaders.TryPick(lo, addr, true, fun leader ->
+    let bbls = getBBLs ()
+    (getLeaders ()).TryPick(lo, addr, true, fun leader ->
       match bbls.TryGetValue(ProgramPoint(leader, 0)) with
       | true, bbl when bbl.ContainsInstructionAddress addr -> Some bbl
       | _ -> None)
@@ -628,7 +775,7 @@ type BBLFactory internal(source: BlockSource) =
 #if DEBUG
   /// Dumps all BBLs in the factory for debugging purposes.
   member _.DumpBBLs() =
-    bbls.Values
+    (getBBLs ()).Values
     |> Seq.iter (fun b ->
       printsn $"# {b.Internals.PPoint}"
       b.Internals.LiftedInstructions

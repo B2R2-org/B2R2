@@ -31,12 +31,90 @@ open B2R2.MiddleEnd.BinGraph
 open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.MiddleEnd.DataFlow
 
+/// Represents the channel through which the builders of functions ask the task
+/// manager. It is the same for every function, so the builders share one.
+type internal ManagerChannel<'FnCtx, 'GlCtx>
+  public(manager: Agent<TaskManagerCommand<'FnCtx, 'GlCtx>>) =
+
+  let post req = manager.Post <| JumpTable req
+  let ask req = manager.PostAndReply(fun _ ch -> JumpTable(req ch))
+
+  /// Gets the mailbox of the task manager.
+  member _.Manager with get() = manager
+
+  interface IManagerAccessible<'FnCtx, 'GlCtx> with
+    member _.StartBuilding(addr) = manager.Post <| StartBuilding addr
+
+    member _.NoteEntryMode(addr, mode) =
+      manager.Post <| NoteEntryMode(addr, mode)
+
+    member _.AddDependency(caller, callee) =
+      manager.PostAndReply(fun _ ch ->
+        AddDependency(caller, callee, ch))
+
+    member _.AddTailCallDependency(caller, callee) =
+      manager.PostAndReply(fun _ ch ->
+        AddTailCallDependency(caller, callee, ch))
+
+    member _.AddFragmentDependency(caller, entry, showsFunction) =
+      manager.PostAndReply(fun _ ch ->
+        AddFragmentDependency(caller, entry, showsFunction, ch))
+
+    member _.ProveEntry(addr) =
+      manager.PostAndReply(fun _ ch -> ProveEntry(addr, ch))
+
+    member _.GetCalleeStatus(addr) =
+      manager.PostAndReply(fun _ ch -> GetCalleeStatus(addr, ch))
+
+    member _.IsFunctionEntry(addr) =
+      manager.PostAndReply(fun _ ch -> IsFunctionEntry(addr, ch))
+
+    member _.IsKnownFunctionEntry(addr) =
+      manager.PostAndReply(fun _ ch -> IsKnownFunctionEntry(addr, ch))
+
+    member _.GetFragmentEntriesWithin(addr) =
+      manager.PostAndReply(fun _ ch -> GetFragmentEntriesWithin(addr, ch))
+
+    member _.GetExternalCalleeStatus(reference, name) =
+      manager.PostAndReply(fun _ ch ->
+        GetExternalCalleeStatus(reference, name, ch))
+
+    member _.GetNextFunctionAddress(addr) =
+      manager.PostAndReply(fun _ ch -> GetNextFunctionAddress(addr, ch))
+
+    member _.GetPreviousFunctionAddress(addr) =
+      manager.PostAndReply(fun _ ch -> GetPreviousFunctionAddress(addr, ch))
+
+    member _.GetGlobalContext accessor =
+      let mutable v = Unchecked.defaultof<_>
+      manager.PostAndReply(fun _ ch ->
+        let fn = fun glCtx -> (v <- accessor glCtx)
+        AccessGlobalContext(fn, ch))
+      v
+
+    member _.UpdateGlobalContext(updater) =
+      manager.Post <| UpdateGlobalContext updater
+
+  interface IJumpTableChannel with
+    member _.NotifyRecovery(fnAddr, jmptbl) =
+      ask (fun ch -> NotifyRecovery(fnAddr, jmptbl, ch))
+
+    member _.NotifyBogusEntry(fnAddr, tblAddr, idx) =
+      ask (fun ch -> NotifyBogusEntry(fnAddr, tblAddr, idx, ch))
+
+    member _.CancelRecovery(fnAddr, insAddr, tblAddr) =
+      post <| CancelRecovery(fnAddr, insAddr, tblAddr)
+
+    member _.ReportSuccess(fnAddr, tblAddr, idx, nextAddr, isFPTab) =
+      ask (fun ch ->
+        ReportSuccess(fnAddr, tblAddr, idx, nextAddr, isFPTab, ch))
+
 /// Represents the main builder for an internal function. This is responsible
 /// for building the function CFG while maintaining its internal state. By
 /// "internal", we mean that the function is defined within the target binary as
 /// opposed to external (library) functions.
 type internal InternalFnCFGBuilder<'FnCtx, 'GlCtx>
-  public(ctx, nextFnAddr, manager: Agent<TaskManagerCommand<'FnCtx, 'GlCtx>>) =
+  public(ctx, nextFnAddr, channel: ManagerChannel<'FnCtx, 'GlCtx>) =
 
   /// Internal builder state.
   let mutable state = Initialized
@@ -52,77 +130,6 @@ type internal InternalFnCFGBuilder<'FnCtx, 'GlCtx>
   /// for its function, while most stay the same from round to round.
   let mutable finishedFunction: Function | null = null
 
-  let managerChannel =
-    { new IManagerAccessible<'FnCtx, 'GlCtx> with
-        member _.StartBuilding(addr) = manager.Post <| StartBuilding addr
-
-        member _.NoteEntryMode(addr, mode) =
-          manager.Post <| NoteEntryMode(addr, mode)
-
-        member _.AddDependency(caller, callee) =
-          manager.PostAndReply(fun _ ch ->
-            AddDependency(caller, callee, ch))
-
-        member _.AddTailCallDependency(caller, callee) =
-          manager.PostAndReply(fun _ ch ->
-            AddTailCallDependency(caller, callee, ch))
-
-        member _.AddFragmentDependency(caller, entry, showsFunction) =
-          manager.PostAndReply(fun _ ch ->
-            AddFragmentDependency(caller, entry, showsFunction, ch))
-
-        member _.ProveEntry(addr) =
-          manager.PostAndReply(fun _ ch -> ProveEntry(addr, ch))
-
-        member _.GetCalleeStatus(addr) =
-          manager.PostAndReply(fun _ ch -> GetCalleeStatus(addr, ch))
-
-        member _.IsFunctionEntry(addr) =
-          manager.PostAndReply(fun _ ch -> IsFunctionEntry(addr, ch))
-
-        member _.IsKnownFunctionEntry(addr) =
-          manager.PostAndReply(fun _ ch -> IsKnownFunctionEntry(addr, ch))
-
-        member _.GetFragmentEntriesWithin(addr) =
-          manager.PostAndReply(fun _ ch -> GetFragmentEntriesWithin(addr, ch))
-
-        member _.GetExternalCalleeStatus(reference, name) =
-          manager.PostAndReply(fun _ ch ->
-            GetExternalCalleeStatus(reference, name, ch))
-
-        member _.GetNextFunctionAddress(addr) =
-          manager.PostAndReply(fun _ ch -> GetNextFunctionAddress(addr, ch))
-
-        member _.GetPreviousFunctionAddress(addr) =
-          manager.PostAndReply(fun _ ch -> GetPreviousFunctionAddress(addr, ch))
-
-        member _.GetGlobalContext accessor =
-          let mutable v = Unchecked.defaultof<_>
-          manager.PostAndReply(fun _ ch ->
-            let fn = fun glCtx -> (v <- accessor glCtx)
-            AccessGlobalContext(fn, ch))
-          v
-
-        member _.UpdateGlobalContext(updater) =
-          manager.Post <| UpdateGlobalContext updater }
-
-  let jumpTableChannel =
-    let post req = manager.Post <| JumpTable req
-    let ask req = manager.PostAndReply(fun _ ch -> JumpTable(req ch))
-    { new IJumpTableChannel with
-        member _.NotifyRecovery(fnAddr, jmptbl) =
-          ask (fun ch -> NotifyRecovery(fnAddr, jmptbl, ch))
-
-        member _.NotifyBogusEntry(fnAddr, tblAddr, idx) =
-          ask (fun ch -> NotifyBogusEntry(fnAddr, tblAddr, idx, ch))
-
-        member _.CancelRecovery(fnAddr, insAddr, tblAddr) =
-          post <| CancelRecovery(fnAddr, insAddr, tblAddr)
-
-        member _.ReportSuccess(fnAddr, tblAddr, idx, nextAddr, isFPTab) =
-          ask (fun ch ->
-            ReportSuccess(fnAddr, tblAddr, idx, nextAddr, isFPTab, ch)) }
-
   let rec build (strategy: ICFGBuildingStrategy<_, _>) queue =
     if (queue: CFGActionQueue).IsEmpty() then
       strategy.OnFinish ctx
@@ -137,24 +144,24 @@ type internal InternalFnCFGBuilder<'FnCtx, 'GlCtx>
       | StopAndReload -> StopAndReload
       | FailStop e -> FailStop e
 
-  do ctx.ManagerChannel <- managerChannel
+  do ctx.ManagerChannel <- channel
 
-  do ctx.JumpTableChannel <- jumpTableChannel
+  do ctx.JumpTableChannel <- channel
 
   /// Creates a builder of the function at the given entry point, with a fresh
   /// building context whose user context the given strategy creates.
-  new(hdl, exnInfo, source: BlockSource, entryPoint, manager, strategy) =
-    let name =
+  new(hdl, exnInfo, source: BlockSource, entryPoint, channel, strategy) =
+    let name: string | null =
       match BinFileOps.tryResolveName (hdl: BinHandle).File entryPoint with
       | Ok name -> name
-      | Error _ -> Addr.toFuncName entryPoint
+      | Error _ -> null
     let factory = BBLFactory source
     let strategy = strategy :> ICFGBuildingStrategy<'FnCtx, 'GlCtx>
     let fnCtx = strategy.CreateFunctionContext()
     let prio = strategy.ActionPrioritizer
     let ctx =
       CFGBuildingContext(hdl, exnInfo, entryPoint, name, factory, fnCtx, prio)
-    InternalFnCFGBuilder(ctx, None, manager)
+    InternalFnCFGBuilder(ctx, None, channel)
 
   interface ICFGBuildable<'FnCtx, 'GlCtx> with
     member _.BuilderState with get() = state
@@ -209,6 +216,7 @@ type internal InternalFnCFGBuilder<'FnCtx, 'GlCtx>
     member _.Invalidate() = state <- Invalid
 
     member _.Build strategy =
+      ctx.PrepareToBuild()
       ctx.ActionQueue.Push InitiateCFG
       build strategy ctx.ActionQueue
 

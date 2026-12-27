@@ -351,19 +351,19 @@ type internal JumpTableCoordinator<'FnCtx, 'GlCtx>
   /// as its failure tells nothing of the table. Returns true if there was
   /// such an entry.
   member _.Rollback(builder: ICFGBuildable<'FnCtx, 'GlCtx>) =
-    match builder.Context.JumpTableRecoveryStatus.TryPeek() with
-    | false, _ ->
+    match List.tryHead builder.Context.JumpTableRecoveryStatus with
+    | None ->
       false
-    | true, (tblAddr, _) when not (notes.HasNote tblAddr) ->
+    | Some(tblAddr, _) when not (notes.HasNote tblAddr) ->
       false
-    | true, (tblAddr, idx) when losesJump builder tblAddr ->
+    | Some(tblAddr, idx) when losesJump builder tblAddr ->
 #if CFGDEBUG
       dbglog ManagerTid "Rollback for jump table"
       <| $"{tblAddr:x}[{idx}] @ {builder.EntryPoint:x} is given up"
 #endif
       giveUp builder.EntryPoint tblAddr
       true
-    | true, (tblAddr, 0) ->
+    | Some(tblAddr, 0) ->
 #if CFGDEBUG
       dbglog ManagerTid "Rollback for jump table"
       <| $"{tblAddr:x}[0] @ {builder.EntryPoint:x} is a phantom"
@@ -371,7 +371,7 @@ type internal JumpTableCoordinator<'FnCtx, 'GlCtx>
       (* No entry is left, so no table starts there. *)
       notes.MarkPhantom tblAddr
       true
-    | true, (tblAddr, idx) ->
+    | Some(tblAddr, idx) ->
 #if CFGDEBUG
       dbglog ManagerTid "Rollback for jump table"
       <| $"{tblAddr:x}[{idx}] @ {builder.EntryPoint:x}"

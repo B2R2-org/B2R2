@@ -40,12 +40,17 @@ type internal LeaderSet() =
     let last = if h < 0 then ~~~h - 1 else h
     struct (first, last)
 
+  /// Creates a set of the given leaders.
+  new(leaders: Addr[]) as this =
+    LeaderSet()
+    then for addr in Array.sort leaders do this.Add addr |> ignore
+
   member _.Contains addr =
     match tree with
     | null -> items.BinarySearch addr >= 0
     | set -> set.Contains addr
 
-  member _.Add addr =
+  member _.Add(addr: Addr) =
     match tree with
     | null ->
       let i = items.BinarySearch addr

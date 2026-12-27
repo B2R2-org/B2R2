@@ -208,6 +208,20 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
       ()
     refreshNextAround (builders.IndexOfKey addr)
 
+  /// The channel to the task manager that the builders share, once the table
+  /// has made any.
+  let mutable channel: ManagerChannel<'FnCtx, 'GlCtx> | null = null
+
+  let channelTo managerMsgbox =
+    match channel with
+    | known when not (isNull known)
+                 && obj.ReferenceEquals(known.Manager, managerMsgbox) ->
+      known
+    | _ ->
+      let made = ManagerChannel managerMsgbox
+      channel <- made
+      made
+
   /// Makes a builder of the code at the given address, which the table does
   /// not hold yet.
   let newInternalBuilder managerMsgbox addr =
@@ -217,7 +231,7 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
                            exnInfo,
                            blockSourceOf mode,
                            addr,
-                           managerMsgbox,
+                           channelTo managerMsgbox,
                            strategy) :> ICFGBuildable<'FnCtx, 'GlCtx>
     builder.Context.EntryMode <- mode
     builder.Context.KnowsAllEntries <- knowsAllEntries

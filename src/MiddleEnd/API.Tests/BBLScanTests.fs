@@ -27,6 +27,7 @@ open Microsoft.VisualStudio.TestTools.UnitTesting
 open B2R2
 open B2R2.BinIR.LowUIR
 open B2R2.FrontEnd
+open B2R2.MiddleEnd.BinGraph
 open B2R2.MiddleEnd.ControlFlowAnalysis
 open B2R2.MiddleEnd.ControlFlowGraph
 
@@ -327,3 +328,45 @@ type BBLScanTests() =
     Assert.AreEqual<Stmt list>(terminators,
                                blocks |> List.map _.Internals.Terminator)
     Assert.AreEqual<bool>(false, blocks |> List.exists _.HoldsStatements)
+
+  /// Checks that a factory that packs as its function reports keeps what the
+  /// function misses if it goes on, and lets go of it once the function is
+  /// done: the BBLs that the CFG has no vertex for, and the parsed instructions
+  /// of 32-bit ARM code, as one within an IT block does not parse alike on its
+  /// own.
+  [<TestMethod>]
+  member _.``Packed factories keep what a function may go on with``() =
+    let code = ByteArray.ofHexString "feffffeafeffffea" (* b .; b . *)
+    let hdl = BinHandle.LoadRawImage(code, ISA "armv7")
+    let instrs = InstructionCollection(LinearSweepInstructionCollector hdl)
+    let factory = BBLFactory(hdl, instrs)
+    factory.ScanBBLs [| 0x0UL; 0x4UL |] |> ignore
+    let cfg = LowUIRCFG.create Mutable
+    cfg.AddVertex(factory.Find(ProgramPoint(0x0UL, 0))) |> ignore
+    factory.Pack cfg
+    Assert.AreEqual<int>(2, factory.Count)
+    Assert.AreEqual<int>(2, factory.ParsedInstructionCount)
+    factory.PackRest false
+    Assert.AreEqual<int>(1, factory.Count)
+    Assert.AreEqual<int>(0, factory.ParsedInstructionCount)
+
+  /// Checks that a factory that has packed finds the BBLs as the scans have cut
+  /// them, although the CFG still holds one whole, as gap analysis leaves the
+  /// vertices that it finds the function to reach.
+  [<TestMethod>]
+  member _.``Packed factories find blocks as the scans have cut them``() =
+    let code = ByteArray.ofHexString "9090c3" (* nop; nop; ret *)
+    let hdl = BinHandle.LoadRawImage(code, ISA "x64")
+    let instrs = InstructionCollection(LinearSweepInstructionCollector hdl)
+    let factory = BBLFactory(hdl, instrs)
+    let endOf addr = factory.Find(ProgramPoint(addr, 0)).Internals.Range.Max
+    factory.ScanBBLs [| 0x0UL |] |> ignore
+    let cfg = LowUIRCFG.create Mutable
+    cfg.AddVertex(factory.Find(ProgramPoint(0x0UL, 0))) |> ignore
+    factory.ScanBBLs [| 0x1UL |] |> ignore
+    for _ in 1 .. 2 do
+      factory.Pack cfg
+      factory.PackRest true
+      Assert.AreEqual<int>(2, factory.Count)
+      Assert.AreEqual<Addr>(0x0UL, endOf 0x0UL)
+      Assert.AreEqual<Addr>(0x2UL, endOf 0x1UL)

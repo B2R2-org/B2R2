@@ -122,7 +122,7 @@ module private CFGRecovery =
       <| $"{jmptbl.InsAddr:x}[{idx}] -> {dstAddr:x} @ {fnAddr:x}"
 #endif
       assert (if not jmptbl.IsSingleEntry then true else idx = 0)
-      ctx.JumpTableRecoveryStatus.Push(jmptbl.TableAddress, idx)
+      ctx.EnterJumpTableEntry(jmptbl.TableAddress, idx)
       recoverJumpTableEntry ctx cfgRec rules idx jmptbl dstAddr
     | EndTblRec(jmptbl, idx) ->
 #if CFGDEBUG
@@ -130,8 +130,8 @@ module private CFGRecovery =
       <| $"{jmptbl.InsAddr:x}[{idx}] @ {ctx.FunctionAddress:x}"
 #endif
       jmptbl.NumEntries <- idx + 1
-      ctx.JumpTables[jmptbl.TableAddress] <- jmptbl
-      ctx.JumpTableRecoveryStatus.Pop() |> ignore
+      ctx.SetJumpTable jmptbl
+      ctx.LeaveJumpTableEntry()
       sendJmpTblRecoverySuccess ctx rules queue jmptbl idx
     | UpdateCallEdges(calleeAddr, calleeInfo) ->
 #if CFGDEBUG
@@ -148,7 +148,7 @@ module private CFGRecovery =
          as a failed gap analysis does. *)
       assert (ctx.GapToAnalyze.IsNone)
       ctx.GapToAnalyze <- Some(addr)
-      ctx.GapBlacklist.Add addr |> ignore
+      ctx.NotesToUpdate.GapBlacklist.Add addr |> ignore
       MoveOn
     | StartGapAnalysis(addr) ->
       assert (ctx.GapToAnalyze.IsNone)

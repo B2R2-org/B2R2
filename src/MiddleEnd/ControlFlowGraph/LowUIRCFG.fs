@@ -42,6 +42,13 @@ module LowUIRCFG =
   /// Creates an empty CFG of the given implementation type.
   let create t: LowUIRCFG = GraphFactory.create t
 
+  /// Gives back the room that the given CFG has taken to grow, once it is done
+  /// growing.
+  let internal trimExcess (g: LowUIRCFG) =
+    match g with
+    | :? CompactDiGraph<LowUIRBasicBlock, CFGEdgeKind> as g -> g.TrimExcess()
+    | _ -> ()
+
   /// Collects the vertices that the given CFG reaches from the given ones
   /// through the edges whose kinds the given predicate admits.
   let private collectReached (g: LowUIRCFG) admits starts =

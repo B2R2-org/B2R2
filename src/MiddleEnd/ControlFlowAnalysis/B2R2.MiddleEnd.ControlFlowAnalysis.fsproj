@@ -18,11 +18,13 @@
     <Compile Include="IResettable.fs" />
     <Compile Include="IContextProvidable.fs" />
     <Compile Include="ILinkage.fs" />
+    <Compile Include="PackableMap.fs" />
     <Compile Include="IntraCallTable.fs" />
     <Compile Include="CFGEvaluator.fs" />
     <Compile Include="ClobberedRegisters.fs" />
     <Compile Include="IJumpTableChannel.fs" />
     <Compile Include="AddressReference.fs" />
+    <Compile Include="RecoveryNotes.fs" />
     <Compile Include="CFGBuildingContext.fs" />
     <Compile Include="Function.fs" />
     <Compile Include="IFunctionIdentifiable.fs" />

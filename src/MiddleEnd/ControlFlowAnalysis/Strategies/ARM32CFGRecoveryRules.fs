@@ -430,5 +430,5 @@ type internal ARM32CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     | [||] ->
       false
     | calls ->
-      ctx.CallsBeforeLiterals.UnionWith calls
+      ctx.NotesToUpdate.CallsBeforeLiterals.UnionWith calls
       true
