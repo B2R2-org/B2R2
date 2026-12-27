@@ -143,12 +143,12 @@ type internal InternalFnCFGBuilder<'FnCtx, 'GlCtx>
 
   /// Creates a builder of the function at the given entry point, with a fresh
   /// building context whose user context the given strategy creates.
-  new(hdl, exnInfo, parse, entryPoint, manager, irBlkOptimizer, strategy) =
+  new(hdl, exnInfo, source: BlockSource, entryPoint, manager, strategy) =
     let name =
       match BinFileOps.tryResolveName (hdl: BinHandle).File entryPoint with
       | Ok name -> name
       | Error _ -> Addr.toFuncName entryPoint
-    let factory = BBLFactory(hdl, (parse: Addr -> _), irBlkOptimizer)
+    let factory = BBLFactory source
     let strategy = strategy :> ICFGBuildingStrategy<'FnCtx, 'GlCtx>
     let fnCtx = strategy.CreateFunctionContext()
     let prio = strategy.ActionPrioritizer

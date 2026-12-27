@@ -118,11 +118,9 @@ module internal FunctionIdentificationCommon =
   /// Returns where the direct jump that ends the vertex goes, if it ends with
   /// one.
   let private tryDirectJumpTarget (v: IVertex<LowUIRBasicBlock>) =
-    match v.VData.Internals.Terminator with
-    | InterJmp(Target = Num(Value = n); Kind = InterJmpKind.Base) ->
-      Some(n.ToUInt64())
-    | _ ->
-      None
+    match v.VData.Exit with
+    | JumpsTo target -> Some target
+    | _ -> None
 
   /// Finds the direct jumps of the function that leave the span from its entry
   /// up to the given next entry, from within the span, each as the vertex

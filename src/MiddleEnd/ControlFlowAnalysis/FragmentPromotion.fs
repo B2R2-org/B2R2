@@ -147,10 +147,10 @@ type FragmentPromotion<'FnCtx, 'GlCtx>
        |> Array.exists (fun v ->
          let bbl = v.VData.Internals
          bbl.IsAbstract
-         && bbl.PPoint.Address = next
+         && bbl.BlockAddress = next
          && ctx.CFG.GetPreds v
             |> Array.exists (fun pred ->
-              ctx.RunsOnInto(pred.VData.Internals, next)))
+              ctx.RunsOnInto(pred.VData, next)))
 
   /// Returns where the range of the function or the fragment at the given
   /// entry ends, if anywhere: where the function after it starts, or, if its

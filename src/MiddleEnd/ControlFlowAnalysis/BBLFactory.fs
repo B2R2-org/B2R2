@@ -33,6 +33,70 @@ open B2R2.FrontEnd
 open B2R2.FrontEnd.BinLifter
 open B2R2.MiddleEnd.ControlFlowGraph
 
+/// Represents how the functions of a binary have their instructions parsed and
+/// lifted, which their factories share. It lifts instructions again as a
+/// factory first lifted them, each from the counters that it recorded, so that
+/// a BBL can release its statements.
+type internal BlockSource(hdl: BinHandle,
+                          parse: Addr -> Result<IInstruction, ErrorCase>,
+                          blkOptimizer: IIRBlockOptimizable | null) =
+  /// Gets the binary.
+  member _.BinHandle with get() = hdl
+
+  /// Tells whether a factory may lift instructions right into its stream, as
+  /// nothing optimizes the statements of each.
+  member _.LiftsIntoStream
+    with get() =
+#if EMULATION || HASHCONS
+      false
+#else
+      isNull blkOptimizer
+#endif
+
+  /// Tells whether the instruction at an address parses to the same one
+  /// wherever the parsing starts. A Thumb instruction may lie in an IT block,
+  /// which the parser learns of only by parsing the IT instruction first, so a
+  /// block of 32-bit ARM code keeps its instructions.
+  member _.CanReparse
+    with get() =
+      match hdl.ISA with
+      | ARM32 -> false
+      | _ -> true
+
+  /// Parses the instruction at the given address.
+  member _.Parse(addr: Addr) = parse addr
+
+  /// Optimizes the given statements of an instruction.
+  member _.Optimize(stmts: Stmt[]) =
+    match blkOptimizer with
+    | null -> stmts
+    | optimizer -> optimizer.Optimize stmts
+
+  interface ILiftingReplayable with
+    member this.CanReparse = this.CanReparse
+
+    member this.Replay(instrs, counters) =
+      let builder = ArchSupport.createBuilder hdl.ISA hdl.RegisterFactory
+      instrs
+      |> Array.mapi (fun i ins ->
+        let c = counters[i]
+        builder.BeginRegion()
+        builder.Stream.RewindCounters(c.TempVars, c.Labels)
+        builder.Stream.InstructionAddress <- ins.Address
+        ins.Translate builder |> this.Optimize)
+
+    member _.Reparse(addr, count) =
+      let instrs = Array.zeroCreate count
+      let mutable addr = addr
+      for i in 0 .. count - 1 do
+        match parse addr with
+        | Ok ins ->
+          instrs[i] <- ins
+          addr <- addr + uint64 ins.Length
+        | Error _ ->
+          Terminator.impossible ()
+      instrs
+
 /// Represents a per-function factory for basic blocks. Each BBL is memoized so
 /// that we do not create multiple BBLs for the same address. As this is a
 /// per-function structure, each different function has its own BBLFactory.
@@ -41,10 +105,10 @@ open B2R2.MiddleEnd.ControlFlowGraph
 /// with any other member; concurrent reads alone are fine. The CFG recovery
 /// satisfies this as each builder is owned by one thread at a time and handed
 /// over through the scheduler's message channels.
-type BBLFactory internal(hdl: BinHandle,
-                         parse: Addr -> Result<IInstruction, ErrorCase>,
-                         blkOptimizer: IIRBlockOptimizable | null) =
-  let irBuilder = ArchSupport.createBuilder hdl.ISA hdl.RegisterFactory
+type BBLFactory internal(source: BlockSource) =
+  let irBuilder =
+    let hdl = source.BinHandle
+    ArchSupport.createBuilder hdl.ISA hdl.RegisterFactory
 
   (* Intel instructions can be parsed independently. Cache only the most
      recent instruction per slot, and keep the full map on other ISAs. *)
@@ -53,7 +117,7 @@ type BBLFactory internal(hdl: BinHandle,
   let mutable recent = Array.empty<IInstruction | null>
 
   let mutable parsed: Dictionary<Addr, IInstruction> | null =
-    match hdl.ISA with
+    match source.BinHandle.ISA with
     | Intel -> null
     | _ -> Dictionary()
 
@@ -70,54 +134,6 @@ type BBLFactory internal(hdl: BinHandle,
   /// A, the BBL must start within this many bytes before A, so commit only
   /// needs to look that far back from each new leader.
   let mutable maxBBLLen = 1UL
-
-  let useStream =
-#if EMULATION || HASHCONS
-    false
-#else
-    isNull blkOptimizer
-#endif
-
-  let blkOptimizer =
-    if isNull blkOptimizer then
-      { new IIRBlockOptimizable with
-          member _.Optimize stmts = stmts }
-    else
-      blkOptimizer
-
-  /// Lifts instructions again as liftBlock first lifted them, each from the
-  /// counters that it recorded, so that a BBL can release its statements.
-  let replayer =
-    { new ILiftingReplayable with
-        member _.Replay(instrs, counters) =
-          let builder = ArchSupport.createBuilder hdl.ISA hdl.RegisterFactory
-          instrs
-          |> Array.mapi (fun i ins ->
-            let c = counters[i]
-            builder.BeginRegion()
-            builder.Stream.RewindCounters(c.TempVars, c.Labels)
-            builder.Stream.InstructionAddress <- ins.Address
-            ins.Translate builder |> blkOptimizer.Optimize)
-
-        (* A Thumb instruction may lie in an IT block, which the parser learns
-           of only by parsing the IT instruction first, so a block of 32-bit
-           ARM code keeps its instructions. *)
-        member _.CanReparse =
-          match hdl.ISA with
-          | ARM32 -> false
-          | _ -> true
-
-        member _.Reparse(addr, count) =
-          let instrs = Array.zeroCreate count
-          let mutable addr = addr
-          for i in 0 .. count - 1 do
-            match parse addr with
-            | Ok ins ->
-              instrs[i] <- ins
-              addr <- addr + uint64 ins.Length
-            | Error _ ->
-              Terminator.impossible ()
-          instrs }
 
   let cacheIndex addr = int (addr &&& uint64 (cacheSize - 1))
 
@@ -153,7 +169,7 @@ type BBLFactory internal(hdl: BinHandle,
     | ValueSome ins ->
       Ok ins
     | ValueNone ->
-      match parse addr with
+      match source.Parse addr with
       | Ok ins ->
         remember addr ins
         Ok ins
@@ -163,7 +179,7 @@ type BBLFactory internal(hdl: BinHandle,
   let peekInstruction addr =
     match lookup addr with
     | ValueSome ins -> Ok ins
-    | ValueNone -> parse addr
+    | ValueNone -> source.Parse addr
 
   let rec parseBlock (blocks: List<_>) acc insCount addr leader prev =
     match findInstruction addr with
@@ -190,9 +206,10 @@ type BBLFactory internal(hdl: BinHandle,
   /// linker writes. A jump there calls the import as its tail, and the CFG
   /// recovery needs no block there to tell so.
   let isUnbackedImport addr =
-    match hdl.File.ImportTable with
+    let file = source.BinHandle.File
+    match file.ImportTable with
     | Some imports when imports.IsInImportTable addr ->
-      not (hdl.File.IsAddrMappedToFile addr)
+      not (file.IsAddrMappedToFile addr)
     | _ ->
       false
 
@@ -338,7 +355,7 @@ type BBLFactory internal(hdl: BinHandle,
                                 body,
                                 map,
                                 leader,
-                                replayer,
+                                source,
                                 counts)
       addBBL pp block
     addInterInstructionLeader leader
@@ -369,8 +386,9 @@ type BBLFactory internal(hdl: BinHandle,
      order and preserve statement order within each instruction. *)
   let liftBlock leaderAddr (instrs: IInstruction list) insCount =
     let stream = irBuilder.Stream
+    let intoStream = source.LiftsIntoStream
     let buffer =
-      if useStream then stream :> ResizeArray<Stmt>
+      if intoStream then stream :> ResizeArray<Stmt>
       else ResizeArray<Stmt>()
     let originals = Array.zeroCreate insCount
     let offsets = Array.zeroCreate (insCount + 1)
@@ -382,14 +400,14 @@ type BBLFactory internal(hdl: BinHandle,
         counters[i] <-
           { TempVars = stream.TempVarCount; Labels = stream.LabelCount }
         stream.InstructionAddress <- ins.Address
-        if useStream then
+        if intoStream then
           let output = ins.TranslateToList irBuilder
           if not (obj.ReferenceEquals(output, buffer)) then
             buffer.AddRange output
           else
             ()
         else
-          buffer.AddRange(blkOptimizer.Optimize(ins.Translate irBuilder))
+          buffer.AddRange(source.Optimize(ins.Translate irBuilder))
         offsets[i] <- buffer.Count
 #if DEBUG
         let start = offsets[i + 1]
@@ -485,9 +503,14 @@ type BBLFactory internal(hdl: BinHandle,
         ()
     Ok dividedEdges
 
+  /// Creates a factory that has the instructions parsed with the given
+  /// function, sharing nothing with any other factory.
+  internal new(hdl, parse: Addr -> Result<IInstruction, _>, blkOptimizer) =
+    BBLFactory(BlockSource(hdl, parse, blkOptimizer))
+
   /// Creates a factory that takes the instructions from the given collection.
   new(hdl, instrs: InstructionCollection, blkOptimizer) =
-    BBLFactory(hdl, instrs.TryFind, blkOptimizer)
+    BBLFactory(BlockSource(hdl, instrs.TryFind, blkOptimizer))
 
   /// Creates a factory that lifts basic blocks without optimizing their IR.
   new(hdl: BinHandle, instrs: InstructionCollection) =
@@ -523,7 +546,7 @@ type BBLFactory internal(hdl: BinHandle,
   member internal this.ReleaseWhileWaiting() =
     let scratch = HashSet<RegisterID>()
     for bbl in bbls.Values do bbl.ReleaseWhileWaiting scratch
-    if replayer.CanReparse then this.ReleaseInstructions() else ()
+    if source.CanReparse then this.ReleaseInstructions() else ()
 
   /// Forgets every BBL and every leader, so that the scans that follow cut no
   /// BBL where a walk that the function has abandoned found a leader, as when

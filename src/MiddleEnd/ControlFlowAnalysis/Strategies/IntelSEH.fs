@@ -255,7 +255,7 @@ module internal IntelSEH =
   let private visitPred records (levels: HashSet<_>) (work: Stack<_>) v e =
     match (e: Edge<LowUIRBasicBlock, CFGEdgeKind>).Label with
     | ExceptionFallThroughEdge ->
-      let addr = (v: IVertex<LowUIRBasicBlock>).VData.Internals.PPoint.Address
+      let addr = (v: IVertex<LowUIRBasicBlock>).VData.Internals.BlockAddress
       levels.Add(levelEntering records addr) |> ignore
     | kind when CFGEdgeKind.isRuntimeCallback kind ->
       ()

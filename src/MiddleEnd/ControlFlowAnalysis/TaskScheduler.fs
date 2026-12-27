@@ -64,7 +64,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   /// manager reads again and again while the function stays the same: its
   /// builder forgets them as a worker builds it, as it reports, and as it
   /// starts over, while a builder that no worker builds keeps its code.
-  let tailCallsCache = Dictionary<Addr, (Addr * ILowUIRBasicBlock[])[]>()
+  let tailCallsCache = Dictionary<Addr, (Addr * LowUIRBasicBlock[])[]>()
 
   /// The requests that wait for each builder to stop building, by its entry
   /// point. Another builder posts one when it wants to update the status of
@@ -342,19 +342,20 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     let cfg = ctx.CFG
     let blocks =
       cfg.Vertices
-      |> Array.map (fun v -> v.VData.Internals)
-      |> Array.filter (fun bbl -> not bbl.IsAbstract)
+      |> Array.map _.VData
+      |> Array.filter (fun bbl -> not bbl.Internals.IsAbstract)
+    let endsAt addr (bbl: LowUIRBasicBlock) =
+      bbl.Internals.LastInstruction.Address = addr
     let blocksEndingAt (callSite: CallSite) =
-      let addr = callSite.CallSiteAddress
-      blocks |> Array.filter (fun bbl -> bbl.LastInstruction.Address = addr)
+      blocks |> Array.filter (endsAt callSite.CallSiteAddress)
     let made =
       cfg.Vertices
       |> Array.filter (fun v ->
         v.VData.Internals.IsAbstract
         && cfg.GetPredEdges v |> Array.exists (fun e -> e.Label = TailCallEdge))
       |> Array.map (fun v ->
-        let preds = cfg.GetPreds v |> Array.map _.VData.Internals
-        v.VData.Internals.PPoint.Address, preds)
+        let preds = cfg.GetPreds v |> Array.map _.VData
+        v.VData.Internals.BlockAddress, preds)
     let pending =
       ctx.PendingCallActions
       |> Seq.collect (fun (KeyValue(callee, actions)) ->

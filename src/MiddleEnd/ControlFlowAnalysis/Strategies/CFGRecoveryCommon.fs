@@ -149,11 +149,12 @@ module internal CFGRecoveryCommon =
     cfgRec.OnAddVertex(ctx, v)
     if isDuringGapAnalysis ctx then ctx.GapAnalysisVertices.Add(pp) |> ignore
     else ()
-    (* The block outlives a rebuild, so it drops what an earlier build set. *)
+    (* The block outlives a vertex, so it drops what an earlier one set. *)
     bbl.DominatingJumpTableEntry <-
       match ctx.JumpTableRecoveryStatus.TryPeek() with
       | true, status -> Some status
       | false, _ -> None
+    bbl.IsVisited <- false
     v
 
   let makeAbsVertex ctx (cfgRec: ICFGRecovery<_, _>) csAddr calleeOpt abs =
@@ -218,7 +219,7 @@ module internal CFGRecoveryCommon =
       cfgRec.OnRemoveVertex(ctx, v)
       ctx.CFG.RemoveVertex(v)
       ctx.Vertices.Remove(ppoint) |> ignore
-      ctx.VisitedPPoints.Remove(ppoint) |> ignore
+      v.VData.IsVisited <- false
       preds, succs
     | false, _ ->
       [||], [||]
@@ -871,10 +872,11 @@ module internal CFGRecoveryCommon =
     let mutable result = MoveOn
     while queue.Count > 0 && result = MoveOn do
       let ppoint = queue.Dequeue()
-      if not <| (ctx: CFGBuildingContext<_, _>).VisitedPPoints.Add ppoint then
+      let srcVertex = getVertex ctx cfgRec ppoint
+      if srcVertex.VData.IsVisited then
         ()
       else
-        let srcVertex = getVertex ctx cfgRec ppoint
+        srcVertex.VData.IsVisited <- true
         connectFaultHandlers ctx cfgRec rules srcVertex
         let srcBBL = srcVertex.VData
         let srcData = srcBBL :> ILowUIRBasicBlock
@@ -1629,7 +1631,7 @@ module internal CFGRecoveryCommon =
   /// only run that code again, so an entry past the first that sends the jump
   /// there lies past the table.
   let isOwnDispatchBase (srcVertex: IVertex<LowUIRBasicBlock>) jmptbl dstAddr =
-    let blkAddr = srcVertex.VData.Internals.PPoint.Address
+    let blkAddr = srcVertex.VData.Internals.BlockAddress
     dstAddr = (jmptbl: JmpTableInfo).JumpBase
     && blkAddr < dstAddr && dstAddr < jmptbl.InsAddr
 
@@ -1899,7 +1901,7 @@ module internal CFGRecoveryCommon =
   /// Finds the blocks of the function that start before the given block and
   /// run into it.
   let findBlocksRunningInto ctx (v: IVertex<LowUIRBasicBlock>) =
-    let addr = v.VData.Internals.PPoint.Address
+    let addr = v.VData.Internals.BlockAddress
     (ctx: CFGBuildingContext<_, _>).CFG.Vertices
     |> Array.filter (fun u ->
       let blk = u.VData.Internals
@@ -1948,7 +1950,7 @@ module internal CFGRecoveryCommon =
   /// jumps to it. Built again, the function calls that one as its tail there,
   /// which tells nothing wrong of the entry.
   let firstLeadsToFunction ctx (v: IVertex<LowUIRBasicBlock>) entry =
-    isOtherFunctionEntry ctx v.VData.Internals.PPoint.Address
+    isOtherFunctionEntry ctx v.VData.Internals.BlockAddress
     && (ctx: CFGBuildingContext<_, _>).EntriesPastBoundary.Add entry
 
   /// Finalizes the recovery, unless the function runs into the next one
@@ -1969,7 +1971,7 @@ module internal CFGRecoveryCommon =
     | Some v ->
       let v = blameOverlap ctx v
 #if CFGDEBUG
-      let addr = v.VData.Internals.PPoint.Address
+      let addr = v.VData.Internals.BlockAddress
       dbglog ctx.ThreadID "OnFinish"
       <| $"Found overlap at {addr:x} @ {ctx.FunctionAddress}"
 #endif
@@ -2026,7 +2028,7 @@ module internal CFGRecoveryCommon =
     ctx.CFG.GetSuccEdges v
     |> Array.exists (fun e ->
       (e.Label = InterJmpEdge || e.Label = InterCJmpTrueEdge)
-      && e.Second.VData.Internals.PPoint.Address = target)
+      && e.Second.VData.Internals.BlockAddress = target)
 
   /// Checks if the building left out the code at the given address, which the
   /// jump that ends the given vertex leads to, as it lies past where the next
@@ -2042,12 +2044,12 @@ module internal CFGRecoveryCommon =
   /// if it names none.
   let tryFindJumpTarget rules ctx (v: IVertex<LowUIRBasicBlock>) =
     let bbl = v.VData.Internals
-    match bbl.Terminator with
-    | InterJmp(Target = Num(Value = n); Kind = InterJmpKind.Base) ->
-      Some(n.ToUInt64())
-    | InterJmp(Kind = InterJmpKind.Base) when not bbl.LastInstruction.IsRET ->
+    match v.VData.Exit with
+    | JumpsTo target ->
+      Some target
+    | JumpsSomewhere when not bbl.LastInstruction.IsRET ->
       (rules: ICFGRecoveryRules<_, _>).TryResolveIndirectJump(ctx, v)
-    | InterCJmp _ ->
+    | JumpsOnCondition ->
       match bbl.LastInstruction.DirectBranchTarget() with
       | true, target -> Some target
       | false, _ -> None
@@ -2165,7 +2167,7 @@ module internal CFGRecoveryCommon =
   let findPieces rules ctx fill (blocks: IVertex<LowUIRBasicBlock>[]) =
     blocks
     |> Array.fold (fun pieces v ->
-      let start = v.VData.Internals.PPoint.Address
+      let start = v.VData.Internals.BlockAddress
       let codeEnd = codeEndOf v
       match pieces with
       | (lo, hi) :: rest when start <= skipFill rules ctx fill start hi ->
@@ -2189,7 +2191,7 @@ module internal CFGRecoveryCommon =
       elif addr >= ctx.FunctionAddress && addr < limit then within.Add v
       else outOfRange.Add(AddrRange.create addr (codeEndOf v - 1UL))
     within.Sort(fun v w ->
-      compare v.VData.Internals.PPoint.Address w.VData.Internals.PPoint.Address)
+      compare v.VData.Internals.BlockAddress w.VData.Internals.BlockAddress)
     struct (within.ToArray(), outOfRange.ToArray())
 
   /// Measures the code of the function of the given context as it has been
@@ -2949,7 +2951,7 @@ module internal CFGRecoveryCommon =
   /// a no-return function.
   let recoverNoReturnFallThroughEdge (ctx: CFGBuildingContext<_, _>) v =
     let g = ctx.CFG
-    let addr = (v: IVertex<LowUIRBasicBlock>).VData.Internals.PPoint.Address
+    let addr = (v: IVertex<LowUIRBasicBlock>).VData.Internals.BlockAddress
     let succOfMaybePred =
       ctx.TryFindBlockBeforeGap addr
       |> Option.bind (fun pred -> Array.tryExactlyOne <| g.GetSuccs pred)

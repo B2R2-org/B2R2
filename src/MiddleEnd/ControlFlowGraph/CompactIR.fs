@@ -31,6 +31,9 @@ open B2R2.BinIR.LowUIR
 /// so adjacent offsets delimit even an instruction that produced no IR.
 [<Sealed>]
 type CompactIR internal(statements: Stmt[], offsets: int[]) =
+  /// Represents the snapshot of a block without any instruction.
+  static member val internal Empty = CompactIR([||], [| 0 |])
+
   /// Number of instructions, including those with no statements.
   member _.InstructionCount = offsets.Length - 1
 

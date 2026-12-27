@@ -210,7 +210,9 @@ module private EVMCFGRecovery =
 
   let reanalyzeVertex (ctx: CFGBuildingContext<_, _>) srcV =
     let srcPP = (srcV: IVertex<LowUIRBasicBlock>).VData.Internals.PPoint
-    ctx.VisitedPPoints.Remove srcPP |> ignore
+    match ctx.Vertices.TryGetValue srcPP with
+    | true, v -> v.VData.IsVisited <- false
+    | false, _ -> ()
     pushAction ctx <| ExpandCFG [ srcPP ]
 
   let removeAndReanalyze (ctx: CFGBuildingContext<_, _>) cfgRec srcV newEP =
@@ -843,9 +845,8 @@ module private EVMCFGRecovery =
     | false, _ ->
       MoveOn
     | true, v when userCtx.ResumableVertices.Remove v ->
-      match ctx.VisitedPPoints.Remove pp with
-      | true -> ()
-      | false -> Terminator.impossible ()
+      if v.VData.IsVisited then v.VData.IsVisited <- false
+      else Terminator.impossible ()
       pushAction ctx callbackAction
       MoveOn
     | true, v when not <| userCtx.PostponedVertices.Contains v ->

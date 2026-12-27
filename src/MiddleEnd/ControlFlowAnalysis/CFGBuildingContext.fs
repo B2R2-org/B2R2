@@ -171,8 +171,6 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
 
   let callers = HashSet<Addr>()
 
-  let visitedPPoints = HashSet<ProgramPoint>()
-
   let actionQueue = CFGActionQueue prioritizer
 
   let pendingCallActions = Dictionary<Addr, List<CFGAction>>()
@@ -428,10 +426,6 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   /// Set of callers of this function.
   member _.Callers with get() = callers
 
-  /// The set of visited BBL program points. This is to prevent visiting the
-  /// same basic block multiple times when constructing the CFG.
-  member internal _.VisitedPPoints with get() = visitedPPoints
-
   /// The action queue for the CFG building process.
   member internal _.ActionQueue with get() = actionQueue
 
@@ -546,12 +540,12 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   /// Checks if the given block runs on into the code at the given address: it
   /// ends right before the address, with no jump that goes nowhere else, as
   /// code that jumps there goes to what starts at the address on purpose.
-  member internal _.RunsOnInto(blk: ILowUIRBasicBlock, addr) =
-    not blk.IsAbstract
-    && blk.Range.Max + 1UL = addr
-    && (match blk.Terminator with
-        | BinIR.LowUIR.InterJmp _ -> false
-        | _ -> true)
+  member internal _.RunsOnInto(blk: LowUIRBasicBlock, addr) =
+    not blk.Internals.IsAbstract
+    && blk.Internals.Range.Max + 1UL = addr
+    && (match blk.Exit with
+        | RunsOn | JumpsOnCondition -> true
+        | JumpsTo _ | JumpsSomewhere | Leaves -> false)
 
   /// Returns the ways that the function goes on into fragments, making them
   /// for the first one to be noted.
@@ -629,7 +623,6 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     this.GapAnalysisVertices.Clear()
     this.IntraCallTable.Reset()
     this.Callers.Clear()
-    this.VisitedPPoints.Clear()
     this.ActionQueue.Clear()
     this.PendingCallActions.Clear()
     this.CallerVertices.Clear()

@@ -125,7 +125,7 @@ module internal ExitEvaluation =
       false
     | _ ->
 #if CFGDEBUG
-      let blkAddr = v.VData.Internals.PPoint.Address
+      let blkAddr = v.VData.Internals.BlockAddress
       let fnAddr = ctx.FunctionAddress
       dbglog ctx.ThreadID "ExitEvaluation"
       <| $"[*] Undecidable return: {blkAddr:x} @ {fnAddr}"

@@ -374,7 +374,7 @@ type ARM32FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     let args = if readsArgs then argsAtEntry else Map.empty
     for root in cfg.Roots do
       let regs =
-        if root.VData.Internals.PPoint.Address = fn.EntryPoint then args
+        if root.VData.Internals.BlockAddress = fn.EntryPoint then args
         else Map.empty
       knownsAt[root] <- { Registers = regs; Temps = Map.empty }
       work.Enqueue root
@@ -609,12 +609,9 @@ type ARM32FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// Returns where the direct jump that ends the given vertex goes, if the
   /// recovery followed it within its function.
   let tryFollowedTarget cfg (v: IVertex<LowUIRBasicBlock>) =
-    match v.VData.Internals.Terminator with
-    | InterJmp(Target = Num(Value = n); Kind = InterJmpKind.Base)
-      when isFollowedWithin cfg v ->
-      Some(n.ToUInt64())
-    | _ ->
-      None
+    match v.VData.Exit with
+    | JumpsTo target when isFollowedWithin cfg v -> Some target
+    | _ -> None
 
   /// Returns where the given instruction jumps to in the form that Identify
   /// gives, with the lowest bit set for Thumb, as a direct jump stays in its

@@ -80,12 +80,16 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
       | Ok _ -> Error ErrorCase.ParsingFailure
       | Error e -> Error e
 
-  let armParser = lazy newParser ARM32Mode.ARM
+  let newBlockSource mode = BlockSource(hdl, newParser mode, irBlkOptimizer)
 
-  let thumbParser = lazy newParser ARM32Mode.Thumb
+  let armSource = lazy newBlockSource ARM32Mode.ARM
 
-  let parserOf mode =
-    if mode = ARM32Mode.Thumb then thumbParser.Value else armParser.Value
+  let thumbSource = lazy newBlockSource ARM32Mode.Thumb
+
+  /// Returns where the functions that start in the given instruction set have
+  /// their instructions parsed and lifted.
+  let blockSourceOf mode =
+    if mode = ARM32Mode.Thumb then thumbSource.Value else armSource.Value
 
   /// The collection of the instructions in the instruction set that functions
   /// start in when nothing says otherwise, which the recovery does not use.
@@ -211,10 +215,9 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
     let builder =
       InternalFnCFGBuilder(hdl,
                            exnInfo,
-                           parserOf mode,
+                           blockSourceOf mode,
                            addr,
                            managerMsgbox,
-                           irBlkOptimizer,
                            strategy) :> ICFGBuildable<'FnCtx, 'GlCtx>
     builder.Context.EntryMode <- mode
     builder.Context.KnowsAllEntries <- knowsAllEntries

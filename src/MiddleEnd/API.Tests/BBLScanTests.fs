@@ -249,18 +249,20 @@ type BBLScanTests() =
       Assert.AreEqual<bool>(true, leaders.Contains(uint64 i * 2UL))
 
   [<TestMethod>]
-  member _.``Replay Counters Round Trip At Packing Boundaries``() =
-    let replayer =
-      { new ILiftingReplayable with
-          member _.CanReparse = false
-          member _.Reparse(_, _) = failwith "Unexpected parse"
-          member _.Replay(_, _) = failwith "Unexpected lift" }
+  member _.``Lifting counters round trip at packing boundaries``() =
     let counter temp labels = { TempVars = temp; Labels = labels }
-    let check packed counters =
-      let replay = Replay.Create(0UL, 1, replayer, counters)
-      Assert.AreEqual<bool>(packed, isNull replay.Wide)
-      Assert.AreEqual<int>(counters.Length, replay.Count)
-      CollectionAssert.AreEqual(counters, replay.Counters)
+    let check isPacked (counters: LiftingCounters[]) =
+      let packed = PackedCounters.pack counters
+      Assert.AreEqual<bool>(isPacked, (packed <> 0UL))
+      if isPacked then
+        let baseTemp = counters[counters.Length - 1].TempVars
+        Assert.AreEqual<int>(counters.Length, PackedCounters.count packed)
+        CollectionAssert.AreEqual(counters,
+                                  PackedCounters.unpack packed baseTemp)
+      else
+        ()
+      let encoded = PackedCounters.encode counters
+      CollectionAssert.AreEqual(counters, PackedCounters.decode encoded)
     check true [| counter 123 0 |]
     check true (Array.init 12 (fun i -> counter (200 - i * 15) 65535))
     check false (Array.create 13 (counter 0 0))
@@ -268,6 +270,7 @@ type BBLScanTests() =
     check false [| counter 1 1; counter 1 0 |]
     check false [| counter 16 0; counter 0 0 |]
     check false [| counter 0 0; counter 1 0 |]
+    check false [| counter 100000 70000; counter 99000 3; counter 7 3 |]
 
   [<TestMethod>]
   member _.``Waiting blocks report register writes without lifting again``() =
@@ -294,3 +297,33 @@ type BBLScanTests() =
     block.ReleaseStatements()
     check ()
     Assert.AreEqual<bool>(true, block.HoldsStatements)
+
+  /// Checks that a block tells how it ends without lifting its instructions
+  /// again once it has released them, as the recovery asks every block of
+  /// every function that is done, and that it still gives its terminator.
+  [<TestMethod>]
+  member _.``Released blocks tell how they end without lifting again``() =
+    let code =
+      [ "85c0" (* 0x00: test eax,eax *)
+        "7404" (* je 0x08 *)
+        "90" (* 0x04: nop *)
+        "eb01" (* jmp 0x08 *)
+        "90" (* nop *)
+        "ffe0" (* 0x08: jmp rax *)
+        "c3" ] (* 0x0a: ret *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let hdl = BinHandle.LoadRawImage(bytes, ISA "x64")
+    let instrs = InstructionCollection(LinearSweepInstructionCollector hdl)
+    let factory = BBLFactory(hdl, instrs)
+    factory.ScanBBLs [| 0x0UL; 0xaUL |] |> ignore
+    let blocks =
+      [ 0x0UL; 0x4UL; 0x8UL; 0xaUL ]
+      |> List.map (fun addr -> factory.Find(ProgramPoint(addr, 0)))
+    let expected = [ JumpsOnCondition; JumpsTo 0x8UL; JumpsSomewhere; Leaves ]
+    let terminators = blocks |> List.map _.Internals.Terminator
+    Assert.AreEqual<BlockExit list>(expected, blocks |> List.map _.Exit)
+    factory.ReleaseStatements()
+    Assert.AreEqual<BlockExit list>(expected, blocks |> List.map _.Exit)
+    Assert.AreEqual<Stmt list>(terminators,
+                               blocks |> List.map _.Internals.Terminator)
+    Assert.AreEqual<bool>(false, blocks |> List.exists _.HoldsStatements)
