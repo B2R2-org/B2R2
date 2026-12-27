@@ -165,6 +165,7 @@ module private CFGRecovery =
     | EndGapAnalysis ->
       assert (ctx.GapToAnalyze.IsSome)
       ctx.GapToAnalyze <- None
+      startNextGapAnalysis ctx queue
       MoveOn
 
 /// Represents a base strategy for building a CFG.

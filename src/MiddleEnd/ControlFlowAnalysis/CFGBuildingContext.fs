@@ -1009,6 +1009,18 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     | None ->
       []
 
+  /// Finds where the first gap of the function starts that is worth analyzing,
+  /// if any, among those that AnalyzeGap finds up to the given end. Only a
+  /// function with a jump table has one, as its table may reach code that
+  /// nothing else leads to.
+  member internal this.TryFindGap(gapEnd) =
+    if this.JumpTables.Count = 0 then
+      None
+    else
+      this.AnalyzeGap gapEnd
+      |> List.map (fun gap -> gap.Min)
+      |> List.tryFind (not << this.GapBlacklist.Contains)
+
   /// Finds the block that the gap at the given address starts right past, if
   /// a block rather than a jump table does: the one that takes up the address
   /// before the gap, delay slot and all, as AnalyzeGap counts it.

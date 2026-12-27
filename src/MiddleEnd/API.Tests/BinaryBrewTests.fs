@@ -1836,6 +1836,57 @@ type BinaryBrewTests() =
     let blocks = blocksOfPickWithTable "b80b000000c3" "31c0c3cc"
     Assert.AreEqual<bool>(true, List.contains 0x20133cUL blocks)
 
+  /// Checks that a function goes through all of its gaps before it finishes,
+  /// as finishing goes through all of its code, however many gaps it has: once
+  /// as it is first built, and once more after its last gap.
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``BinaryBrew finishes a function once for all of its gaps``() =
+    let bytes = readZippedBinary "elf_x64_jmptbl"
+    let table = "b6100000bc100000" (* the cases less 0x20025c *)
+    let code =
+      [ "89f8" (* 0x00: pick: mov eax,edi *)
+        "488d0d53efffff" (* lea rcx,[rip-0x10ad], 0x20025c *)
+        "48630481" (* movsxd rax,[rcx+rax*4] *)
+        "4801c8" (* add rax,rcx *)
+        "ffe0" (* jmp rax *)
+        "b801000000c3" (* 0x12: mov eax,1; ret *)
+        "b802000000c3" (* 0x18: mov eax,2; ret *)
+        "31c0c3" (* 0x1e: xor eax,eax; ret *)
+        "31c9c3" (* 0x21: xor ecx,ecx; ret *)
+        "31d2c3" (* 0x24: xor edx,edx; ret *)
+        String.replicate 25 "cc" ] (* int3, up to next *)
+    (ByteArray.ofHexString(String.replicate 3 table)).CopyTo(bytes, 0x25c)
+    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x300)
+    let finishes = ref 0
+    let noret = CondAwareNoretAnalysis() :> ICFGAnalysis<unit -> unit>
+    let counting =
+      { new ICFGAnalysis<unit -> unit> with
+          member _.Unwrap env =
+            let analyze = noret.Unwrap env
+            fun () ->
+              if env.Context.FunctionAddress <> 0x201300UL then ()
+              else finishes.Value <- finishes.Value + 1
+              analyze () }
+    let strategy =
+      CFGRecovery(FunctionSummarizer(),
+                  JmpTableAnalysis None,
+                  SRetAnalysis(),
+                  SyscallAnalysis(),
+                  counting,
+                  CFGRecoveryOptions.Default)
+    let hdl = BinHandle.LoadFileBytes(bytes, ISA "x64")
+    let fns = BinaryBrew(hdl, ExceptionInfo hdl, strategy).Functions
+    let starts =
+      fns[0x201300UL].CFG.Vertices
+      |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+      |> Array.map (fun v -> v.VData.Internals.BlockAddress)
+      |> Array.sort
+    let gaps = [| 0x20131eUL; 0x201321UL; 0x201324UL |]
+    let expected = Array.append [| 0x201300UL; 0x201312UL; 0x201318UL |] gaps
+    CollectionAssert.AreEqual(expected, starts)
+    Assert.AreEqual<int>(2, finishes.Value)
+
   [<TestMethod>]
   [<Timeout(10000)>]
   member _.``BinaryBrew analyzes the gaps of a function found to return``() =

@@ -2945,6 +2945,26 @@ module internal CFGRecoveryCommon =
     v.VData.Internals.IsAbstract &&
     v.VData.Internals.AbstractContent.ReturningStatus = NoRet
 
+  /// Goes on with the next gap of the function that is worth analyzing, if any,
+  /// once the code of the last one is built. The function finishes only after
+  /// the last gap, as finishing it goes through all of its code, while a big
+  /// function may have thousands of gaps, and what it would tell in between,
+  /// the next gap changes. The gaps end where the first fragment within the
+  /// range of the function starts, as code there is what another function
+  /// jumps to, rather than code that only a table of this function may reach,
+  /// or else where the next function starts.
+  let startNextGapAnalysis (ctx: CFGBuildingContext<_, _>) queue =
+    let gapEnd =
+      match ctx.ManagerChannel.GetFragmentEntriesWithin ctx.FunctionAddress with
+      | [||] -> ctx.ManagerChannel.GetNextFunctionAddress ctx.FunctionAddress
+      | entries -> Some entries[0]
+    match ctx.TryFindGap gapEnd with
+    | Some gap ->
+      (queue: CFGActionQueue).Push(StartGapAnalysis gap)
+      queue.Push EndGapAnalysis
+    | None ->
+      ()
+
   /// Tries to fill a no-return fall-through edge if applicable. This recovers a
   /// fall-through edge from an abstract no-return vertex to the next vertex,
   /// which may be missing due to our precise analysis of no-return functions

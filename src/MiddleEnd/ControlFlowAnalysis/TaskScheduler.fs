@@ -833,27 +833,9 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     | [||] -> next
     | entries -> Some entries[0]
 
-  /// Finds the first gap of the function that is worth analyzing, if any. Only
-  /// a function with a jump table has one, as its table may reach code that
-  /// nothing else leads to.
+  /// Finds the first gap of the function that is worth analyzing, if any.
   let tryFindGap (builder: ICFGBuildable<_, _>) =
-    if builder.Context.JumpTables.Count > 0 then
-      let gaps = builder.Context.AnalyzeGap(findGapEnd builder)
-#if CFGDEBUG
-      if List.isEmpty gaps then
-        dbglog ManagerTid "Gap" $"none @ {builder.EntryPoint:x}"
-      else
-        gaps
-        |> List.iter (fun gap ->
-          dbglog ManagerTid "Gap" $"{gap} @ {builder.EntryPoint:x}")
-#endif
-      gaps
-      |> List.map (fun range -> range.Min)
-      |> List.filter (not << builder.Context.GapBlacklist.Contains)
-      |> List.sort
-      |> List.tryHead
-    else
-      None
+    builder.Context.TryFindGap(findGapEnd builder)
 
   /// Reopens a function that finished while gap analysis waited to analyze its
   /// first gap, telling whether it has one.
