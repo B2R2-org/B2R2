@@ -107,6 +107,26 @@ type FunctionSummaryTests() =
     for g in groups do
       for stmt in g do Assert.AreSame(g[0], stmt)
 
+  /// Checks that a return that disagrees with the others, as the bytes in the
+  /// middle of an instruction may make one, does not tell how many bytes the
+  /// function pops, wherever it lies.
+  [<TestMethod>]
+  member _.``Most returns tell how many bytes a function pops``() =
+    let popped returns =
+      let code =
+        [ "85c0" (* 0x00: test eax,eax *)
+          "7407" (* je 0x0b *)
+          "85c9" (* test ecx,ecx *)
+          "7406" (* je 0x0e *) ]
+        @ returns (* at 0x08, 0x0b, and 0x0e *)
+      let bytes = code |> String.concat "" |> ByteArray.ofHexString
+      let brew = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x86"))
+      brew.Builders[0x0UL].Context.UnwindingBytes
+    let common, odd = "c20800" (* ret 8 *), "c20f47" (* ret 0x470f *)
+    Assert.AreEqual<int>(8, popped [ common; common; odd ])
+    Assert.AreEqual<int>(8, popped [ common; odd; common ])
+    Assert.AreEqual<int>(8, popped [ odd; common; common ])
+
   [<TestMethod>]
   member _.``A call on ARM leaves the stack pointer where it was``() =
     (* BL leaves the return address in LR rather than on the stack, so the

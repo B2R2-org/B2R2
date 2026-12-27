@@ -44,6 +44,20 @@ type FunctionSummarizer<'FnCtx, 'GlCtx>() =
     | true, v -> int v
     | false, _ -> 0
 
+  /// Picks the amount that most of the given ones agree on, the least one if as
+  /// many agree on another, or zero if there is none.
+  let pickMostCommon amounts =
+    match amounts with
+    | [||] ->
+      0
+    | [| amount |] ->
+      amount
+    | _ ->
+      amounts
+      |> Array.countBy id
+      |> Array.minBy (fun (amount, count) -> struct (-count, amount))
+      |> fst
+
   let intReturnValueDef (hdl: BinHandle) =
     let retReg =
       hdl.Conventions.Calling.IntReturnRegister
@@ -290,27 +304,18 @@ type FunctionSummarizer<'FnCtx, 'GlCtx>() =
     -> Rundown<LowUIR.Stmt>
 
   /// Computes how many bytes are unwound in a simplistic way, assuming that
-  /// "ret NN" instructions are used.
+  /// "ret NN" instructions are used. They may disagree, as a bogus one does
+  /// that the bytes in the middle of an instruction make, so this takes what
+  /// most of them tell, whichever order the CFG gives them in.
   default _.ComputeUnwindingAmount ctx =
-    let mutable amount = 0
-    let exits = LowUIRCFG.findOwnExits ctx.CFG
-    let reachableExits =
-      exits
-      |> Seq.filter (fun v ->
-        not <| ctx.GapAnalysisVertices.Contains v.VData.Internals.PPoint)
-    for exitV in reachableExits do
-      let vData = exitV.VData :> ILowUIRBasicBlock
-      if vData.IsAbstract then
-        ()
-      else
-        let ins = vData.LastInstruction
-        if ins.IsRET then
-          let newAmount = retrieveStackAdjustment ins
-          assert (amount <= newAmount) (* bad case *)
-          amount <- newAmount
-        else
-          ()
-    amount
+    LowUIRCFG.findOwnExits ctx.CFG
+    |> Array.choose (fun v ->
+      let blk = v.VData.Internals
+      if blk.IsAbstract || ctx.GapAnalysisVertices.Contains blk.PPoint then None
+      elif blk.LastInstruction.IsRET then Some blk.LastInstruction
+      else None)
+    |> Array.map retrieveStackAdjustment
+    |> pickMostCommon
 
   /// Simply over-approximates the function semantics. Particularly, we are
   /// interested in several well-known "getpc" functions for x86.
