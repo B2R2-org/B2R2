@@ -519,6 +519,21 @@ module internal IntelCode =
         false
     check 0 addr
 
+  /// Tells whether the given instruction pushes a register that a function has
+  /// to preserve.
+  let private pushesPreserved (hdl: BinHandle) (ins: Instruction) =
+    match ins.Opcode, ins.Operands with
+    | Opcode.PUSH, OneOperand(OprReg r) -> isPreserved hdl (Register.toRegID r)
+    | _ -> false
+
+  /// Tells whether the instruction at the given address saves a register for
+  /// the caller of a function, as a function does first that uses one: it
+  /// pushes a register that a function has to preserve.
+  let savesRegister hdl (lu: LiftingUnit) addr =
+    match lu.TryParseInstruction(addr: Addr) with
+    | Ok ins -> pushesPreserved hdl (ins :?> Instruction)
+    | Error _ -> false
+
   /// Tells whether the instruction at the given address readies the frame of a
   /// function: it pushes a register that a function has to preserve, or moves
   /// the stack pointer down.
@@ -528,15 +543,13 @@ module internal IntelCode =
     | Ok ins ->
       let ins = ins :?> Instruction
       match ins.Opcode, ins.Operands with
-      | Opcode.PUSH, OneOperand(OprReg r) ->
-        isPreserved hdl (Register.toRegID r)
       | Opcode.SUB, TwoOperands(OprReg r, OprImm _) ->
         isSP r
       | Opcode.LEA,
         TwoOperands(OprReg r, OprMem(ValueSome b, ValueNone, ValueSome d, _)) ->
         isSP r && isSP b && d < 0L
       | _ ->
-        false
+        pushesPreserved hdl ins
     | Error _ ->
       false
 
@@ -557,6 +570,26 @@ module internal IntelCode =
           || followsConvention hdl lu addr)
     | _ ->
       false
+
+  /// Checks if the code at the given address jumps back there directly, along
+  /// a way that runs through no call, as a loop does.
+  let startsLoop (lu: LiftingUnit) addr =
+    let visited = HashSet<Addr>()
+    let rec comesBack (cur: Addr) =
+      if visited.Count >= MaxConventionLength || not (visited.Add cur) then
+        cur = addr
+      else
+        match lu.TryParseInstruction cur with
+        | Ok ins when not (ins.IsCall || ins.IsRET || ins.IsExit) ->
+          let next = cur + uint64 ins.Length
+          match ins.DirectBranchTarget() with
+          | true, target ->
+            comesBack target || ins.IsCondBranch && comesBack next
+          | false, _ ->
+            not ins.IsBranch && comesBack next
+        | _ ->
+          false
+    comesBack addr
 
   /// Returns the addresses that the memory operands of the given instruction
   /// may reach by their displacements: the address that a displacement holds,

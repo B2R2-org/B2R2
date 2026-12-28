@@ -2765,6 +2765,50 @@ type BinaryBrewTests() =
     Assert.AreEqual<bool list>([ true; false ], actual)
 
   [<TestMethod>]
+  member _.``A start that is not firm waits for a function found later``() =
+    (* The given code lies at 0x10, past a call that never returns, and the
+       function at 0x50 comes to light past the padding of the one at 0x40 in
+       the same round. That one jumps on a condition to the code, as to a part
+       that a compiler split off it, or as clang calls a function as a tail:
+       one starts there only if nops align it, or if it saves a register. *)
+    let hasStart (code: string) target =
+      let pad size (hex: string) =
+        hex + String.replicate (size - hex.Length / 2) "90"
+      let bytes =
+        [ "e83b000000" (* 0x00: call 0x40 *)
+          "660f1f440000" (* a nop *)
+          "e850000000" (* call 0x60 *)
+          pad 0x30 code (* 0x10 *)
+          pad 0x10 "c3" (* 0x40: ret *)
+          "85ff74" + (0x100 + target - 0x54).ToString "x2" (* 0x50: je target *)
+          pad 0xc "b802000000c3" (* mov eax, 2; ret *)
+          "0f0b" (* 0x60: ud2 *) ]
+        |> String.concat ""
+        |> ByteArray.ofHexString
+      Seq.contains (uint64 target) (brewIntelUncovered "x64" bytes).Addresses
+    let actual =
+      [ hasStart "50e84a000000" 0x10 (* push rax; call 0x60 *)
+        hasStart "534889fb5bc3" 0x10 (* push rbx; mov rbx, rdi; pop rbx; ret *)
+        (* mov rbx, rax; ret; nops; mov eax, 1; ret *)
+        hasStart ("4889c3c3" + String.replicate 12 "90" + "b801000000c3") 0x20 ]
+    Assert.AreEqual<bool list>([ false; true; true ], actual)
+
+  [<TestMethod>]
+  member _.``Padding that aligns a loop ends before no function``() =
+    (* ret; nops; mov rdi, [rdi]; test rdi, rdi; jne back; ret: a function that
+       starts with a loop starts at the nops that align the loop, of which
+       there may be more than align a function. *)
+    let hasStart length =
+      let start = uint64 length + 1UL
+      let nops = String.replicate length "90"
+      let fns =
+        "c3" + nops + "488b3f4885ff75f8c3"
+        |> ByteArray.ofHexString
+        |> brewIntelUncovered "x64"
+      Seq.contains start fns.Addresses
+    Assert.AreEqual<bool list>([ true; false ], List.map hasStart [ 15; 31 ])
+
+  [<TestMethod>]
   member _.``Code past padding starts a chain of functions round by round``() =
     (* ret; int3 x 15, and at 0x10, 0x20 and 0x30 mov eax, n; ret, each but
        the last followed by int3 x 10. Each function comes to light only in
