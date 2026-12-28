@@ -622,7 +622,7 @@ type MIPSBinaryBrewTests() =
           "1000ffff" (* b 0x40 *)
           "00000000" (* nop *) ]
     let a0 = MIPS.Register.toRegID MIPS.Register.R4
-    let expected = ConditionalNoRet(ArgLocation.Reg a0)
+    let expected = ConditionalNoRet(ArgLocation.Reg a0, OnNonZero)
     Assert.AreEqual<NonReturningStatus>(expected, fns[0x0UL].NoRet)
 
   (* MIPS sets a register to a constant by adding it to the zero register, so

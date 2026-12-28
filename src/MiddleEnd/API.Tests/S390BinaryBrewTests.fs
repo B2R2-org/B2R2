@@ -112,7 +112,7 @@ type S390BinaryBrewTests() =
           "07f4" (* 0x22: br %r4 *)
           "a7f40000" (* 0x24: j 0x24 *) ]
     let r2 = S390.Register.toRegID S390.Register.R2
-    let expected = ConditionalNoRet(ArgLocation.Reg r2)
+    let expected = ConditionalNoRet(ArgLocation.Reg r2, OnNonZero)
     Assert.AreEqual<NonReturningStatus>(expected, fns[0x0UL].NoRet)
 
   (* A jump through a pointer that memory holds is no return, even where the
@@ -148,7 +148,7 @@ type S390BinaryBrewTests() =
           "07f4" (* 0x24: br %r4 *)
           "a7f40000" (* 0x26: j 0x26 *) ]
     let r2 = S390.Register.toRegID S390.Register.R2
-    let expected = ConditionalNoRet(ArgLocation.Reg r2)
+    let expected = ConditionalNoRet(ArgLocation.Reg r2, OnNonZero)
     Assert.AreEqual<NonReturningStatus>(expected, fns[0x0UL].NoRet)
 
   (* clang's error_tail branches to exit where a compare finds its status low
@@ -166,7 +166,7 @@ type S390BinaryBrewTests() =
           "c0e500000003" (* 0x1e: brasl %r14,0x24 *)
           "a7f40000" (* 0x24: j 0x24 *) ]
     let r2 = S390.Register.toRegID S390.Register.R2
-    let expected = ConditionalNoRet(ArgLocation.Reg r2)
+    let expected = ConditionalNoRet(ArgLocation.Reg r2, OnNonZero)
     Assert.AreEqual<NonReturningStatus>(expected, fns[0x0UL].NoRet)
 
   (* The function passes error_tail a status that it reads, and a function that

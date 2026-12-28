@@ -289,7 +289,7 @@ type ARMBinaryBrewTests() =
       |> ByteArray.ofHexString
     let fns = BinaryBrew(BinHandle.LoadRawImage(code, ISA "armv7")).Functions
     let r0 = ARM32.Register.toRegID ARM32.Register.R0
-    let expected = ConditionalNoRet(ArgLocation.Reg r0)
+    let expected = ConditionalNoRet(ArgLocation.Reg r0, OnNonZero)
     Assert.AreEqual<NonReturningStatus>(expected, fns[0x0UL].NoRet)
 
   (* Clang frees the frame of error_tail on the same condition right before the
@@ -309,7 +309,7 @@ type ARMBinaryBrewTests() =
           "00000000" (* .word 0, which no path reaches *)
           "feffffea" (* b 0x20 *) ]
     let r0 = ARM32.Register.toRegID ARM32.Register.R0
-    let expected = ConditionalNoRet(ArgLocation.Reg r0)
+    let expected = ConditionalNoRet(ArgLocation.Reg r0, OnNonZero)
     Assert.AreEqual<NonReturningStatus>(expected, fns[0x0UL].NoRet)
 
   (* Thumb compares a register with zero and branches on the outcome in one
@@ -329,7 +329,7 @@ type ARMBinaryBrewTests() =
           "00bf" (* nop, which no path reaches *)
           "fee7" (* b.n 0x10 *) ]
     let r0 = ARM32.Register.toRegID ARM32.Register.R0
-    let expected = ConditionalNoRet(ArgLocation.Reg r0)
+    let expected = ConditionalNoRet(ArgLocation.Reg r0, OnNonZero)
     Assert.AreEqual<NonReturningStatus>(expected, fns[0x0UL].NoRet)
 
   (* GCC branches to the return of error_tail by CBZ instead. *)
@@ -346,7 +346,7 @@ type ARMBinaryBrewTests() =
           "00bf" (* nop, which no path reaches *)
           "fee7" (* b.n 0x10 *) ]
     let r0 = ARM32.Register.toRegID ARM32.Register.R0
-    let expected = ConditionalNoRet(ArgLocation.Reg r0)
+    let expected = ConditionalNoRet(ArgLocation.Reg r0, OnNonZero)
     Assert.AreEqual<NonReturningStatus>(expected, fns[0x0UL].NoRet)
 
   (* Clang passes error the status err_exit ? err_exit : 1 by moving one into

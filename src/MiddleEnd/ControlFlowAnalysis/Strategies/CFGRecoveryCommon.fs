@@ -1236,9 +1236,9 @@ module internal CFGRecoveryCommon =
         connectCallWithoutFT ctx cfgRec rules caller callee calleeInfo
       | NotNoRet ->
         connectCallWithFT ctx cfgRec rules caller callee calleeInfo
-      | ConditionalNoRet loc ->
-        let hdl = ctx.BinHandle
-        if CondAwareNoretAnalysis.passesNonZero hdl ctx.CFG caller loc then
+      | ConditionalNoRet(loc, cond) ->
+        let hdl, g = ctx.BinHandle, ctx.CFG
+        if CondAwareNoretAnalysis.neverReturns hdl g caller loc cond then
           connectCallWithoutFT ctx cfgRec rules caller callee calleeInfo
         else
           connectCallWithFT ctx cfgRec rules caller callee calleeInfo
@@ -1253,10 +1253,10 @@ module internal CFGRecoveryCommon =
     match ctx.Vertices.TryGetValue absPp with
     | true, absV ->
       match absV.VData.Internals.AbstractContent.ReturningStatus with
-      | ConditionalNoRet loc ->
+      | ConditionalNoRet(loc, cond) ->
         let hdl, g = ctx.BinHandle, ctx.CFG
         g.GetSuccEdges absV |> Array.forall (fun e -> e.Label <> RetEdge)
-        && not (CondAwareNoretAnalysis.passesNonZero hdl g caller loc)
+        && not (CondAwareNoretAnalysis.neverReturns hdl g caller loc cond)
       | _ ->
         false
     | false, _ ->
@@ -1264,9 +1264,9 @@ module internal CFGRecoveryCommon =
 
   /// Judges the call ending the given vertex again once the vertex gains a
   /// predecessor, if the call has been judged never to return because every
-  /// predecessor it had passed a non-zero argument to a conditionally
-  /// non-returning callee. The new predecessor may pass zero, in which case
-  /// the call gets made again, so that it returns.
+  /// predecessor it had passed a conditionally non-returning callee an argument
+  /// that keeps the callee from returning. The new predecessor may pass
+  /// another, in which case the call gets made again, so that it returns.
   let rejudgeConditionalCall ctx (v: IVertex<LowUIRBasicBlock>) =
     let vData = v.VData.Internals
     if vData.IsAbstract || not vData.LastInstruction.IsCall then

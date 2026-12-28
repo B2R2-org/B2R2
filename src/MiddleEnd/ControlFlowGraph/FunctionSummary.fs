@@ -90,11 +90,18 @@ and NonReturningStatus =
   | NoRet
   /// Regular case: *not* no-return (i.e., this is a returning function).
   | NotNoRet
-  /// Conditionally no-return; function does not return only if the argument
-  /// at the given location is non-zero.
-  | ConditionalNoRet of ArgLocation
+  /// Conditionally no-return; function does not return if the argument at the
+  /// given location is what the given condition tells.
+  | ConditionalNoRet of ArgLocation * NoRetCondition
   /// We don't know yet: we need further analyses.
   | UnknownNoRet
+
+/// Represents which value of an argument keeps a function from returning.
+and NoRetCondition =
+  /// A non-zero argument does, as error exits on a non-zero status.
+  | OnNonZero
+  /// An argument of zero does, as a function aborts on a null pointer.
+  | OnZero
 
 /// Represents what a function writes through the pointers that it gets in its
 /// argument registers.

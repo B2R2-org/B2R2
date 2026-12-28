@@ -202,9 +202,15 @@ type BinaryBrewTests() =
     |> Set.ofArray
 
   /// Makes the status of an x86 function that does not return when its
+  /// argument at the given offset on the stack is what the given condition
+  /// tells.
+  let condNoRetOnStackIf condition offset =
+    let loc = ArgLocation.Stack { FirstOffset = offset; SlotSize = 4 }
+    ConditionalNoRet(loc, condition)
+
+  /// Makes the status of an x86 function that does not return when its
   /// argument at the given offset on the stack is non-zero.
-  let condNoRetOnStack offset =
-    ConditionalNoRet(ArgLocation.Stack { FirstOffset = offset; SlotSize = 4 })
+  let condNoRetOnStack offset = condNoRetOnStackIf OnNonZero offset
 
   /// Wraps the default strategy, letting a test take over how it orders and
   /// handles each action and how it makes and resets its contexts.
@@ -2385,7 +2391,7 @@ type BinaryBrewTests() =
     (* The x86-64 wrap hands error the status it gets in RDI, untouched. *)
     let fn = (recoverFunctions "elf_x64_condnoret")[0x2013e1UL]
     let rdi = Intel.Register.toRegID Intel.Register.RDI
-    let expected = ConditionalNoRet(ArgLocation.Reg rdi)
+    let expected = ConditionalNoRet(ArgLocation.Reg rdi, OnNonZero)
     Assert.AreEqual<NonReturningStatus>(expected, fn.NoRet)
 
   [<TestMethod>]
@@ -2435,7 +2441,7 @@ type BinaryBrewTests() =
        gnulib does, and returns only once it finds the status zero. *)
     let fn = (recoverFunctions "elf_x86_condnoret")[0x4012d0UL]
     let ecx = Intel.Register.toRegID Intel.Register.ECX
-    let expected = ConditionalNoRet(ArgLocation.Reg ecx)
+    let expected = ConditionalNoRet(ArgLocation.Reg ecx, OnNonZero)
     Assert.AreEqual<NonReturningStatus>(expected, fn.NoRet)
 
   [<TestMethod>]
@@ -2443,7 +2449,7 @@ type BinaryBrewTests() =
     (* fail passes tail a status of one, so tail never returns to it. *)
     let fn = (recoverFunctions "elf_x86_condnoret")[0x4012e9UL]
     let ecx = Intel.Register.toRegID Intel.Register.ECX
-    let expected = ConditionalNoRet(ArgLocation.Reg ecx), 0, false
+    let expected = ConditionalNoRet(ArgLocation.Reg ecx, OnNonZero), 0, false
     let actual = summarizeCall fn 0x4012eeUL
     Assert.AreEqual<NonReturningStatus * int * bool>(expected, actual)
 
@@ -2454,11 +2460,72 @@ type BinaryBrewTests() =
     Assert.AreEqual<NonReturningStatus>(condNoRetOnStack 4, fn.NoRet)
 
   [<TestMethod>]
-  member _.``BinaryBrew returns from a function exiting on a zero argument``() =
-    (* assure returns only once its argument is non-zero, the very case in
-       which a conditionally non-returning function never returns. *)
+  member _.``BinaryBrew finds a function exiting on a zero argument``() =
+    (* assure returns only once its argument is non-zero. *)
     let fn = (recoverFunctions "elf_x86_condnoret")[0x401302UL]
-    Assert.AreEqual<NonReturningStatus>(NotNoRet, fn.NoRet)
+    Assert.AreEqual<NonReturningStatus>(condNoRetOnStackIf OnZero 4, fn.NoRet)
+
+  [<TestMethod>]
+  member _.``BinaryBrew ends a call passing zero in a register``() =
+    (* finish returns only if its argument is non-zero, as bugReportEnd of
+       Valkey does, so it never returns to quit, which passes zero, while it
+       does to go, which passes one, and to wrap on the argument of wrap. *)
+    let code =
+      [ "e81b000000" (* 0x00: main: call go *)
+        "e846000000" (* call wrap *)
+        "e801000000" (* call quit *)
+        "c3" (* ret *)
+        "31ff" (* 0x10: quit: xor edi,edi *)
+        "e819000000" (* call finish *)
+        "c3" (* ret *)
+        String.replicate 8 "cc" (* int3 *)
+        "bf01000000" (* 0x20: go: mov edi,1 *)
+        "e806000000" (* call finish *)
+        "c3" (* ret *)
+        String.replicate 5 "cc" (* int3 *)
+        "85ff" (* 0x30: finish: test edi,edi *)
+        "7401" (* je 0x35 *)
+        "c3" (* ret *)
+        "e806000000" (* call die *)
+        String.replicate 6 "cc" (* int3 *)
+        "0f0b" (* 0x40: die: ud2 *)
+        String.replicate 14 "cc" (* int3 *)
+        "e8dbffffff" (* 0x50: wrap: call finish *)
+        "c3" ] (* ret *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let rdi = Intel.Register.toRegID Intel.Register.RDI
+    let status = ConditionalNoRet(ArgLocation.Reg rdi, OnZero)
+    let expected = [ status; status; NoRet; NotNoRet ]
+    let actual =
+      [ 0x30UL; 0x50UL; 0x10UL; 0x20UL ] |> List.map (fun a -> fns[a].NoRet)
+    Assert.AreEqual<NonReturningStatus list>(expected, actual)
+
+  [<TestMethod>]
+  member _.``BinaryBrew ends a call passing zero on the stack``() =
+    (* The x86 finish takes its argument on the stack, where quit pushes
+       zero, as _serverAssert of Valkey does for bugReportEnd. *)
+    let code =
+      [ "e80b000000" (* 0x00: main: call quit *)
+        "c3" (* ret *)
+        String.replicate 10 "cc" (* int3 *)
+        "6a00" (* 0x10: quit: push 0 *)
+        "e809000000" (* call finish *)
+        "83c404" (* add esp,4 *)
+        "c3" (* ret *)
+        String.replicate 5 "cc" (* int3 *)
+        "8b442404" (* 0x20: finish: mov eax,[esp+4] *)
+        "85c0" (* test eax,eax *)
+        "7401" (* je 0x29 *)
+        "c3" (* ret *)
+        "e802000000" (* call die *)
+        "cccc" (* int3 *)
+        "0f0b" ] (* 0x30: die: ud2 *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x86")).Functions
+    let expected = [ condNoRetOnStackIf OnZero 4; NoRet; NoRet ]
+    let actual = [ 0x20UL; 0x10UL; 0x0UL ] |> List.map (fun a -> fns[a].NoRet)
+    Assert.AreEqual<NonReturningStatus list>(expected, actual)
 
   [<TestMethod>]
   member _.``BinaryBrew finds a function exiting on a non-zero int``() =
@@ -2466,7 +2533,7 @@ type BinaryBrewTests() =
        keeping it in EBX across a call. *)
     let fn = (recoverFunctions "elf_x64_condnoret")[0x2013f6UL]
     let rdi = Intel.Register.toRegID Intel.Register.RDI
-    let expected = ConditionalNoRet(ArgLocation.Reg rdi)
+    let expected = ConditionalNoRet(ArgLocation.Reg rdi, OnNonZero)
     Assert.AreEqual<NonReturningStatus>(expected, fn.NoRet)
 
   [<TestMethod>]
@@ -2475,7 +2542,7 @@ type BinaryBrewTests() =
        the call, whose block sets none, so the call never returns. *)
     let fn = (recoverFunctions "elf_x64_sharednoret")[0x201389UL]
     let rdi = Intel.Register.toRegID Intel.Register.RDI
-    let expected = ConditionalNoRet(ArgLocation.Reg rdi), 0, false
+    let expected = ConditionalNoRet(ArgLocation.Reg rdi, OnNonZero), 0, false
     let actual = summarizeCall fn 0x201394UL
     Assert.AreEqual<NonReturningStatus * int * bool>(expected, actual)
 
@@ -2486,7 +2553,7 @@ type BinaryBrewTests() =
        returns. *)
     let fn = (recoverFunctions "elf_x64_sharednoret")[0x2013a3UL]
     let rdi = Intel.Register.toRegID Intel.Register.RDI
-    let expected = ConditionalNoRet(ArgLocation.Reg rdi), 0, true
+    let expected = ConditionalNoRet(ArgLocation.Reg rdi, OnNonZero), 0, true
     let actual = summarizeCall fn 0x2013aeUL
     Assert.AreEqual<NonReturningStatus * int * bool>(expected, actual)
 
