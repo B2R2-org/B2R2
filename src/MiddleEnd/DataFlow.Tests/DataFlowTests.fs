@@ -2063,6 +2063,24 @@ type DataFlowTests() =
 #endif
 
   [<TestMethod>]
+  member _.``What a function gets reaches its entry past jumps back there``() =
+    (* push rbx; test rdi, rdi; je 9; pop rbx; jmp 0; pop rbx; ret: a function
+       that calls itself as its tail jumps back to where it starts, with the
+       stack pointer where the function got it. *)
+    let brew = Binaries.loadX64 "534885ff74035bebf75bc3"
+    let hdl, cfg = brew.BinHandle, brew.Functions[0UL].CFG
+    let sp = Register.toRegID Register.RSP
+    let init = LowUIRAddress.initialValue hdl |> Option.map snd
+    let evaluate (cp: ConstantPropagation) =
+      (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+      cp.State.EvaluateAddressExpr(ProgramPoint(0UL, 1),
+                                   hdl.RegisterFactory.GetRegVar sp)
+    let told = ConstantPropagation(hdl, cfg.Vertices, entryPoint = 0UL)
+    let untold = ConstantPropagation(hdl, cfg.Vertices)
+    Assert.AreEqual<AddressDomain.Lattice option>(init, Some(evaluate told))
+    Assert.AreEqual<AddressDomain.Lattice option>(init, Some(evaluate untold))
+
+  [<TestMethod>]
   member _.``Sparse Data Flow Reset Test 1``() =
     let brew = Binaries.loadOne Binaries.sample1
     let cfg = brew.Functions[0UL].CFG

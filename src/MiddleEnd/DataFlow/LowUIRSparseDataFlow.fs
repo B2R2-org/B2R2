@@ -669,6 +669,10 @@ type State<'Lattice when 'Lattice: equality>
   /// Returns the scheme used for this data flow analysis.
   member _.Scheme with get() = scheme
 
+  /// Returns where the function that this state analyzes starts, if whoever
+  /// made the state told it.
+  member _.EntryPoint with get() = entryPoint
+
   /// Maps a CFG vertex to its phi information.
   member _.PhiInfos
     with get() =
@@ -1231,9 +1235,23 @@ module internal AnalysisCore = begin
     | _ ->
       None
 
+  /// Checks if the function of the given graph starts with the given block, so
+  /// that what the function gets on entry comes into the block, besides what
+  /// its predecessors bring, as a function that calls itself as its tail jumps
+  /// back to where it starts. The state may know where the function starts;
+  /// the graph grows from there otherwise.
+  let startsFunction (state: State<_>) (g: IDiGraph<_, _>) v =
+    match state.EntryPoint with
+    | Some entry ->
+      let blk = (v: IVertex<LowUIRBasicBlock>).VData.Internals
+      blk.PPoint = ProgramPoint(entry, 0)
+    | None ->
+      g.Roots |> Array.contains v
+
   let tryInstallPi g state (v: IVertex<LowUIRBasicBlock>) =
     match tryPiEdge g v with
-    | Some(pred, taken) when v.VData.Internals.PPoint.Position = 0 ->
+    | Some(pred, taken) when v.VData.Internals.PPoint.Position = 0
+                             && not (startsFunction state g v) ->
       (* Probing a predecessor must not reassign statements during a split. *)
       let stmts = (state: State<_>).PeekStmtInfos pred
       match tryRegisterPi stmts taken with
@@ -1560,6 +1578,10 @@ let private isRead (state: State<_>) (vp: VarPoint) stmt =
 type private DemandChains<'L when 'L: equality>(state: State<'L>) =
   let preds = Dictionary<IVertex<LowUIRBasicBlock>, _>()
 
+  /// The blocks among those of preds that the function starts with, which what
+  /// the function gets on entry comes into as well.
+  let entries = HashSet<IVertex<LowUIRBasicBlock>>()
+
   let dependents = Dictionary<_, HashSet<IVertex<LowUIRBasicBlock>>>()
 
   /// Maps block entries to what they resolve to, including copies and
@@ -1620,6 +1642,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     | _ ->
       let ps = g.GetPreds v
       preds[v] <- ps
+      if startsFunction state g v then entries.Add v |> ignore else ()
       for pred in ps do
         match dependents.TryGetValue pred with
         | true, vs -> vs.Add v |> ignore
@@ -1775,13 +1798,16 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
 
   /// Decides the definition on entry to the given block: the block's own phi
   /// if its predecessors bring distinct definitions, or else the one they
-  /// bring. Following Braun et al., "Simple and Efficient SSA Construction"
-  /// (CC 2013), solve sets incoming[id] to id before visiting predecessors
-  /// to break cycles, so this ignores that self-reference when deciding
-  /// whether the other operands require a phi.
+  /// bring. What the function gets counts as brought by one more predecessor
+  /// of the block that the function starts with. Following Braun et al.,
+  /// "Simple and Efficient SSA Construction" (CC 2013), solve sets
+  /// incoming[id] to id before visiting predecessors to break cycles, so this
+  /// ignores that self-reference when deciding whether the other operands
+  /// require a phi.
   let join read v kind =
     let id = key v kind
-    let mutable first = ValueNone
+    let mutable first =
+      if entries.Contains v then ValueSome(getFakeVarPoint kind) else ValueNone
     let mutable distinct = false
     for pred in preds[v] do
       let def = read pred kind
@@ -1819,7 +1845,8 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
       let inputs = HashSet<VarPoint>()
       let inner = ResizeArray()
       for node in scc do
-        let mutable isInner = true
+        let mutable isInner = not (entries.Contains node.VData)
+        if isInner then () else inputs.Add(getFakeVarPoint kind) |> ignore
         for pred in preds[node.VData] do
           let def = read pred kind
           match nodes.TryGetValue def with
@@ -1865,10 +1892,15 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
       if incoming[id] = id then
         placePhi state v kind |> ignore
         let defs = state.MutablePhiInfos[v][kind]
-        for pred in preds[v] do
-          let def = read pred kind
-          defs[getEndPP state pred] <- def
+        let addOperand pp def =
+          defs[pp] <- def
           if state.NeedsFullChains then updateDefUseChain state id def else ()
+        for pred in preds[v] do
+          addOperand (getEndPP state pred) (read pred kind)
+        if entries.Contains v then
+          addOperand ProgramPoint.Fake (getFakeVarPoint kind)
+        else
+          ()
       else
         ()
 
@@ -2189,6 +2221,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
         vs.Remove v |> ignore
         if vs.Count = 0 then dependents.Remove pred |> ignore else ()
       preds.Remove v |> ignore
+      entries.Remove v |> ignore
     | _ ->
       ()
 

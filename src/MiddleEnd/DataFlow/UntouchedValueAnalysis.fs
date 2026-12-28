@@ -33,7 +33,7 @@ open B2R2.MiddleEnd.ControlFlowGraph
 
 /// Performs sparse data-flow analysis to identify untouched values in a
 /// function.
-type UntouchedValueAnalysis(hdl: BinHandle, vs) =
+type UntouchedValueAnalysis(hdl: BinHandle, vs, ?entryPoint) =
   let isStackPointer rid =
     match hdl.RegisterFactory.StackPointer with
     | Some spRid -> rid = spRid
@@ -97,7 +97,11 @@ type UntouchedValueAnalysis(hdl: BinHandle, vs) =
         member _.EvalExpr(pp, expr) = evaluateExpr state pp expr }
 
   and state =
-    LowUIRSparseDataFlow.State(hdl, lattice, scheme, refineWithPi = false)
+    LowUIRSparseDataFlow.State(hdl,
+                               lattice,
+                               scheme,
+                               refineWithPi = false,
+                               ?entryPoint = entryPoint)
     |> fun state ->
       for v in vs do state.MarkVertexAsPending v done
       state

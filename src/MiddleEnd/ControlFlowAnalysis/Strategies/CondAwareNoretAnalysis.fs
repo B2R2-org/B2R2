@@ -1011,7 +1011,8 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
       fun (r: SSACFGWithDominance) ->
         let uva =
           lazy
-            let a = UntouchedValueAnalysis(ctx.BinHandle, ctx.CFG.Vertices)
+            let vs, entry = ctx.CFG.Vertices, ctx.FunctionAddress
+            let a = UntouchedValueAnalysis(ctx.BinHandle, vs, entry)
             a.State.TracksCallClobbers <- ctx.ForgetsWrittenSlots
             a
         let state = getLazyIRState ctx.CFG uva

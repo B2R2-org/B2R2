@@ -343,7 +343,7 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
         uvaActive <- true
         analysis
       | None ->
-        let analysis = UntouchedValueAnalysis(hdl, cfg.Vertices)
+        let analysis = UntouchedValueAnalysis(hdl, cfg.Vertices, entryPoint)
         analysis.State.TracksCallClobbers <- tracksCalls
         uva <- Some analysis
         uvaActive <- true
