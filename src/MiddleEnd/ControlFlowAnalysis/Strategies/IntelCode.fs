@@ -369,10 +369,45 @@ module internal IntelCode =
     | Opcode.XCHG, TwoOperands(OprReg _, OprReg _) -> true
     | _ -> ins.IsNop
 
+  /// Checks if the instruction calls the one right past it, as 32-bit code does
+  /// to read the PC.
+  let private callsNext (ins: IInstruction) =
+    ins.IsCall
+    && ins.DirectBranchTarget() = (true, ins.Address + uint64 ins.Length)
+
+  /// The most instructions that returnsOnItsOwn goes through.
+  let [<Literal>] private MaxLeafLength = 64
+
+  /// Checks if a way through the code at the given address calls nothing and
+  /// returns, popping nothing but the return address, so that a call to the
+  /// code returns, whatever the recovery knows of it.
+  let private returnsOnItsOwn (lu: LiftingUnit) addr =
+    let visited = HashSet<Addr>()
+    let rec returns (addr: Addr) =
+      if visited.Count >= MaxLeafLength || not (visited.Add addr) then
+        false
+      else
+        match lu.TryParseInstruction addr with
+        | Ok ins when ins.IsRET ->
+          ins.Length = 1u
+        | Ok ins when ins.IsCall ->
+          false
+        | Ok ins ->
+          let next = addr + uint64 ins.Length
+          match ins.DirectBranchTarget() with
+          | true, target ->
+            returns target || ins.IsCondBranch && returns next
+          | false, _ ->
+            not (ins.IsTerminator null) && returns next
+        | Error _ ->
+          false
+    returns addr
+
   /// Finds where code goes on past the given instruction, along with the
   /// statements that it runs on the way there, the given ones of the
   /// instruction itself at first: nowhere if the code leaves the function
-  /// there or calls another one, but the call only reads the PC.
+  /// there or calls another one, but the call only reads the PC, or returns
+  /// as returnsOnItsOwn tells.
   let private findWaysOn hdl lu (ins: IInstruction) stmts =
     let next = ins.Address + uint64 ins.Length
     match ins.DirectBranchTarget() with
@@ -380,11 +415,12 @@ module internal IntelCode =
       [ [||], next ]
     | _ when not (ins.IsTerminator null) ->
       [ stmts, next ]
-    | true, target when ins.IsCall && target = next ->
+    | _ when callsNext ins ->
       [ stmts, next ]
     | true, target when ins.IsCall ->
       match tryReadPCThunk hdl lu target with
       | Some stmts -> [ stmts, next ]
+      | None when returnsOnItsOwn lu target -> [ [||], next ]
       | None -> []
     | true, target when ins.IsCondBranch ->
       [ [||], next; [||], target ]
@@ -452,6 +488,15 @@ module internal IntelCode =
     | None ->
       true
 
+  /// Forgets where the registers point that a function need not preserve, as
+  /// the callee of a call may change them.
+  let private forgetVolatile (hdl: BinHandle) lead =
+    for e in Seq.toArray lead.Depths.Keys do
+      match e with
+      | Var(RegisterID = rid)
+        when isPreserved hdl rid || hdl.RegisterFactory.IsStackPointer rid -> ()
+      | _ -> lead.Depths.Remove e |> ignore
+
   /// The most instructions that the check of the calling convention goes
   /// through.
   let [<Literal>] private MaxConventionLength = 128
@@ -472,6 +517,10 @@ module internal IntelCode =
         match findWaysOn hdl lu ins stmts with
         | _ when readsLeftover hdl lead stmts ->
           false
+        | _ when ins.IsCall
+                 && not (callsNext ins)
+                 && not (hasStackFor hdl lu lead ins) ->
+          false
         | _ when Array.exists isSideEffect stmts ->
           true
         | [] ->
@@ -480,6 +529,7 @@ module internal IntelCode =
           ways
           |> List.forall (fun (stmts, next) ->
             let lead = if ways.Tail.IsEmpty then lead else copyLead lead
+            if ins.IsCall then forgetVolatile hdl lead else ()
             not (Array.exists (breaksConvention hdl lead) stmts)
             && checkConvention hdl lu visited lead next)
       | Error _ ->

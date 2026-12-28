@@ -2540,9 +2540,10 @@ type BinaryBrewTests() =
        even past a jump, saves it above where the stack starts, in the frame of
        the caller, writes where the return address of a function lies, frees
        what the function has allocated, and reads what RBX held before it, or
-       does any of that past a conditional jump, and the code past a call that
-       its compiler did not know never to return calls through a pointer with
-       the stack unaligned, as the return address leaves it. *)
+       does any of that past a conditional jump, or past a call to a function
+       that calls nothing and returns, as the one at 0x30, and the code past a
+       call that its compiler did not know never to return calls through a
+       pointer with the stack unaligned, as the return address leaves it. *)
     let actual =
       [ "4889c3c3" (* mov rbx, rax; ret *)
         "eb004889c3c3" (* jmp 0x12; mov rbx, rax; ret *)
@@ -2552,9 +2553,10 @@ type BinaryBrewTests() =
         "4885dbc3" (* test rbx, rbx; ret *)
         (* test eax, eax; je 0x15; ret; mov rbx, rax; ret *)
         "85c07401c34889c3c3"
-        "ff5708c3" (* call [rdi+8]; ret *) ]
+        "ff5708c3" (* call [rdi+8]; ret *)
+        "e81b0000005bc3" (* call 0x30; pop rbx; ret *) ]
       |> List.map startsPastCall
-    Assert.AreEqual<bool list>(List.replicate 8 false, actual)
+    Assert.AreEqual<bool list>(List.replicate 9 false, actual)
 
   [<TestMethod>]
   member _.``Code that follows the calling convention starts a function``() =
@@ -2569,9 +2571,10 @@ type BinaryBrewTests() =
         "85c07401c3534889c35bc3"
         "4887de0fa24887dec3" (* xchg rsi, rbx; cpuid; xchg rsi, rbx; ret *)
         "50ff570858c3" (* push rax; call [rdi+8]; pop rax; ret *)
-        "e81b000000c3" (* call 0x30; ret *) ]
+        "e81b000000c3" (* call 0x30; ret *)
+        "53e81a0000005bc3" (* push rbx; call 0x30; pop rbx; ret *) ]
       |> List.map startsPastCall
-    Assert.AreEqual<bool list>(List.replicate 5 true, actual)
+    Assert.AreEqual<bool list>(List.replicate 6 true, actual)
 
   [<TestMethod>]
   member _.``Code that breaks the convention of x86 starts no function``() =
@@ -2587,8 +2590,9 @@ type BinaryBrewTests() =
   member _.``Code that follows the convention of x86 starts a function``() =
     (* GCC passes the first argument of a function of the same file in EAX, a
        nop that LEA makes of ESI leaves ESI as is, a function may save EBX at a
-       negative displacement from its frame pointer, and it may overwrite its
-       own argument with what it has put in EBX since it saved it. *)
+       negative displacement from its frame pointer, it may overwrite its own
+       argument with what it has put in EBX since it saved it, and clang has it
+       call right past the call to read the PC, which needs no aligned stack. *)
     let actual =
       [ "8b4004c3" (* mov eax, [eax+4]; ret *)
         "53e80a0000005bc3" (* push ebx; call 0x20; pop ebx; ret *)
@@ -2598,9 +2602,11 @@ type BinaryBrewTests() =
            mov [ebp-4], ebx; xor ebx, ebx; leave; ret *)
         "5589e583ec18895dfc31dbc9c3"
         (* push ebx; mov ebx, [esp+0x10]; mov [esp+8], ebx; pop ebx; jmp 0 *)
-        "538b5c2410895c24085be9e1ffffff" ]
+        "538b5c2410895c24085be9e1ffffff"
+        (* call 0x15; pop eax; sub esp, 8; push eax; call [eax]; ret *)
+        "e8000000005883ec0850ff10c3" ]
       |> List.map startsOnX86
-    Assert.AreEqual<bool list>(List.replicate 6 true, actual)
+    Assert.AreEqual<bool list>(List.replicate 7 true, actual)
 
   [<TestMethod>]
   member _.``Code past code that nothing reaches starts a function``() =
