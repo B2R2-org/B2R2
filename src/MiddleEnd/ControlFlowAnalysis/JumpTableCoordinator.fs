@@ -280,6 +280,10 @@ type internal JumpTableCoordinator<'FnCtx, 'GlCtx>
 
   let isExpandable fnAddr tblAddr nextJumpTarget isFPTab =
     match builders[fnAddr].NextFunctionAddress with
+    | _ when builders[fnAddr].Context.EntersFragmentAt nextJumpTarget ->
+      (* The function branches there itself, as the range check of a switch
+         goes to its default, wherever GCC lays that. *)
+      true
     | Some nextFnAddr ->
       (* A hole in the table points to the end of the function, which is where
          the next function begins if no padding lies between the two. The next

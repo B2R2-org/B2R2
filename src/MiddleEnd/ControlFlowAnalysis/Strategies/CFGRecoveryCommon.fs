@@ -1465,14 +1465,18 @@ module internal CFGRecoveryCommon =
   /// fragment of the function holds and where no function that the recovery
   /// knows of starts: a function is one contiguous piece of code, so the entry
   /// is no case of the table. A fragment goes on below its entry as far as
-  /// findTableFloor tells. A table of handlers, which the code jumps through
-  /// as it calls one as its tail, sends the jump to other functions, and a
-  /// hole or an empty entry holds no case.
+  /// findTableFloor tells. The function may branch to the code there itself,
+  /// as the range check of a switch goes to its default, which GCC splits off
+  /// the function if it is cold, along with the values that have no case. A
+  /// table of handlers, which the code jumps through as it calls one as its
+  /// tail, sends the jump to other functions, and a hole or an empty entry
+  /// holds no case.
   let leadsBelowRangeAt ctx (rules: ICFGRecoveryRules<_, _>) jmptbl idx =
     let hdl = (ctx: CFGBuildingContext<_, _>).BinHandle
     match JmpTableInfo.tryReadTarget hdl jmptbl idx with
     | Some target when target < findTableFloor ctx ->
       not (staysInFragment ctx jmptbl.InsAddr target)
+      && not (ctx.EntersFragmentAt target)
       && not (isFuncEntryPoint ctx target)
       && not (rules.IsJumpTableHole(ctx, target))
       && not (rules.IsEmptyJumpTableEntry(ctx, jmptbl, target))
@@ -1709,10 +1713,12 @@ module internal CFGRecoveryCommon =
 
   /// Connects the jump of the given table to its case at the given target, or
   /// enters a fragment there if the case lies below the fragment of the given
-  /// context, as a jump below the fragment does.
+  /// context, as a jump below the fragment does, or if the function enters one
+  /// there already.
   let connectCase ctx cfgRec rules srcVertex (jmptbl: JmpTableInfo) dstAddr =
     let fnAddr = (ctx: CFGBuildingContext<_, _>).FunctionAddress
-    if ctx.IsFragmentUnit && dstAddr < fnAddr then
+    let leavesFragment = ctx.IsFragmentUnit && dstAddr < fnAddr
+    if leavesFragment || ctx.EntersFragmentAt dstAddr then
       let kind = FragmentWayKind.TableCase
       enterFragment ctx cfgRec rules srcVertex kind jmptbl.InsAddr dstAddr
     else

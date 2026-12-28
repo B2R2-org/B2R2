@@ -1668,6 +1668,19 @@ type BinaryBrewTests() =
     Assert.AreEqual<(Addr * int * Addr list) list>(expected, jumpTablesOf fn)
 
   [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A jump table goes on past a case in a part split off``() =
+    (* As above, but no frame tells that the part below pick, where case 1 goes,
+       belongs to pick: its range check goes there as well. *)
+    let bytes = readZippedBinary "elf_x64_framelesscold"
+    (ByteArray.ofHexString "00000000").CopyTo(bytes, 0x2018)
+    let fns = brewUncovered (BinHandle.LoadFileBytes(bytes, ISA "x64"))
+    let targets = [ 0x401000UL; 0x40102aUL; 0x401030UL; 0x401036UL ]
+    let expected = [ 0x402000UL, 4, targets ]
+    let actual = jumpTablesOf fns[0x40100eUL]
+    Assert.AreEqual<(Addr * int * Addr list) list>(expected, actual)
+
+  [<TestMethod>]
   member _.``BinaryBrew keeps a frameless cold part in its function``() =
     (* The cold part of pick is no function of its own, though its FDE looks
        like that of one, so the range check of pick enters it rather than
