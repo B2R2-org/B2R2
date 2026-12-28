@@ -36,6 +36,7 @@ open B2R2.MiddleEnd
 open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.MiddleEnd.ControlFlowAnalysis
 open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
+open B2R2.MiddleEnd.DataFlow
 
 [<TestClass>]
 type BinaryBrewTests() =
@@ -211,6 +212,23 @@ type BinaryBrewTests() =
   /// Makes the status of an x86 function that does not return when its
   /// argument at the given offset on the stack is non-zero.
   let condNoRetOnStack offset = condNoRetOnStackIf OnNonZero offset
+
+  /// Recovers padded of elf_x86_indcall with its indirect call, and the
+  /// padding past the call, replaced by the given code, and returns a function
+  /// that tells where the stack pointer points at an address of padded.
+  let trackStackPointerInPadded (hex: string) =
+    let bytes = readZippedBinary "elf_x86_indcall"
+    let code = ByteArray.ofHexString hex
+    (Array.create 12 0x90uy).CopyTo(bytes, 0x214)
+    code.CopyTo(bytes, 0x214)
+    let hdl = BinHandle.LoadFileBytes(bytes, ISA "x86")
+    let entry = 0x401206UL
+    let cfg = BinaryBrew(hdl).Functions[entry].CFG
+    let cp = ConstantPropagation(hdl, cfg.Vertices, entryPoint = entry)
+    (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+    let esp = Intel.Register.toRegID Intel.Register.ESP
+    let reg = hdl.RegisterFactory.GetRegVar esp
+    fun addr -> cp.State.EvaluateAddressExpr(ProgramPoint(addr, 1), reg)
 
   /// Wraps the default strategy, letting a test take over how it orders and
   /// handles each action and how it makes and resets its contexts.
@@ -2153,6 +2171,27 @@ type BinaryBrewTests() =
     let expected = NotNoRet, 4, true
     let actual = summarizeCall fn 0x4011efUL
     Assert.AreEqual<NonReturningStatus * int * bool>(expected, actual)
+
+  [<TestMethod>]
+  member _.``The frame tells the stack pointer where paths join``() =
+    (* padded calls joined here, which leaves the two words that padded pushed
+       for it on the path past the call, as when the callee never returns
+       unknown to the recovery. The branch around the call joins that path
+       without them, and the call frame information says that the code there
+       runs so. *)
+    let valueAt = trackStackPointerInPadded "e8bbffffff" (* call joined *)
+    let expected = valueAt 0x401206UL
+    Assert.AreEqual<AddressDomain.Lattice>(expected, valueAt 0x401222UL)
+
+  [<TestMethod>]
+  member _.``The frame tells nothing of a callee``() =
+    (* padded calls itself here, so the vertex that stands for the callee has
+       the address of the entry of padded, where the frame is smaller. The two
+       words that padded has pushed are still there past the call. *)
+    let code = "e8edffffff" (* call padded *) + "8b0424" (* mov eax,[esp] *)
+    let valueAt = trackStackPointerInPadded code
+    let expected = valueAt 0x401214UL
+    Assert.AreEqual<AddressDomain.Lattice>(expected, valueAt 0x401219UL)
 
   [<TestMethod>]
   member _.``BinaryBrew looks past padding for the code after a call``() =

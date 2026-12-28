@@ -241,27 +241,104 @@ type State<'Lattice when 'Lattice: equality>
     | Some q -> q.Resolve vp
     | None -> (tables ()).UseDefMap.TryGetValue vp
 
+  /// Finds how far the canonical frame address lies above the stack pointer at
+  /// the given address, if the call frame information counts it from there.
+  let tryFindFrameDepth (elf: BinFile.ELFBinFile) addr =
+    match elf.TryFindCFARegOffset addr with
+    | Some(rid, off) when hdl.RegisterFactory.IsStackPointer rid -> Some off
+    | _ -> None
+
+  /// Holds the code that the FDE starting at the entry of the function covers,
+  /// along with how far the canonical frame address lies above the stack
+  /// pointer on entry, if the binary has such an FDE. Many functions have none,
+  /// which is found out only once.
+  let frame =
+    lazy
+      match hdl.File, entryPoint with
+      | (:? BinFile.ELFBinFile as elf), Some entry ->
+        match elf.TryFindFDERange entry, tryFindFrameDepth elf entry with
+        | Some range, Some depth when range.Min = entry ->
+          Some(elf, range, depth)
+        | _ ->
+          None
+      | _ ->
+        None
+
+  /// Finds where the stack pointer points at the given address from the call
+  /// frame information of the function, which starts at the entry of the
+  /// function: the canonical frame address stays put, so the stack pointer
+  /// lies as much below where it lies on entry as the frame has grown deeper.
+  let tryFindStackPointerByFrame (addr: Addr) =
+    match spInitial, frame.Value with
+    | Some(_, AddressDomain.StackAddr init), Some(elf, range, depth0)
+      when range.IsIncluding addr ->
+      tryFindFrameDepth elf addr
+      |> Option.map (fun depth ->
+        let delta = BitVector(int64 depth0 - int64 depth, init.Length)
+        AddressDomain.StackAddr(BitVector.Add(init, delta)))
+    | _ ->
+      None
+
+  /// Finds where the stack pointer points on entry to the given block from the
+  /// call frame information, unless the block starts amid an instruction or
+  /// stands for a callee, which may be the function itself. The paths into the
+  /// block may bring it different values, as one past a call that never returns
+  /// does, where the words pushed for the callee are left, while the code of
+  /// the block runs at a single depth.
+  let tryFindStackPointerOnEntry (v: IVertex<LowUIRBasicBlock>) =
+    let blk = v.VData.Internals
+    if blk.IsAbstract || blk.PPoint.Position <> 0 then None
+    else tryFindStackPointerByFrame blk.PPoint.Address
+
+  /// Finds the block of the statement at the given program point if the given
+  /// definition, which reaches the statement, comes into the block from other
+  /// blocks. This leaves out one that a call makes, as the call tells how much
+  /// its callee pops, while clang tells so only past the instruction after the
+  /// call.
+  let tryFindBlockEnteredBy (pp: ProgramPoint) (def: VarPoint) =
+    let stmts = (tables ()).StmtCache.StmtOfBBLs
+    match stmts.TryGetValue pp with
+    | true, (_, v) when not def.ProgramPoint.HasCallSite ->
+      match stmts.TryGetValue def.ProgramPoint with
+      | true, (_, owner)
+        when obj.ReferenceEquals(v, owner)
+             && def.ProgramPoint <> v.VData.Internals.PPoint ->
+        None
+      | _ ->
+        Some v
+    | _ ->
+      None
+
+  let isStackPointer = function
+    | Regular rid -> hdl.RegisterFactory.IsStackPointer rid
+    | _ -> false
+
+  /// Evaluates the stack pointer that the given definition brings to the
+  /// statement at the given program point. The value on entry to a block comes
+  /// from the call frame information first, whatever the paths into the block
+  /// bring, so that it does not hang on which of them gets evaluated first.
+  let spEvaluateStackPointer pp def =
+    if Option.isNone frame.Value then
+      spGetAbsValue def
+    else
+      match tryFindBlockEnteredBy pp def with
+      | Some v ->
+        match tryFindStackPointerOnEntry v with
+        | Some sp -> sp
+        | None -> spGetAbsValue def
+      | None ->
+        spGetAbsValue def
+
   let spEvaluateVar varKind pp =
     let vp = { ProgramPoint = pp; VarKind = varKind }
     match tryFindReachingDef vp with
-    | true, defVp -> spGetAbsValue defVp
+    | true, def when isStackPointer varKind -> spEvaluateStackPointer pp def
+    | true, def -> spGetAbsValue def
     | false, _ -> AddressDomain.Undef
 
   let spEvaluateExpr pp e = LowUIRAddress.evalExpr spEvaluateVar pp e
 
   let getStatements v = (tables ()).StmtCache.GetStmtInfos v
-
-  /// Finds how far the canonical frame address lies above the stack pointer at
-  /// the given address, as the FDE that starts at the given entry tells, if
-  /// the FDE counts it from the stack pointer there.
-  let tryFindFrameDepth (elf: BinFile.ELFBinFile) entry addr =
-    match elf.TryFindFDERange addr with
-    | Some range when range.Min = entry ->
-      match elf.TryFindCFARegOffset addr with
-      | Some(rid, off) when hdl.RegisterFactory.IsStackPointer rid -> Some off
-      | _ -> None
-    | _ ->
-      None
 
   /// Checks if the given statement puts a value in the stack pointer.
   let putsStackPointer stmt =
@@ -288,32 +365,6 @@ type State<'Lattice when 'Lattice: equality>
       |> Array.tryFind (fun ins -> ins.Address = pp.Address)
       |> Option.filter (fun _ -> puts.Length = 1)
       |> Option.map (fun ins -> ins.Address + uint64 ins.Length)
-    | _ ->
-      None
-
-  /// Finds how much deeper the frame of the function goes past the statement
-  /// at the given program point than on entry, as the FDE that starts at the
-  /// given entry tells.
-  let tryFindFrameGrowth elf entry pp =
-    let depthAt = tryFindFrameDepth elf entry
-    match depthAt entry, tryFindAddrPastSolePut pp |> Option.bind depthAt with
-    | Some depth0, Some depth -> Some(depth - depth0)
-    | _ -> None
-
-  /// Finds where the stack pointer points past the statement at the given
-  /// program point from the call frame information of the function, which
-  /// starts at the entry of the function: the canonical frame address stays
-  /// put, so the stack pointer lies as much below where it lies on entry as
-  /// the frame has grown deeper.
-  let tryFindStackPointerByFrame pp =
-    match hdl.File, entryPoint with
-    | (:? BinFile.ELFBinFile as elf), Some entry ->
-      match spInitial, tryFindFrameGrowth elf entry pp with
-      | Some(_, AddressDomain.StackAddr init), Some growth ->
-        let delta = BitVector(-(int64 growth), init.Length)
-        Some(AddressDomain.StackAddr(BitVector.Add(init, delta)))
-      | _ ->
-        None
     | _ ->
       None
 
@@ -755,7 +806,24 @@ type State<'Lattice when 'Lattice: equality>
   /// entry of the function. GCC computes the stack pointer that way past a
   /// loop that probes a big frame page by page.
   member _.TryFindStackPointerByFrame(pp: ProgramPoint) =
-    tryFindStackPointerByFrame pp
+    tryFindAddrPastSolePut pp |> Option.bind tryFindStackPointerByFrame
+
+  /// Finds where the stack pointer points on entry to the block of the given
+  /// definition from the call frame information of the function, if the
+  /// definition is the phi of the stack pointer there and the state knows the
+  /// entry of the function.
+  member _.TryFindStackPointerAtPhi(vp: VarPoint) =
+    if not (isStackPointer vp.VarKind)
+       || vp.ProgramPoint.HasCallSite
+       || Option.isNone frame.Value
+    then
+      None
+    else
+      match (tables ()).StmtCache.StmtOfBBLs.TryGetValue vp.ProgramPoint with
+      | true, (_, v) when vp.ProgramPoint = v.VData.Internals.PPoint ->
+        tryFindStackPointerOnEntry v
+      | _ ->
+        None
 
   /// Marks the given vertex as pending, which means that the vertex needs to be
   /// processed.
@@ -1372,9 +1440,12 @@ module internal AnalysisCore = begin
     let phi = evalPhi state.Lattice state.GetAbsValue
     let address = evalDefinition state state.EvalAddressPi spPhi
     let domain = evalDefinition state state.EvalPi phi
-    state.PrepareDomains(sp,
-                         address (evalAddressStatement state),
-                         domain (evalStatement state))
+    let evalAddress = address (evalAddressStatement state)
+    let evalAddressByFrame vp =
+      match state.TryFindStackPointerAtPhi vp with
+      | Some value -> value
+      | None -> evalAddress vp
+    state.PrepareDomains(sp, evalAddressByFrame, domain (evalStatement state))
 
   /// Finds the stack slot whose address the given argument register holds at
   /// the call, before holdInRegister discards that stack address.

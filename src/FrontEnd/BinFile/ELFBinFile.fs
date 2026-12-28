@@ -101,6 +101,17 @@ type ELFBinFile(path, bytes: byte[], baseAddrOpt, rfOpt) =
         if (snd fdes[mid]).PCBegin <= addr then lo <- mid else hi <- mid - 1
       if addr < (snd fdes[lo]).PCEnd then Some fdes[lo] else None
 
+  /// Finds the last of the given rows, which are in the order of the addresses
+  /// that they start at, to start at or before the given address.
+  let rec tryFindRow (rows: UnwindingEntry list) addr =
+    match rows with
+    | _ :: (next :: _ as rest) when next.Location <= addr ->
+      tryFindRow rest addr
+    | row :: _ when row.Location <= addr ->
+      Some row
+    | _ ->
+      None
+
   /// Finds the canonical frame address that the given FDE gives the code at
   /// addr. An FDE without rows keeps the initial state of its CIE throughout.
   let findCFA (cie: CIE, fde: FDE) addr =
@@ -108,8 +119,7 @@ type ELFBinFile(path, bytes: byte[], baseAddrOpt, rfOpt) =
     | [] ->
       Some cie.InitialUnwinding.Value.CFA
     | rows ->
-      rows
-      |> List.tryFindBack (fun row -> row.Location <= addr)
+      tryFindRow rows addr
       |> Option.map (fun row -> row.CanonicalFrameAddress)
 
   /// Maps the address that each FDE begins at to the position of the FDE in
