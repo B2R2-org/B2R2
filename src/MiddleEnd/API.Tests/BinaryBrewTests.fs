@@ -149,14 +149,17 @@ type BinaryBrewTests() =
     |> Array.sort
     |> Array.toList
 
-  /// Brews the given code of the given Intel ISA with the identification of
-  /// Intel code that frames leave uncovered.
-  let brewIntelUncovered (isa: string) (code: byte[]) =
-    let hdl = BinHandle.LoadRawImage(code, ISA isa)
+  /// Brews the given Intel binary with the identification of Intel code that
+  /// frames leave uncovered.
+  let brewUncovered (hdl: BinHandle) =
     let funcId =
       IntelFunctionIdentification(hdl, ExceptionInfo hdl)
       :> IFunctionIdentifiable
     BinaryBrew(hdl, funcId, CFGRecovery()).Functions
+
+  /// Brews the given code of the given Intel ISA as brewUncovered does.
+  let brewIntelUncovered (isa: string) (code: byte[]) =
+    brewUncovered (BinHandle.LoadRawImage(code, ISA isa))
 
   /// Brews the given 32-bit x86 code with the identification of Intel code
   /// that frames leave uncovered.
@@ -2721,6 +2724,45 @@ type BinaryBrewTests() =
     let fns = brewIntelUncovered "x64" (ByteArray.ofHexString code)
     let expected = [| 0x0UL; 0x6UL; 0xcUL |]
     CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
+
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``Aligned code that a jump table runs past starts a function``() =
+    (* The table of pick, rewritten to have two entries, runs into the one that
+       the code at 0x201320 reads, and so leads past the start of that code,
+       which nothing calls and no frame tells of. A function starts there,
+       unless the code past it jumps back into pick. *)
+    let hasStart case =
+      let bytes = readZippedBinary "elf_x64_jmptbl"
+      let patch (offset: int) hex =
+        (ByteArray.ofHexString hex).CopyTo(bytes, offset)
+      patch 0x25c "b6100000b7100000" (* 0x201312, 0x201313, less 0x20025c *)
+      patch 0x264 "d6100000d9100000" (* 0x20133a, 0x20133d, less 0x200264 *)
+      patch 0x26c "d6100000d9100000" (* both again *)
+      patch 0x298 "00000000" (* the end of the frames *)
+      [ "89f8" (* 0x201300: mov eax, edi *)
+        "488d0d53efffff" (* lea rcx, [rip-0x10ad], 0x20025c *)
+        "486304814801c8ffe0" (* jump to rcx+[rcx+rax*4] *)
+        "c3" (* 0x201312: ret *)
+        "31c0c3" (* 0x201313: xor eax, eax; ret *)
+        "662e0f1f840000000000" (* a nop *)
+        "89f8" (* 0x201320: mov eax, edi *)
+        "488d0d3befffff" (* lea rcx, [rip-0x10c5], 0x200264 *)
+        "486304814801c8ffe0" (* jump to rcx+[rcx+rax*4] *)
+        case (* 0x201332 *)
+        "31c9c3" (* 0x201335: xor ecx, ecx; ret *)
+        "6690" (* a nop *)
+        "31d2c3" (* 0x20133a: xor edx, edx; ret *)
+        "31f6c3" (* 0x20133d: xor esi, esi; ret *) ]
+      |> String.concat ""
+      |> patch 0x300
+      let fns = brewUncovered (BinHandle.LoadFileBytes(bytes, ISA "x64"))
+      Seq.contains 0x201320UL fns.Addresses
+    let actual =
+      [ "31c0c3" (* xor eax, eax; ret *)
+        "ebdf90" (* jmp 0x201313; nop *) ]
+      |> List.map hasStart
+    Assert.AreEqual<bool list>([ true; false ], actual)
 
   [<TestMethod>]
   member _.``Code past padding starts a chain of functions round by round``() =

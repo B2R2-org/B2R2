@@ -585,6 +585,47 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     | _ ->
       ValueNone
 
+  /// Returns where the code of the given block ends.
+  let endOf (v: IVertex<LowUIRBasicBlock>) = v.VData.Internals.Range.Max + 1UL
+
+  /// Checks if a branch of the given blocks of the given function, but for an
+  /// indirect jump, leads over the given address, one way or the other.
+  let branchesOver (fn: Function) (own: IVertex<LowUIRBasicBlock>[]) addr =
+    let isBefore (v: IVertex<LowUIRBasicBlock>) =
+      v.VData.Internals.Range.Min < addr
+    own
+    |> Array.exists (fun v ->
+      fn.CFG.GetSuccEdges v
+      |> Array.exists (fun e ->
+        e.Label <> IndirectJmpEdge
+        && not e.Second.VData.Internals.IsAbstract
+        && isBefore v <> isBefore e.Second))
+
+  /// Returns those of the given blocks of the given function that lie before
+  /// where the next function starts, if it starts among them, or else all of
+  /// them. GCC and Clang lay the jump tables of functions one after another,
+  /// so the recovery reads on past the end of a table into the next one, and
+  /// thus into the middle of the function that the next one is of, until it
+  /// knows of that function. The code between the blocks starts one if it
+  /// lies aligned past padding and starts cleanly, and if only indirect jumps
+  /// lead over it, as the code of one function branches to and fro.
+  let dropBlocksPastNext fn (own: IVertex<LowUIRBasicBlock>[]) =
+    let sorted = own |> Array.sortBy _.VData.Internals.Range.Min
+    let startsNextBetween codeEnd blockStart =
+      let start, padding = skipPadding blockStart codeEnd 0
+      padding > 0
+      && start < blockStart
+      && start % paddedAlignment = 0UL
+      && startsCleanly start
+      && not (branchesOver fn own start)
+    let rec countOwn idx codeEnd =
+      if idx = sorted.Length
+         || startsNextBetween codeEnd sorted[idx].VData.Internals.Range.Min
+      then idx
+      else countOwn (idx + 1) (max codeEnd (endOf sorted[idx]))
+    if not padsWithNops || Array.isEmpty own then own
+    else Array.truncate (countOwn 1 (endOf sorted[0])) sorted
+
   /// Finds where the function that follows the given one may start, past the
   /// padding that a compiler lays there, right past the code that the given
   /// one has built and its jump tables, which may lie past code that it
@@ -597,23 +638,19 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// padding does, as MSVC lays them past all of it, so none is needed past
   /// them, nor any alignment, as MSVC aligns nothing when it builds for size.
   /// So does a ud2 that follows the int3 that ends the code, as skipCrashEnd
-  /// tells, and code past which no padding is due, as endsUnpadded tells.
-  /// Returns the address with where the function starts, there if
-  /// startsNextAt holds, or else past the code there, as
-  /// tryFindStartPastUnreached tells of the code of GCC and Clang, which takes
-  /// more and so waits to be asked, as code that another function covers needs
-  /// no answer.
+  /// tells, and code past which no padding is due, as endsUnpadded tells. The
+  /// code of the given one ends where the next function starts among it, as
+  /// dropBlocksPastNext tells. Returns the address with where the function
+  /// starts, there if startsNextAt holds, or else past the code there, as
+  /// tryFindStartPastUnreached tells of the code of GCC and Clang, which
+  /// takes more and so waits to be asked, as code that another function
+  /// covers needs no answer.
   let findCandidatePast (fn: Function, next) =
-    match findOwnBlocks fn next with
+    match dropBlocksPastNext fn (findOwnBlocks fn next) with
     | [||] ->
       None
     | own ->
-      let codeEnd =
-        own
-        |> Array.map (fun v ->
-          let ins = v.VData.Internals.LastInstruction
-          ins.Address + uint64 ins.Length)
-        |> Array.max
+      let codeEnd = own |> Array.map endOf |> Array.max
       let tablesEnd = skipTables fn (findTablesStart fn codeEnd next)
       let crashEnd = skipCrashEnd own codeEnd
       let padStart =
