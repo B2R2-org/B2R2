@@ -27,6 +27,7 @@ namespace B2R2.MiddleEnd.Tests
 open Microsoft.VisualStudio.TestTools.UnitTesting
 open B2R2
 open B2R2.FrontEnd
+open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.MiddleEnd.ControlFlowAnalysis
 open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
@@ -145,3 +146,19 @@ type CFGBuilderTableTests() =
     table[0x20UL].Invalidate()
     let again = table.ReplaceFailedGuess(null, 0x20UL, ARM32Mode.Thumb)
     Assert.AreEqual<bool>(false, again)
+
+  [<TestMethod>]
+  member _.``Functions of the C++ library that throw never return``() =
+    (* std::terminate, std::__throw_out_of_range_fmt and, of libc++,
+       std::__1::__throw_system_error never return, while
+       std::uncaught_exception does. *)
+    let hdl = BinHandle.LoadRawImage([| 0xc3uy |], ISA "x64")
+    let cc = hdl.Conventions.Calling
+    let actual =
+      [ "_ZSt9terminatev"
+        "_ZSt24__throw_out_of_range_fmtPKcz"
+        "_ZNSt3__120__throw_system_errorEiPKc"
+        "_ZSt18uncaught_exceptionv" ]
+      |> List.map (ExternalFunctionLoader.ELF.getNoReturnStatusFromKnownFunc cc)
+    let expected = [ NoRet; NoRet; NoRet; NotNoRet ]
+    Assert.AreEqual<NonReturningStatus list>(expected, actual)

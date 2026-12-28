@@ -26,6 +26,7 @@
 /// such as whether they return, for each file format.
 module internal B2R2.MiddleEnd.ControlFlowAnalysis.ExternalFunctionLoader
 
+open System
 open System.Collections.Generic
 open B2R2.ABI
 open B2R2.MiddleEnd.ControlFlowGraph
@@ -36,27 +37,49 @@ module internal ELF = begin
   let private knownNoReturnFuncs =
     HashSet [| "__assert"
                "__assert_fail"
+               "__assert_perror_fail"
+               "__chk_fail"
                "__stack_chk_fail"
                "abort"
                "_abort"
                "exit"
                "_exit"
+               "_Exit"
+               "quick_exit"
+               "pthread_exit"
+               "err"
+               "errx"
+               "verr"
+               "verrx"
+               "longjmp"
+               "_longjmp"
+               "siglongjmp"
                "__longjmp_chk"
                "__cxa_bad_cast"
+               "__cxa_bad_typeid"
+               "__cxa_call_terminate"
                "__cxa_rethrow"
                "__cxa_throw"
+               "__cxa_throw_bad_array_length"
                "__cxa_throw_bad_array_new_length"
                "_Unwind_Resume"
+               "_ZSt9terminatev"
+               "_ZSt17rethrow_exceptionNSt15__exception_ptr13exception_ptrE"
+               "_ZSt21__glibcxx_assert_failPKciS0_S0_"
                "_gfortran_os_error"
                "_gfortran_runtime_error"
                "_gfortran_runtime_error_at"
                "_gfortran_stop_numeric"
                "_gfortran_stop_string"
-               "__libc_start_main"
-               "_ZSt20__throw_length_errorPKc"
-               "_ZSt17__throw_bad_allocv"
-               "_ZSt16__throw_bad_castv"
-               "longjmp" |]
+               "__libc_start_main" |]
+
+  /// Checks if the name is that of a function that throws an exception for the
+  /// headers of the C++ standard library, such as std::__throw_length_error,
+  /// none of which returns.
+  let private isCxxThrower (name: string) =
+    (name.StartsWith("_ZSt", StringComparison.Ordinal)
+     || name.StartsWith("_ZNSt", StringComparison.Ordinal))
+    && name.Contains "__throw_"
 
   /// A mapping from known conditionally-not-returning function names to the
   /// zero-based index of the argument that determines the return status.
@@ -68,7 +91,7 @@ module internal ELF = begin
   /// Gets the status of the known function of the given name, locating the
   /// argument that decides it by the given calling convention.
   let getNoReturnStatusFromKnownFunc (cc: CallingConvention) name =
-    if knownNoReturnFuncs.Contains name then
+    if knownNoReturnFuncs.Contains name || isCxxThrower name then
       NoRet
     else
       match knownCondNoReturnFuncMap.TryGetValue name with
