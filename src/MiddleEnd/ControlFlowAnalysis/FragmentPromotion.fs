@@ -47,16 +47,11 @@ type internal FragmentWay =
 /// the fragments.
 [<AutoOpen>]
 module private SplitOffRegionBounds =
-  /// How many functions may lie between two parts that a compiler split off
-  /// functions, one after the other, as a function may be split off as a
-  /// whole, which GNU ld lays among the parts.
+  /// How many functions may go on into a part that a compiler split off a
+  /// function, itself or through other parts: the function, and another one
+  /// whose code the compiler has merged with that of the function.
   [<Literal>]
-  let MaxFunctionsBetween = 1
-
-  /// How many functions or fragments may enter a part that a compiler split
-  /// off a function: the function, and another part of it.
-  [<Literal>]
-  let MaxPartJumpers = 2
+  let MaxPartOwners = 2
 
   /// How many fragments a run needs to hold, and how many functions need to
   /// enter them, at least, to tell the range of the parts that a compiler
@@ -202,21 +197,29 @@ type FragmentPromotion<'FnCtx, 'GlCtx>
   /// on, as collectAncestors tells, by the entry of the fragment.
   let ancestorsOf = Dictionary<Addr, HashSet<Addr>>()
 
+  /// Returns what goes on into the fragment at the given entry, and so on, as
+  /// collectAncestors tells, collecting it but once.
+  let findAncestors entry =
+    match ancestorsOf.TryGetValue entry with
+    | true, ancestors ->
+      ancestors
+    | false, _ ->
+      let ancestors = collectAncestors entry
+      ancestorsOf[entry] <- ancestors
+      ancestors
+
   /// Checks if the given target lies out of the range of everything that goes
   /// on into the fragment at the given entry, as collectAncestors tells: a
   /// fragment that runs as part of a function goes into another function
   /// only out of the range of that function, while a veneer that branches
   /// back into the function that jumps to it goes into its middle.
   let leavesAncestors entry target =
-    let ancestors =
-      match ancestorsOf.TryGetValue entry with
-      | true, ancestors ->
-        ancestors
-      | false, _ ->
-        let ancestors = collectAncestors entry
-        ancestorsOf[entry] <- ancestors
-        ancestors
-    ancestors |> Seq.forall (fun unit -> liesOutOfRange unit target)
+    findAncestors entry |> Seq.forall (fun unit -> liesOutOfRange unit target)
+
+  /// Returns the functions that go on into the fragment at the given entry,
+  /// themselves or through other fragments.
+  let findOwners entry =
+    findAncestors entry |> Seq.filter (isFragment >> not) |> Seq.toArray
 
   /// Checks if the given way into the fragment at the given entry jumps there
   /// as a function calls its tail, as the given check tells which functions
@@ -362,69 +365,78 @@ type FragmentPromotion<'FnCtx, 'GlCtx>
   /// tells functions, as isTailCallTarget tells, wherever they lie.
   let tailCallTargets = lazy findLeastSet isTailCallTarget
 
-  /// Tells from which side the ways into the fragment at the given entry
-  /// come, if it may be a part that a compiler split off a function: Some
-  /// true if from code above it alone, Some false if from code below it
-  /// alone, and None if from both sides, from nowhere, or from more functions
-  /// or fragments than MaxPartJumpers tells, as a part belongs to its
-  /// function alone, which may enter it from another part of its own.
+  /// Tells from which side functions go on into the fragment at the given
+  /// entry, as findOwners tells, if it may be a part that a compiler split off
+  /// one: Some true if from code above it alone, Some false if from code below
+  /// it alone, and None if from both sides, or if none does, or more do than
+  /// MaxPartOwners tells, as a part belongs to its function alone.
   let trySideOfPart entry =
-    let into = ways[entry]
-    let jumpers = into |> Seq.map _.Unit |> Seq.distinct |> Seq.length
-    if into.Count = 0 || jumpers > MaxPartJumpers then None
-    elif into |> Seq.forall (fun way -> way.Unit > entry) then Some true
-    elif into |> Seq.forall (fun way -> way.Unit < entry) then Some false
+    let owners = findOwners entry
+    if Array.isEmpty owners || owners.Length > MaxPartOwners then None
+    elif owners |> Array.forall (fun owner -> owner > entry) then Some true
+    elif owners |> Array.forall (fun owner -> owner < entry) then Some false
     else None
 
-  /// Returns the runs of fragments among the functions and the fragments in
-  /// address order, each as the entries of its fragments in order: fragments
-  /// entered from the same side, as trySideOfPart tells, each following the
-  /// one before it with at most MaxFunctionsBetween functions between them.
-  let findRuns () =
+  /// Returns where the functions and the fragments start, in order, each with
+  /// the side that trySideOfPart tells of a fragment.
+  let listSides () =
+    contexts.Keys
+    |> Seq.sort
+    |> Seq.map (fun entry ->
+      struct (entry, if isFragment entry then trySideOfPart entry else None))
+    |> Seq.toArray
+
+  /// Returns the runs of the given functions and fragments, which listSides
+  /// lists, that hold more fragments entered from the given side than anything
+  /// else, each as the entries of those fragments in order. A run starts at
+  /// the first of them, goes on for as long as they outnumber the rest, and
+  /// ends at the one up to which they do so the most: functions that the
+  /// compiler took for cold as a whole lie among the parts, up to eight in a
+  /// row in PostgreSQL.
+  let findRuns listed side =
     let runs = List<Addr[]>()
-    let mutable run = None
+    let members = List<Addr>()
+    let mutable lead = 0
+    let mutable best = struct (0, 0)
     let close () =
-      run
-      |> Option.iter (fun (_, members, _) ->
-        runs.Add(members |> List.rev |> List.toArray))
-      run <- None
-    for entry in contexts.Keys |> Seq.sort do
-      if isFragment entry then
-        match trySideOfPart entry, run with
-        | Some side, Some(runSide, members, _) when side = runSide ->
-          run <- Some(side, entry :: members, 0)
-        | Some side, _ ->
-          close ()
-          run <- Some(side, [ entry ], 0)
-        | None, _ ->
-          close ()
+      let struct (_, length) = best
+      if length > 0 then runs.Add(members.GetRange(0, length).ToArray()) else ()
+      members.Clear()
+      lead <- 0
+      best <- struct (0, 0)
+    for struct (entry, sideOfEntry) in listed do
+      if sideOfEntry = Some side then
+        members.Add entry
+        lead <- lead + 1
+        let struct (bestLead, _) = best
+        if lead > bestLead then best <- struct (lead, members.Count) else ()
+      elif lead > 1 then
+        lead <- lead - 1
       else
-        match run with
-        | Some(side, members, gap) when gap < MaxFunctionsBetween ->
-          run <- Some(side, members, gap + 1)
-        | _ ->
-          close ()
+        close ()
     close ()
     runs
 
-  /// Checks if every way into the fragments of the given run comes from code
-  /// out of the run, as the functions that a compiler split parts off lie
+  /// Checks if functions out of the given run go on into most of its fragments,
+  /// as findOwners tells, as the functions that a compiler split parts off lie
   /// apart from the parts, while functions that call their neighbors as their
   /// tails, which the recovery knows only as fragments, lie among them.
   let isEnteredFromOutside (members: Addr[]) =
     let first, last = members[0], Array.last members
-    members
-    |> Array.forall (fun entry ->
-      ways[entry]
-      |> Seq.forall (fun way -> way.Unit < first || way.Unit > last))
+    let isOutside owner = owner < first || owner > last
+    let entered =
+      members
+      |> Array.filter (findOwners >> Array.forall isOutside)
+      |> Array.length
+    entered > members.Length - entered
 
-  /// Checks if the fragments of the given run are entered from at least as
-  /// many functions as MinSplitOffRun tells: a compiler splits a part off each
-  /// function of its own, while functions that a single function jumps to,
-  /// as a dispatch does, may lie one after another as well.
-  let hasDistinctJumpers (members: Addr[]) =
+  /// Checks if at least as many functions as MinSplitOffRun tells go on into
+  /// the fragments of the given run, as findOwners tells: a compiler splits a
+  /// part off each function of its own, while functions that a single function
+  /// jumps to, as a dispatch does, may lie one after another as well.
+  let hasDistinctOwners (members: Addr[]) =
     members
-    |> Seq.collect (fun entry -> ways[entry] |> Seq.map _.Unit)
+    |> Seq.collect findOwners
     |> Seq.distinct
     |> Seq.length
     >= MinSplitOffRun
@@ -443,20 +455,21 @@ type FragmentPromotion<'FnCtx, 'GlCtx>
   /// The range of the parts that a compiler split off functions, if the
   /// layout of the fragments tells one: GNU ld lays them together, ahead of
   /// the code of the functions that they belong to, or past it, so they make
-  /// the longest run of fragments that findRuns finds, entered from out of
-  /// the run alone, as isEnteredFromOutside tells, from distinct functions,
-  /// as hasDistinctJumpers tells, mostly not as functions are entered, as
+  /// the longest run of fragments that findRuns finds, entered mostly from
+  /// out of the run, as isEnteredFromOutside tells, from distinct functions,
+  /// as hasDistinctOwners tells, mostly not as functions are entered, as
   /// isMostlyNoTailCallTargets tells, which holds at least MinSplitOffRun
   /// fragments. A part split off a function that runs without a frame looks
   /// like a function that the function calls as its tail, and no call frame
   /// information may tell it.
   let splitOffRegion =
     lazy
-      findRuns ()
+      let listed = listSides ()
+      Seq.append (findRuns listed true) (findRuns listed false)
       |> Seq.filter (fun members ->
         members.Length >= MinSplitOffRun
         && isEnteredFromOutside members
-        && hasDistinctJumpers members
+        && hasDistinctOwners members
         && isMostlyNoTailCallTargets members)
       |> Seq.sortBy (fun members -> -members.Length, members[0])
       |> Seq.tryHead

@@ -616,6 +616,67 @@ type BinaryBrewTests() =
     let expected = [| 0x0UL; 0x40UL; 0x50UL; 0x60UL; 0x70UL |]
     CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
 
+  /// Checks that the parts that a compiler splits off functions stay fragments
+  /// where whole functions lie among them, as those that the compiler takes for
+  /// cold do: of the parts at 0x30 on, of eight bytes each, the fourth and the
+  /// fifth are functions, w1 and w2, and the others are entered by the
+  /// functions at 0x70 on, of sixteen bytes each, all on a condition but the
+  /// one past w2, which looks like a function that f4 calls as its tail.
+  [<TestMethod>]
+  member _.``Parts split off functions among functions stay fragments``() =
+    let hexOf (n: int) = Convert.ToHexString(BitConverter.GetBytes n)
+    let part idx = 0x30 + 8 * idx
+    let caller idx = 0x70 + 0x10 * idx
+    let call idx target = "e8" + hexOf (target - (5 * idx + 5))
+    let enter idx target = (* test edi, edi; je target; mov eax, 1; ret *)
+      "85ff0f84" + hexOf (target - (caller idx + 8)) + "b801000000c3cccc"
+    let jump idx target = (* test edi, edi; jne; jmp target; mov eax, 1; ret *)
+      "85ff7505e9" + hexOf (target - (caller idx + 9)) + "b801000000c3cc"
+    let callees = List.map caller [ 0 .. 5 ] @ List.map part [ 3; 4 ]
+    let code =
+      List.mapi call callees
+      @ [ "c3"; String.replicate 7 "cc" ]
+      @ List.replicate 8 "31c0ffc8c3cccccc" (* xor eax, eax; dec eax; ret *)
+      @ List.map2 enter [ 0; 1; 2 ] (List.map part [ 0; 1; 2 ])
+      @ [ jump 3 (part 5) ]
+      @ List.map2 enter [ 4; 5 ] (List.map part [ 6; 7 ])
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let expected = 0 :: callees |> List.map uint64 |> List.sort
+    Assert.AreEqual<Addr list>(expected, Seq.toList fns.Addresses)
+
+  /// Checks that the parts that a compiler splits off functions stay fragments
+  /// where one goes on into another: f1 enters p1 and p3 on a condition, which
+  /// both go on into p2 between them, so that these three belong to f1, while
+  /// f0 jumps to p0 below them with the stack pointer where it entered.
+  [<TestMethod>]
+  member _.``Parts that parts of a function enter stay fragments``() =
+    let code =
+      [ "e83b000000" (* 0x00: main: call f0 *)
+        "e846000000" (* call f1 *)
+        "e851000000" (* call f2 *)
+        "e85c000000" (* call f3 *)
+        "c3" (* ret *)
+        String.replicate 3 "cc" (* int3 *)
+        "31c0ffc8c3cccccc" (* 0x18: p0: xor eax,eax; dec eax; ret *)
+        "31c0eb04cccccccc" (* 0x20: p1: xor eax,eax; jmp p2 *)
+        "ffc8c3cccccccccc" (* 0x28: p2: dec eax; ret *)
+        "31c0ebf4cccccccc" (* 0x30: p3: xor eax,eax; jmp p2 *)
+        "31c0c3cc" (* 0x38: p4: xor eax,eax; ret *)
+        "31c0c3cc" (* 0x3c: p5: xor eax,eax; ret *)
+        "85ff7505e9cfffffff" (* 0x40: f0: test edi,edi; jne; jmp p0 *)
+        "b801000000c3cc" (* mov eax,1; ret *)
+        "85ff74cc" (* 0x50: f1: test edi,edi; je p1 *)
+        "ffcf74d8" (* dec edi; je p3 *)
+        "b801000000c3cccc" (* mov eax,1; ret *)
+        "85ff74d4b801000000c3" (* 0x60: f2: test edi,edi; je p4; ... *)
+        String.replicate 6 "cc" (* int3 *)
+        "85ff74c8b801000000c3" ] (* 0x70: f3: test edi,edi; je p5; ... *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let expected = [| 0x0UL; 0x40UL; 0x50UL; 0x60UL; 0x70UL |]
+    CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
+
   /// Checks that functions that lie one after another, as parts split off
   /// functions do, are functions all the same where each function apart
   /// jumps to one of them with the stack pointer where it entered, as
