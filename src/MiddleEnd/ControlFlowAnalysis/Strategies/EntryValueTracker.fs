@@ -111,6 +111,12 @@ type internal EntryValueTracker(hdl: BinHandle) =
   /// tells.
   member _.IsOnStack addr = (tryGetSlot (evaluate addr)).IsSome
 
+  /// Checks if the given address lies on the stack below where the stack
+  /// pointer pointed on entry, as far as the way so far tells, where code
+  /// makes a frame of its own.
+  member _.IsInOwnFrame addr =
+    tryGetSlot (evaluate addr) |> ValueOption.exists (fun offset -> offset < 0L)
+
   /// Goes on past the given statement.
   member _.Follow stmt =
     match stmt with

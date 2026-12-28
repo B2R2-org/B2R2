@@ -179,6 +179,13 @@ type BinaryBrewTests() =
   let startsPastCall next =
     Seq.contains 0x10UL (brewPastCode "e830000000" next).Addresses
 
+  /// Brews the given 32-bit x86 code as brewX86Uncovered does, each piece of
+  /// it padded with nops to sixteen bytes, and lists where functions start.
+  let findStartsOnX86 (pieces: string list) =
+    let pad (hex: string) = hex + String.replicate (0x10 - hex.Length / 2) "90"
+    let code = pieces |> List.map pad |> String.concat ""
+    Seq.toList (brewX86Uncovered (ByteArray.ofHexString code)).Addresses
+
   /// Checks if a function starts at the given 32-bit x86 code at 0x10. The
   /// function before it calls the one at 0x20, mov ebx, [esp]; ret, and the
   /// one at 0x30, ret, and nops pad the rest.
@@ -2548,6 +2555,70 @@ type BinaryBrewTests() =
     let code = "488b4718" + "ffe0" + nops + "b801000000c3"
     let fns = brewIntelUncovered "x64" (ByteArray.ofHexString code)
     Assert.AreEqual<bool>(true, Seq.contains 0x10UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``A jump past a frame to code that readies one is a tail call``() =
+    (* The code at zero jumps to 0x20, which nothing else reaches: push ebx;
+       xor ebx, ebx; pop ebx; ret. A function starts there if the code has
+       freed a frame of its own before it jumps, as a function readies its
+       frame once at most on a way. Code that has readied none may do so there,
+       past an early return, past a register that it sets by way of the stack,
+       past an argument that it frees, or past one that it keeps where its
+       caller has a frame. The function at 0x30 returns. *)
+    let hasStart code =
+      findStartsOnX86 [ code; ""; "5331db5bc3"; "c3" ] |> List.contains 0x20UL
+    let actual =
+      [ "53e82a0000005beb17" (* push ebx; call 0x30; pop ebx; jmp 0x20 *)
+        "5331db5beb1a" (* push ebx; xor ebx, ebx; pop ebx; jmp 0x20 *)
+        "85c07501c3eb19" (* test eax, eax; jne 0x5; ret; jmp 0x20 *)
+        "6a0258eb1b" (* push 2; pop eax; jmp 0x20 *)
+        (* push 2; call 0x30; add esp, 4; jmp 0x20 *)
+        "6a02e82900000083c404eb14"
+        "895c2408eb1a" (* mov [esp+8], ebx; jmp 0x20 *) ]
+      |> List.map hasStart
+    let expected = [ true; true; false; false; false; false ]
+    Assert.AreEqual<bool list>(expected, actual)
+
+  [<TestMethod>]
+  member _.``A jump past a frame to code amid a function is none``() =
+    (* push ebx; xor ebx, ebx; pop ebx; jmp 0x20 leads to mov [esp+8], ebx; ret,
+       which keeps EBX where its caller has a frame. *)
+    let starts = findStartsOnX86 [ "5331db5beb1a"; ""; "895c2408c3" ]
+    Assert.AreEqual<Addr list>([ 0x0UL ], starts)
+
+  [<TestMethod>]
+  member _.``A function may leave for one between it and its caller``() =
+    (* The function at 0x10 jumps to the one at 0x40, over the one at 0x20,
+       which that one calls as its tail in turn. The recovery finds the one at
+       0x20 to be a function only once it finds the one at 0x50, which calls
+       it, and so ends the range of the one at 0x10. *)
+    let starts =
+      findStartsOnX86
+        [ "e80b000000c3" (* 0x00: call 0x10; ret *)
+          "5331db5beb2a" (* 0x10: push ebx; xor ebx, ebx; pop ebx; jmp 0x40 *)
+          "31c0c3" (* 0x20: xor eax, eax; ret *)
+          "c3" (* 0x30: ret *)
+          "5331db5bebda" (* 0x40: push ebx; xor ebx, ebx; pop ebx; jmp 0x20 *)
+          "e8cbffffffc3" (* 0x50: call 0x20; ret *) ]
+    let expected = [ 0x0UL; 0x10UL; 0x20UL; 0x30UL; 0x40UL; 0x50UL ]
+    Assert.AreEqual<Addr list>(expected, starts)
+
+  [<TestMethod>]
+  member _.``A function that jumps from both sides lead to is one``() =
+    (* The functions at 0x20 and 0x50 both call the one at 0x30 as their tail,
+       the first of them within its range, while the ones at 0x10 and 0x40 call
+       those two likewise. The recovery knows the code at 0x30 by the jump from
+       0x50 before it comes to the one from 0x20. *)
+    let starts =
+      findStartsOnX86
+        [ "e83b000000e806000000c3" (* 0x00: call 0x40; call 0x10; ret *)
+          "5331db5beb0a" (* 0x10: push ebx; xor ebx, ebx; pop ebx; jmp 0x20 *)
+          "5331db5beb0a" (* 0x20: push ebx; xor ebx, ebx; pop ebx; jmp 0x30 *)
+          "5331db5bc3" (* 0x30: push ebx; xor ebx, ebx; pop ebx; ret *)
+          "5331db5beb0a" (* 0x40: push ebx; xor ebx, ebx; pop ebx; jmp 0x50 *)
+          "5331db5bebda" (* 0x50: push ebx; xor ebx, ebx; pop ebx; jmp 0x30 *) ]
+    let expected = [ 0x0UL; 0x10UL; 0x20UL; 0x30UL; 0x40UL; 0x50UL ]
+    Assert.AreEqual<Addr list>(expected, starts)
 
   [<TestMethod>]
   member _.``Unaligned code between padded functions starts none``() =

@@ -206,6 +206,30 @@ module private IntelCFGRecoveryRules =
     | Ok ins when (ins :?> Instruction).Opcode = Opcode.INT3 -> true
     | _ -> readsAsData ctx gapAddr
 
+  /// Checks if the function of the given context has readied a frame and freed
+  /// it by the jump at jmpAddr, which ends one of its blocks.
+  let hasFreedFrameBy (ctx: CFGBuildingContext<_, _>) jmpAddr =
+    let endsInJump (v: IVertex<LowUIRBasicBlock>) =
+      let bbl = v.VData.Internals
+      not bbl.IsAbstract && bbl.LastInstruction.Address = jmpAddr
+    ctx.CFG.Vertices
+    |> Array.tryFind endsInJump
+    |> Option.exists (TailCallEvidence.hasFreedFrame ctx)
+
+  /// Checks if the jump at jmpAddr leaves the function of the given context
+  /// for another one at the given target within its range, which readies a
+  /// frame of its own, as TailCallEvidence tells, and keeps the calling
+  /// convention, as IntelCode tells, once the function has freed its frame: a
+  /// compiler readies the frame of a function once at most on a way through it.
+  /// So heap_redo of PostgreSQL jumps to heap_xlog_update, which nothing else
+  /// leads to. A jump from code that has readied no frame tells nothing, as a
+  /// function may do some work before it readies its own.
+  let leavesForAnotherFrame (ctx: CFGBuildingContext<_, _>) jmpAddr target =
+    target <> ctx.FunctionAddress
+    && TailCallEvidence.looksLikeFunction ctx target
+    && IntelCode.startsCleanly ctx.BinHandle ctx.ScanningUnit target
+    && hasFreedFrameBy ctx jmpAddr
+
 /// Represents the rules of the CFG recovery for Intel: the rules of every
 /// architecture, except that a call that 32-bit code makes only to read the PC
 /// calls no function, nor does a call to a label of its function or to a
@@ -218,11 +242,12 @@ module private IntelCFGRecoveryRules =
 /// that a jump from code that a frame of a PE image covers to code that none
 /// covers calls the code there as its tail, as the x64 ABI makes a frame cover
 /// all the code of a function that has one, that a function that starts
-/// with a jump right past itself, or a near jump of a PE image past nothing
-/// but int3, leaves for the code there, though it lies within the range of
-/// its function, and that a conditional jump of leaf code of a PE image
-/// to code below its function, right past int3 or a ret, may call a function
-/// there as its tail.
+/// with a jump right past itself, a near jump of a PE image past nothing but
+/// int3, or a jump past the frame of its function to code that readies another
+/// one, leaves for the code there, though it lies within the range of its
+/// function, and that a conditional jump of leaf code of a PE image to code
+/// below its function, right past int3 or a ret, may call a function there as
+/// its tail.
 type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
@@ -231,9 +256,12 @@ type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
     | NotTailCall | EntersFragment
       when leavesFrameForLeafCode ctx jmpAddr target ->
       TailCall
-    | NotTailCall
+    | EntersFragment when not (isWithinRange ctx target) ->
+      EntersFragment
+    | NotTailCall | EntersFragment
       when jumpsPastEntry ctx jmpAddr target
-           || jumpsNearPastPadding ctx jmpAddr target ->
+           || jumpsNearPastPadding ctx jmpAddr target
+           || leavesForAnotherFrame ctx jmpAddr target ->
       LeavesWithinRange
     | judgment ->
       judgment

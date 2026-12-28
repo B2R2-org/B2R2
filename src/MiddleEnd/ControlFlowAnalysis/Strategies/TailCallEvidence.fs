@@ -216,22 +216,52 @@ module internal TailCallEvidence =
     queue.Enqueue v
     search ()
 
+  /// Follows the given vertex with the given tracker, a callee through what
+  /// its summary tells, running the given action on each statement of the code
+  /// first.
+  let private follow (tracker: EntryValueTracker) onStmt (v: IVertex<_>) =
+    let bbl = (v.VData: LowUIRBasicBlock).Internals
+    if bbl.IsAbstract then
+      Array.iter tracker.Follow bbl.AbstractContent.Rundown
+    else
+      v.VData.IR.Iter(fun stmt ->
+        onStmt stmt
+        tracker.Follow stmt)
+
   /// Checks if the stack pointer points where it pointed as the code of the
   /// given context was entered, on exit from the given vertex, along a way
   /// there through the summaries of the callees on it. Every way to a place
   /// in compiled code leaves the stack pointer the same.
   let leavesStackAsEntered (ctx: CFGBuildingContext<_, _>) v =
     let tracker = EntryValueTracker ctx.BinHandle
-    let follow (v: IVertex<LowUIRBasicBlock>) =
-      let bbl = v.VData.Internals
-      if bbl.IsAbstract then
-        Array.iter tracker.Follow bbl.AbstractContent.Rundown
-      else
-        v.VData.IR.Iter tracker.Follow
     match tryFindWayTo ctx v with
     | Some way ->
-      List.iter follow way
+      List.iter (follow tracker ignore) way
       tracker.KeepsStackPointer
+    | None ->
+      false
+
+  /// Checks if the code of the given context has readied a frame and freed it
+  /// by the end of the given vertex, along a way there as leavesStackAsEntered
+  /// follows one: it has saved a register for its caller in a frame of its own,
+  /// and the stack pointer points where it pointed as the code was entered.
+  /// What code pushes for the functions it calls is no frame, nor is where a
+  /// fragment amid a function keeps what that has in a register.
+  let hasFreedFrame (ctx: CFGBuildingContext<_, _>) v =
+    let tracker = EntryValueTracker ctx.BinHandle
+    let kept = findUnknownKeptRegisters ctx
+    let hasSaved = ref false
+    let noteSave stmt =
+      match stmt with
+      | Store(Addr = addr; Value = value)
+        when tracker.IsInOwnFrame addr && isAnyAsItWas tracker kept value ->
+        hasSaved.Value <- true
+      | _ ->
+        ()
+    match tryFindWayTo ctx v with
+    | Some way ->
+      List.iter (follow tracker noteSave) way
+      hasSaved.Value && tracker.KeepsStackPointer
     | None ->
       false
 
@@ -252,13 +282,16 @@ module internal TailCallEvidence =
     | _ ->
       false
 
+  /// Checks if the code at the given address looks like the start of a
+  /// function: it saves a register for its caller first, and no call frame
+  /// information rules out that a function starts there.
+  let looksLikeFunction (ctx: CFGBuildingContext<_, _>) addr =
+    not (isRuledOutByFrames ctx.BinHandle addr) && savesRegisterFirst ctx addr
+
   /// Checks if the jump that ends the given vertex of the code of the given
   /// context calls a function at the given target as its tail, as the way to
   /// the jump and the code there tell: the stack pointer points where it did
-  /// as the code was entered, the code at the target saves a register for its
-  /// caller first, and no call frame information rules out that a function
-  /// starts there.
+  /// as the code was entered, and the code at the target looks like the start
+  /// of a function.
   let callsFunction (ctx: CFGBuildingContext<_, _>) v target =
-    not (isRuledOutByFrames ctx.BinHandle target)
-    && savesRegisterFirst ctx target
-    && leavesStackAsEntered ctx v
+    looksLikeFunction ctx target && leavesStackAsEntered ctx v

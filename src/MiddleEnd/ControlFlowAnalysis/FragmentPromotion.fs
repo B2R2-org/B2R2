@@ -272,12 +272,12 @@ type FragmentPromotion<'FnCtx, 'GlCtx>
 
   /// Checks if the given target lies in the range of what goes on into the
   /// fragment at the given entry by the given way, past where that starts: up
-  /// to where its range ends, or up to the fragment, if the way leaves for
-  /// it within the range.
+  /// to where its range ends, but no further than the fragment, if the way
+  /// leaves for it within the range.
   let liesInRangeOf entry (way: FragmentWay) target =
     target > way.Unit
-    && (if way.LeavesWithinRange then target < entry
-        else not (liesOutOfRange way.Unit target))
+    && not (liesOutOfRange way.Unit target)
+    && (not way.LeavesWithinRange || target < entry)
 
   /// Checks if the code of the fragment at the given entry, or that of the
   /// fragments that it goes on into, goes back into the range of something
