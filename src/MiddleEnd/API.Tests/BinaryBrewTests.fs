@@ -162,6 +162,33 @@ type BinaryBrewTests() =
   /// that frames leave uncovered.
   let brewX86Uncovered code = brewIntelUncovered "x86" code
 
+  /// Brews x64 code whose first function, at zero, calls the one at 0x30 and
+  /// ends at 0x10 with the given instruction of five bytes, such as a call to
+  /// the function at 0x40, which never returns, right before the given code.
+  /// Nops pad the rest.
+  let brewPastCode last next =
+    let pad size (hex: string) =
+      hex + String.replicate (size - hex.Length / 2) "90"
+    let first = "e82b000000" + "660f1f440000" + last
+    first + pad 0x20 next + pad 0x10 "c3" + "0f0b"
+    |> ByteArray.ofHexString
+    |> brewIntelUncovered "x64"
+
+  /// Checks if a function starts at the given x64 code, which brewPastCode
+  /// lays right past a call that never returns.
+  let startsPastCall next =
+    Seq.contains 0x10UL (brewPastCode "e830000000" next).Addresses
+
+  /// Checks if a function starts at the given 32-bit x86 code at 0x10. The
+  /// function before it calls the one at 0x20, mov ebx, [esp]; ret, and the
+  /// one at 0x30, ret, and nops pad the rest.
+  let startsOnX86 code =
+    let pad (hex: string) =
+      hex + String.replicate (0x10 - hex.Length / 2) "90"
+    let bytes = pad "e81b000000e826000000c3" + pad code + pad "8b1c24c3" + "c3"
+    let fns = brewX86Uncovered (ByteArray.ofHexString bytes)
+    Seq.contains 0x10UL fns.Addresses
+
   /// Brews the given 32-bit x86 code at address zero, which calls the given
   /// helper laid at 0x20, past int3 padding.
   let brewX86WithHelper (code: byte[]) (helper: byte[]) =
@@ -2378,6 +2405,190 @@ type BinaryBrewTests() =
     let code = ByteArray.ofHexString ("ffe0" + padding + "b801000000c3")
     let fns = brewX86Uncovered code
     Assert.AreEqual<bool>(false, Seq.contains 0x10UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``Code that nops align past a function starts one``() =
+    (* ret; nops up to 0x10; mov eax, 1; ret: GCC and Clang pad functions with
+       nops of several bytes on x64, and with those that LEA makes on x86. *)
+    let code past = "c3" + past + "b801000000c3" |> ByteArray.ofHexString
+    let onX64 = code ("66662e0f1f840000000000" + "0f1f4000")
+    let onX86 = code ("8db42600000000" + "8db600000000" + "6690")
+    let actual =
+      [ brewIntelUncovered "x64" onX64; brewX86Uncovered onX86 ]
+      |> List.map (fun fns -> Seq.contains 0x10UL fns.Addresses)
+    Assert.AreEqual<bool list>([ true; true ], actual)
+
+  [<TestMethod>]
+  member _.``A move that clears half a register pads no function``() =
+    (* ret; nops up to 0x10; mov edi, edi; lea rax, [rdi*8]; ret: on x64, the
+       move clears the upper half of RDI, as GCC has a function do first that
+       takes an index of 32 bits, so the function starts with it. *)
+    let past = "66662e0f1f840000000000" + "0f1f4000"
+    let code = "c3" + past + "89ff" + "488d04fd00000000" + "c3"
+    let fns = brewIntelUncovered "x64" (ByteArray.ofHexString code)
+    Assert.AreEqual<bool>(true, Seq.contains 0x10UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``Code that nops leave unaligned starts no function``() =
+    (* ret; nops up to 0x8; mov eax, 1; ret: a compiler lays nops to align what
+       follows, so nops that align it with less than sixteen bytes lie before
+       a block of a function, such as the head of a loop. *)
+    let code = ByteArray.ofHexString ("c3" + "0f1f8000000000" + "b801000000c3")
+    let fns = brewIntelUncovered "x64" code
+    Assert.AreEqual<bool>(false, Seq.contains 0x8UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``Aligned code past code that goes elsewhere starts a function``() =
+    (* mov eax, 1; ret lies right past a call that never returns, or right past
+       a jump. A compiler lays no nops between two functions if the first one
+       ends where the second one is to start. *)
+    let next = "b801000000c3"
+    let expected = [| 0x0UL; 0x10UL; 0x30UL; 0x40UL |]
+    let pastCall = (brewPastCode "e830000000" next).Addresses
+    let pastJump = (brewPastCode "e920000000" next).Addresses
+    CollectionAssert.AreEqual(expected, Seq.toArray pastCall)
+    CollectionAssert.AreEqual(expected[..2], Seq.toArray pastJump)
+
+  [<TestMethod>]
+  member _.``Code that breaks the calling convention starts no function``() =
+    (* Code amid a function relies on what the start of the function has done:
+       the code that catches an exception overwrites RBX without saving it,
+       even past a jump, saves it above where the stack starts, in the frame of
+       the caller, writes where the return address of a function lies, frees
+       what the function has allocated, and reads what RBX held before it, or
+       does any of that past a conditional jump, and the code past a call that
+       its compiler did not know never to return calls through a pointer with
+       the stack unaligned, as the return address leaves it. *)
+    let actual =
+      [ "4889c3c3" (* mov rbx, rax; ret *)
+        "eb004889c3c3" (* jmp 0x12; mov rbx, rax; ret *)
+        "48895c2420c3" (* mov [rsp+0x20], rbx; ret *)
+        "48890424c3" (* mov [rsp], rax; ret *)
+        "4883c408c3" (* add rsp, 8; ret *)
+        "4885dbc3" (* test rbx, rbx; ret *)
+        (* test eax, eax; je 0x15; ret; mov rbx, rax; ret *)
+        "85c07401c34889c3c3"
+        "ff5708c3" (* call [rdi+8]; ret *) ]
+      |> List.map startsPastCall
+    Assert.AreEqual<bool list>(List.replicate 8 false, actual)
+
+  [<TestMethod>]
+  member _.``Code that follows the calling convention starts a function``() =
+    (* A move to BL leaves the rest of RBX as is, a function may return early
+       before it saves RBX, or keep it in RSI while CPUID sets it, and it calls
+       through a pointer with the stack aligned, but the function at 0x30 with
+       the stack as is, as GCC does if a function of the same file, which calls
+       no other, needs none. *)
+    let actual =
+      [ "53b30188d85bc3" (* push rbx; mov bl, 1; mov al, bl; pop rbx; ret *)
+        (* test eax, eax; je 0x15; ret; push rbx; mov rbx, rax; pop rbx; ret *)
+        "85c07401c3534889c35bc3"
+        "4887de0fa24887dec3" (* xchg rsi, rbx; cpuid; xchg rsi, rbx; ret *)
+        "50ff570858c3" (* push rax; call [rdi+8]; pop rax; ret *)
+        "e81b000000c3" (* call 0x30; ret *) ]
+      |> List.map startsPastCall
+    Assert.AreEqual<bool list>(List.replicate 5 true, actual)
+
+  [<TestMethod>]
+  member _.``Code that breaks the convention of x86 starts no function``() =
+    (* The thunk at 0x20 sets EBX, which the code has not saved, and a call
+       through a pointer needs the stack aligned. *)
+    let actual =
+      [ "e80b000000c3" (* call 0x20; ret *)
+        "83ec0c50ff10c3" (* sub esp, 12; push eax; call [eax]; ret *) ]
+      |> List.map startsOnX86
+    Assert.AreEqual<bool list>([ false; false ], actual)
+
+  [<TestMethod>]
+  member _.``Code that follows the convention of x86 starts a function``() =
+    (* GCC passes the first argument of a function of the same file in EAX, a
+       nop that LEA makes of ESI leaves ESI as is, a function may save EBX at a
+       negative displacement from its frame pointer, and it may overwrite its
+       own argument with what it has put in EBX since it saved it. *)
+    let actual =
+      [ "8b4004c3" (* mov eax, [eax+4]; ret *)
+        "53e80a0000005bc3" (* push ebx; call 0x20; pop ebx; ret *)
+        "83ec0850ff10c3" (* sub esp, 8; push eax; call [eax]; ret *)
+        "31c08db42600000000c3" (* xor eax, eax; lea esi, [esi]; ret *)
+        (* push ebp; mov ebp, esp; sub esp, 0x18
+           mov [ebp-4], ebx; xor ebx, ebx; leave; ret *)
+        "5589e583ec18895dfc31dbc9c3"
+        (* push ebx; mov ebx, [esp+0x10]; mov [esp+8], ebx; pop ebx; jmp 0 *)
+        "538b5c2410895c24085be9e1ffffff" ]
+      |> List.map startsOnX86
+    Assert.AreEqual<bool list>(List.replicate 6 true, actual)
+
+  [<TestMethod>]
+  member _.``Code past code that nothing reaches starts a function``() =
+    (* The code at 0x10 catches an exception, as no frame tells of, and nops
+       align mov eax, 1; ret past it at 0x20, where a function starts unless
+       the code at 0x10 runs on, or jumps, there or past it. The function at
+       0x30 returns, and the one at 0x40 never does. *)
+    let hasStart (unreached: string) =
+      let nops = String.replicate (0x10 - unreached.Length / 2) "90"
+      let next = unreached + nops + "b801000000c3"
+      Seq.contains 0x20UL (brewPastCode "e830000000" next).Addresses
+    let actual =
+      [ "4889c3c3" (* mov rbx, rax; ret *)
+        "4889c3e828000000" (* mov rbx, rax; call 0x40 *)
+        "4889c3e818000000" (* mov rbx, rax; call 0x30 *)
+        "4889c3eb0b" (* mov rbx, rax; jmp 0x20 *)
+        "4889c3740dc3" (* mov rbx, rax; je 0x22; ret *)
+        "4889c3" (* mov rbx, rax *) ]
+      |> List.map hasStart
+    let expected = [ true; true; false; false; false; false ]
+    Assert.AreEqual<bool list>(expected, actual)
+
+  [<TestMethod>]
+  member _.``Code past a jump through a function pointer starts a function``() =
+    (* mov rax, [rdi+0x18]; jmp rax; nops up to 0x10; mov eax, 1; ret: the jump
+       calls the function that the object points to as its tail, for a jump
+       table is read by a scaled index, so it goes nowhere near. *)
+    let nops = String.replicate 10 "90"
+    let code = "488b4718" + "ffe0" + nops + "b801000000c3"
+    let fns = brewIntelUncovered "x64" (ByteArray.ofHexString code)
+    Assert.AreEqual<bool>(true, Seq.contains 0x10UL fns.Addresses)
+
+  [<TestMethod>]
+  member _.``Unaligned code between padded functions starts none``() =
+    (* call 0x20; ret; nops up to 0x10; and there, ret; the code; nops up to
+       0x20; ret: padding shows that the compiler aligns the functions around
+       the code at 0x11, so it starts none, unless it readies a frame. *)
+    let hasStart code =
+      let pad size (hex: string) =
+        hex + String.replicate (size - hex.Length / 2) "90"
+      let bytes = pad 0x10 "e81b000000c3" + pad 0x10 ("c3" + code) + "c3"
+      let fns = brewIntelUncovered "x64" (ByteArray.ofHexString bytes)
+      Seq.contains 0x11UL fns.Addresses
+    let actual =
+      [ "488d8000100000c3" (* lea rax, [rax+0x1000]; ret *)
+        "534889fb5bc3" (* push rbx; mov rbx, rdi; pop rbx; ret *) ]
+      |> List.map hasStart
+    Assert.AreEqual<bool list>([ false; true ], actual)
+
+  [<TestMethod>]
+  member _.``Unaligned code past a jump starts a function with a frame``() =
+    (* call 0xd; jmp 0; the code; ret: as no padding tells where a function
+       starts, the code at 0x7 does so only if it readies a frame. *)
+    let findStarts code =
+      let bytes = ByteArray.ofHexString ("e808000000" + "ebf9" + code + "c3")
+      Seq.toList (brewIntelUncovered "x64" bytes).Addresses
+    let actual =
+      [ "534889fb5bc3" (* push rbx; mov rbx, rdi; pop rbx; ret *)
+        "b801000000c3" (* mov eax, 1; ret *) ]
+      |> List.map findStarts
+    let expected = [ [ 0x0UL; 0x7UL; 0xdUL ]; [ 0x0UL; 0xdUL ] ]
+    Assert.AreEqual<Addr list list>(expected, actual)
+
+  [<TestMethod>]
+  member _.``Unaligned code past the ret of a function starts one``() =
+    (* call 0xc; ret; mov eax, 1; ret; ret: a compiler that does not optimize,
+       or that builds for size, aligns no function and pads none, so one starts
+       at 0x6, right past the first ret. *)
+    let code = "e807000000" + "c3" + "b801000000c3" + "c3"
+    let fns = brewIntelUncovered "x64" (ByteArray.ofHexString code)
+    let expected = [| 0x0UL; 0x6UL; 0xcUL |]
+    CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
 
   [<TestMethod>]
   member _.``Code past padding starts a chain of functions round by round``() =

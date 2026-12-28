@@ -30,6 +30,7 @@ open System.Runtime.CompilerServices
 open System.Threading
 open B2R2
 open B2R2.FrontEnd
+open B2R2.FrontEnd.BinLifter
 open B2R2.FrontEnd.BinFile
 open B2R2.MiddleEnd.BinGraph
 open B2R2.MiddleEnd.ControlFlowGraph
@@ -42,16 +43,17 @@ open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies.FunctionIdentificationCommon
 /// functions that touch the stack, and an ELF image built without unwind
 /// tables. It takes what the binary tells, as FunctionIdentification does,
 /// and then the code that pointers lead to, the code that follows the
-/// functions that the recovery has built past the padding that MSVC lays
-/// between functions, or past the jump tables that MSVC lays at their end,
-/// and the code where a code section of a PE image starts, where a function
-/// starts even if nothing reaches it, as one that the linker keeps does. A
-/// function starts there only where its code starts cleanly, as IntelCode
-/// tells, and no frame that the binary tells of covers it. The pointers are
-/// those that the relocations of the binary write in its data, but those in
-/// the scope tables of SEH, whose code runs within the frame of a function,
-/// and the code addresses that recovered code takes, never those that a sweep
-/// of the code reads, as a word of a jump table reads as one too.
+/// functions that the recovery has built past the padding that compilers lay
+/// between functions, int3 for MSVC and nops for GCC and Clang, past the jump
+/// tables that MSVC lays at their end, or past code that nothing reaches, and
+/// the code where a code section of a PE image starts, where a function starts
+/// even if nothing reaches it, as one that the linker keeps does. A function
+/// starts there only where its code starts cleanly, as IntelCode tells, and no
+/// frame that the binary tells of covers it. The pointers are those that the
+/// relocations of the binary write in its data, but those in the scope tables
+/// of SEH, whose code runs within the frame of a function, and the code
+/// addresses that recovered code takes, never those that a sweep of the code
+/// reads, as a word of a jump table reads as one too.
 type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   let metadata = FunctionIdentification(hdl, exnInfo) :> IFunctionIdentifiable
 
@@ -134,20 +136,33 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       |> Seq.filter isCodePointer
       |> Seq.distinct
       |> Seq.filter (fun addr -> not (sehCode.Contains addr))
-      |> Seq.filter startsCleanly
       |> Seq.toArray
+      |> ParallelArray.filter startsCleanly
     | None ->
       [||]
 
-  /// Skips the int3 that pads code from the given address on, up to the given
-  /// next entry, returning where the padding ends and how long it runs.
-  let rec skipInt3 next (addr: Addr) count =
+  /// Tells whether the compiler of the binary aligns functions with nops, as
+  /// GCC and Clang do, while MSVC pads them with int3 alone.
+  let padsWithNops = file.Format <> FileFormat.PEBinary
+
+  /// Skips the int3, and the nops if the compiler pads functions with them,
+  /// that pad code from the given address on, up to the given next entry,
+  /// returning where the padding ends and how long it runs.
+  let rec skipPadding next (addr: Addr) count =
     if addr >= next then
       addr, count
     else
       match hdl.TryReadUInt(addr, 1) with
-      | Ok 0xccUL -> skipInt3 next (addr + 1UL) (count + 1)
-      | _ -> addr, count
+      | Ok 0xccUL ->
+        skipPadding next (addr + 1UL) (count + 1)
+      | Ok _ when padsWithNops ->
+        match lu.Value.TryParseInstruction addr with
+        | Ok ins when IntelCode.isAligningNop hdl ins ->
+          skipPadding next (addr + uint64 ins.Length) (count + int ins.Length)
+        | _ ->
+          addr, count
+      | _ ->
+        addr, count
 
   /// Returns where the code sections of a PE image start, past the int3 that
   /// may pad them, where the code starts cleanly: the linker of MSVC lays a
@@ -158,7 +173,7 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       [||]
     else
       codeRanges
-      |> Array.map (fun r -> fst (skipInt3 (r.Max + 1UL) r.Min 0))
+      |> Array.map (fun r -> fst (skipPadding (r.Max + 1UL) r.Min 0))
       |> Array.filter (fun addr -> isCodePointer addr && startsCleanly addr)
 
   /// Returns the code addresses that the code that the recovery has built for
@@ -337,6 +352,16 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       let ins = v.VData.Internals.LastInstruction
       (ins.IsRET || ins.IsExit) && ins.Address + uint64 ins.Length = codeEnd)
 
+  /// Tells whether the given blocks end their code at the given address with a
+  /// jump on no condition, or with a call, which the recovery has found never
+  /// to return there, as it would have gone on past the call otherwise.
+  let goesElsewhereAt (own: IVertex<LowUIRBasicBlock>[]) codeEnd =
+    own
+    |> Array.exists (fun v ->
+      let ins = v.VData.Internals.LastInstruction
+      ins.IsBranch && not ins.IsCondBranch
+      && ins.Address + uint64 ins.Length = codeEnd)
+
   /// Tells whether the given registers hold, as the code of the given vertex
   /// of the given function ends, a pointer that the code reads, as IntelCode
   /// tells: the last instruction of the vertex that writes one of them reads
@@ -359,11 +384,12 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
         && Array.forall (holdsPointer fn rids (depth - 1)) preds
 
   /// Tells whether the indirect jump that ends the given vertex of the given
-  /// function goes through a pointer to a function, which no jump table of
-  /// 32-bit code that MSVC reads by a scaled index does: it reads the pointer
-  /// itself, or it goes to where a register holds one that the code reads, up
-  /// to two vertices back, as code checks the pointer for null first, or
-  /// reads it before a loop and pops the registers that it saved past it.
+  /// function goes through a pointer to a function, which no jump through a
+  /// table does that code reads by a scaled index, as the code of GCC and Clang
+  /// and the 32-bit code of MSVC do: it reads the pointer itself, or it goes to
+  /// where a register holds one that the code reads, up to two vertices back,
+  /// as code checks the pointer for null first, or reads it before a loop and
+  /// pops the registers that it saved past it.
   let jumpsThroughPointer (fn: Function) (v: IVertex<LowUIRBasicBlock>) =
     let ins = v.VData.Internals.LastInstruction
     match IntelCode.tryGetJumpRegisters hdl ins with
@@ -372,13 +398,15 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
 
   /// Tells whether the indirect jump that ends the given vertex of the given
   /// function calls a function as its tail: a REX.W marks it, as MSVC marks
-  /// one of x64 code, or it goes through a pointer to a function in the
-  /// 32-bit code of a PE image.
+  /// one of x64 code, or it goes through a pointer to a function in the code
+  /// of another compiler or in the 32-bit code of a PE image.
   let isTailJump fn (v: IVertex<LowUIRBasicBlock>) =
     IntelCode.isMarkedTailJump v.VData.Internals.LastInstruction
-    || (file.Format = FileFormat.PEBinary
-        && hdl.ISA.IsX86
-        && jumpsThroughPointer fn v)
+    || (padsWithNops || hdl.ISA.IsX86) && jumpsThroughPointer fn v
+
+  /// Checks if the instruction jumps through a register or memory.
+  let isIndirectJump (ins: IInstruction) =
+    ins.IsIndirectBranch && not ins.IsCall && not ins.IsRET
 
   /// Tells whether the given blocks of the given function branch to the given
   /// address or past it, before the given next entry, or end with an indirect
@@ -394,7 +422,7 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       | true, target ->
         start <= target && target < next
       | false, _ ->
-        ins.IsIndirectBranch && not ins.IsCall && not ins.IsRET
+        isIndirectJump ins
         && not (isTailJump fn v)
         && Array.isEmpty (fn.CFG.GetSuccs v))
 
@@ -442,27 +470,139 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     && startsCleanly start
     && not (readsAt fn start)
 
+  /// What the address of a function past padding is a multiple of. MSVC pads
+  /// up to a word boundary at least, while GCC and Clang align either every
+  /// function of a translation unit with sixteen bytes or, as when they build
+  /// for size, none, in which case they pad none either.
+  let paddedAlignment = if padsWithNops then 16UL else 4UL
+
+  /// Tells whether the code at the given address lies where GCC and Clang may
+  /// start a function past code that goes elsewhere, with the given length of
+  /// padding between: it is aligned, or nothing is padded, as when they build
+  /// for size, and the code readies a frame, which code that nothing reaches
+  /// does only where a function starts.
+  let liesAsFunction start padding =
+    start % paddedAlignment = 0UL
+    || padding = 0 && IntelCode.readiesFrame hdl lu.Value start
+
+  /// Tells whether the compiler aligns the function at the given entry, as
+  /// padding that ends right there shows, which most aligned functions have.
+  let isPaddedEntry (addr: Addr) =
+    addr % paddedAlignment = 0UL
+    && [ 1u .. 15u ]
+       |> List.exists (fun length ->
+         match lu.Value.TryParseInstruction(addr - uint64 length) with
+         | Ok ins -> ins.Length = length && IntelCode.isPadding ins
+         | Error _ -> false)
+
+  /// Tells whether the code at the given address, right past the code of the
+  /// given function and before the given next entry, starts no function: GCC
+  /// and Clang align the functions around it, but it does not lie as one, as
+  /// neither does the case of a jump table that the recovery has not found.
+  let isLeftUnaligned (fn: Function) next start =
+    padsWithNops
+    && not (liesAsFunction start 0)
+    && isPaddedEntry fn.EntryPoint
+    && isPaddedEntry next
+
+  /// Tells whether the code of the given function may end at the given address,
+  /// where its given blocks end and no padding follows, so that the next
+  /// function may start right there. A frame ends there and no other starts,
+  /// as code that MSVC does not align may start right where the frame of the
+  /// code before it ends. Or a ret ends the code, past which MSVC pads nothing
+  /// when the code ends aligned or when it aligns nothing, or a ud2, past which
+  /// Clang pads nothing when the code ends aligned, as endsFlowAt tells, unless
+  /// isLeftUnaligned holds. Or the code goes elsewhere there, as
+  /// goesElsewhereAt tells, and the code past it lies as a function of GCC or
+  /// Clang does.
+  let endsUnpadded fn own next codeEnd =
+    frameEnds.Contains codeEnd
+    || endsFlowAt own codeEnd && not (isLeftUnaligned fn next codeEnd)
+    || padsWithNops && goesElsewhereAt own codeEnd && liesAsFunction codeEnd 0
+
+  /// The entries of the recovered functions that the rounds of identification
+  /// have gone through, in order, which a round that goes through only the
+  /// functions recovered since adds to.
+  let roundEntries = List<Addr>()
+
+  /// The functions at the entries of roundEntries, in the same order.
+  let roundFunctions = List<Function>()
+
+  /// The external functions that never return, by the addresses that code calls
+  /// them at.
+  let neverReturningExternals = HashSet<Addr>()
+
+  /// Tells whether the given instruction calls a function that never returns:
+  /// an external one that the recovery knows of, one that the rounds have gone
+  /// through, or one that does nothing but calling one, as IntelCode tells of
+  /// those that only code calls that nothing reaches.
+  let callsNeverReturning (ins: IInstruction) =
+    let neverReturns addr =
+      neverReturningExternals.Contains addr
+      || match roundEntries.BinarySearch addr with
+         | idx when idx >= 0 -> roundFunctions[idx].NoRet = NoRet
+         | _ -> false
+    match ins.DirectBranchTarget() with
+    | true, callee ->
+      neverReturns callee || IntelCode.endsInCall lu.Value neverReturns callee
+    | _ ->
+      false
+
+  /// Checks if no code runs on past the given instruction.
+  let endsFlow (ins: IInstruction) =
+    if ins.IsCall then callsNeverReturning ins
+    else ins.IsExit || ins.IsBranch && not ins.IsCondBranch
+
+  /// The most instructions of code that nothing reaches that the search for
+  /// the function past it goes through.
+  let maxUnreachedLength = 4096
+
+  /// Finds the furthest address before the given next entry that the given
+  /// instruction or one before it jumps to, those before it to the given one.
+  let findFurthest next furthest (ins: IInstruction) =
+    match ins.DirectBranchTarget() with
+    | true, target when target < next && not ins.IsCall -> max furthest target
+    | _ -> furthest
+
+  /// Finds where the function starts, as the given predicate tells, that
+  /// follows the code at the given address, which starts none itself and which
+  /// nothing reaches: the code that catches an exception, if no frame tells of
+  /// it, the code past a call that its compiler did not know never to return,
+  /// or the cases of a jump table that the recovery has not found. The function
+  /// lies as liesAsFunction tells, where that code goes elsewhere, and past the
+  /// furthest address before the next entry that it jumps to. The search ends
+  /// at an indirect jump, which may go anywhere.
+  let rec tryFindStartPastUnreached startsNext next furthest n (addr: Addr) =
+    match lu.Value.TryParseInstruction addr with
+    | Ok ins when n > 0 && addr < next && not (isIndirectJump ins) ->
+      let codeEnd = addr + uint64 ins.Length
+      let furthest = findFurthest next furthest ins
+      let start, padding = skipPadding next codeEnd 0
+      let isCandidate =
+        start < next && start > furthest && liesAsFunction start padding
+      if isCandidate && endsFlow ins && startsNext start then ValueSome start
+      else tryFindStartPastUnreached startsNext next furthest (n - 1) start
+    | _ ->
+      ValueNone
+
   /// Finds where the function that follows the given one may start, past the
-  /// int3 that MSVC pads functions with, right past the code that the given
+  /// padding that a compiler lays there, right past the code that the given
   /// one has built and its jump tables, which may lie past code that it
   /// leaves out, or the code that a call that ends its code leaves past it
   /// and never returns to, before the next entry: the code there has to lie
-  /// at a word boundary, as the alignment of a function asks, where a
-  /// function may start. The padding may run past the boundary that the
-  /// alignment asks for, as MSVC pads x64 code with up to six bytes more, and
-  /// code that ends aligned with sixteen bytes. Jump tables end the code of
-  /// their function as well as padding does, as MSVC lays them past all of
-  /// it, so none is needed past them, nor any alignment, as MSVC aligns
-  /// nothing when it builds for size. So does a frame that ends right past
-  /// the code where no other frame starts, as code that MSVC does not align
-  /// may start right where the frame of the code before it ends, and a ret
-  /// that ends the code, past which MSVC pads nothing when the code ends
-  /// aligned or when it aligns nothing, and so does a ud2 that ends the code,
-  /// past which Clang pads nothing when the code ends aligned, as endsFlowAt
-  /// tells, or that follows the int3 that ends the code, as skipCrashEnd
-  /// tells. Returns the address with whether startsNextAt holds there, which
-  /// takes more and so waits to be asked, as code that another function
-  /// covers needs no answer.
+  /// aligned, as paddedAlignment tells, and where a function may start. The
+  /// padding may run past the boundary that the alignment asks for, as MSVC
+  /// pads x64 code with up to six bytes more, and code that ends aligned with
+  /// sixteen bytes. Jump tables end the code of their function as well as
+  /// padding does, as MSVC lays them past all of it, so none is needed past
+  /// them, nor any alignment, as MSVC aligns nothing when it builds for size.
+  /// So does a ud2 that follows the int3 that ends the code, as skipCrashEnd
+  /// tells, and code past which no padding is due, as endsUnpadded tells.
+  /// Returns the address with where the function starts, there if
+  /// startsNextAt holds, or else past the code there, as
+  /// tryFindStartPastUnreached tells of the code of GCC and Clang, which takes
+  /// more and so waits to be asked, as code that another function covers needs
+  /// no answer.
   let findCandidatePast (fn: Function, next) =
     match findOwnBlocks fn next with
     | [||] ->
@@ -480,16 +620,21 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
         if tablesEnd > codeEnd then tablesEnd
         elif crashEnd > codeEnd then crashEnd
         else skipDeadCode own codeEnd
-      let start, padding = skipInt3 next padStart 0
+      let start, padding = skipPadding next padStart 0
       let endsCode =
-        padding > 0 || tablesEnd > codeEnd || crashEnd > codeEnd
-        || frameEnds.Contains codeEnd || endsFlowAt own codeEnd
-      let isCandidate =
-        endsCode
-        && (padding = 0 || start % 4UL = 0UL)
-        && start < next
-        && isCodePointer start
-      if isCandidate then Some(start, lazy (startsNextAt fn own start next))
+        if padding > 0 then start % paddedAlignment = 0UL
+        else padStart > codeEnd || endsUnpadded fn own next codeEnd
+      let startsNext addr =
+        isCodePointer addr && startsNextAt fn own addr next
+      let findStart () =
+        if endsCode && startsNext start then
+          ValueSome start
+        elif padsWithNops then
+          start
+          |> tryFindStartPastUnreached startsNext next start maxUnreachedLength
+        else
+          ValueNone
+      if start < next && isCodePointer start then Some(start, lazy findStart ())
       else None
 
   /// Where a function may start past each recovered one, by its CFG, with the
@@ -504,9 +649,8 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// from round to round.
   let tryFindStartPast isCovered fnAndNext =
     match readOnceUpTo candidatesByCFG findCandidatePast fnAndNext with
-    | Some(start, startsNext: Lazy<bool>)
-      when not (isCovered start) && startsNext.Value ->
-      ValueSome start
+    | Some(codeEnd, start: Lazy<Addr voption>) when not (isCovered codeEnd) ->
+      start.Value |> ValueOption.filter (isCovered >> not)
     | _ ->
       ValueNone
 
@@ -516,14 +660,6 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// in parallel, as reading one reads only its own CFG and the binary.
   let findNextStarts pairs isCovered =
     pairs |> ParallelArray.choose (tryFindStartPast isCovered)
-
-  /// The entries of the recovered functions that the rounds of identification
-  /// have gone through, in order, which a round that goes through only the
-  /// functions recovered since adds to.
-  let roundEntries = List<Addr>()
-
-  /// The functions at the entries of roundEntries, in the same order.
-  let roundFunctions = List<Function>()
 
   /// What the code of the functions covers that the last round to go through
   /// every function went through.
@@ -551,7 +687,7 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// the thunk of an import that a linker makes does.
   let jumpsThroughMemoryAt addr =
     match lu.Value.TryParseInstruction(addr: Addr) with
-    | Ok ins -> ins.IsIndirectBranch && not ins.IsCall && not ins.IsRET
+    | Ok ins -> isIndirectJump ins
     | Error _ -> false
 
   /// Checks if a fragment that the rounds have gone through starts at the
@@ -673,6 +809,12 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       let internals =
         recovered |> ParallelArray.filter (fun fn -> not fn.IsExternal)
       let pairs = withNextEntries internals
+      for fn in recovered do
+        if fn.IsExternal && fn.NoRet = NoRet then
+          neverReturningExternals.Add fn.EntryPoint |> ignore
+        else
+          ()
+      done
       remember pairs (coverOf internals)
       Array.append (findTakenEntries internals isCovered)
                    (findNextStarts pairs isCoveredAsStart)
