@@ -24,6 +24,7 @@
 
 namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
+open B2R2.FrontEnd
 open B2R2.FrontEnd.BinLifter
 
 /// Provides the address that a call returns to.
@@ -33,3 +34,19 @@ module ReturnAddress =
   /// after it, or past its delay slot, which ran before the callee did, where
   /// it has one, as the call then spans its slot.
   let ofCall (callIns: IInstruction) = callIns.Address + uint64 callIns.Extent
+
+  /// Checks if the given instruction is a call that would return right past the
+  /// code that the call frame information covering it describes, if any does. A
+  /// compiler lets no code run on from one such range into the next, which
+  /// describes another function or a part split off one, so such a call never
+  /// returns. A range that ends amid the call tells nothing, as it does not
+  /// describe the code there: Chrome has some that cover only the first eight
+  /// bytes of a function.
+  let leavesFrame (hdl: BinHandle) (ins: IInstruction) =
+    match hdl.File with
+    | :? BinFile.ELFBinFile as elf when ins.IsCall ->
+      match elf.TryFindFDERange ins.Address with
+      | Some range -> ofCall ins = range.Max + 1UL
+      | None -> false
+    | _ ->
+      false

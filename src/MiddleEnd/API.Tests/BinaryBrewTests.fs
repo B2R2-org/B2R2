@@ -230,6 +230,17 @@ type BinaryBrewTests() =
     let reg = hdl.RegisterFactory.GetRegVar esp
     fun addr -> cp.State.EvaluateAddressExpr(ProgramPoint(addr, 1), reg)
 
+  /// Recovers elf_x86_indcall once last ends in a call to popped, right before
+  /// _start, and its FDE covers the given number of its six bytes, and returns
+  /// whether popped and last return.
+  let judgeCallEndingLast frameSize =
+    let bytes = readZippedBinary "elf_x86_indcall"
+    let code = "90" (* nop *) + "e8beffffff" (* call popped *)
+    (ByteArray.ofHexString code).CopyTo(bytes, 0x223)
+    bytes[0x1ac] <- frameSize
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x86")).Functions
+    [ 0x4011e7UL; 0x401223UL ] |> List.map (fun a -> fns[a].NoRet)
+
   /// Wraps the default strategy, letting a test take over how it orders and
   /// handles each action and how it makes and resets its contexts.
   let wrapStrategyWith judge onAction (contexts: IContextProvidable<_, _>) =
@@ -1589,6 +1600,53 @@ type BinaryBrewTests() =
     let onCondition = [ InterCJmpTrueEdge; InterCJmpFalseEdge ]
     Assert.AreEqual<CFGEdgeKind list>(onCondition, edgesFrom fn 0x40103eUL)
     Assert.AreEqual<CFGEdgeKind list>([ InterJmpEdge ], edgesFrom fn 0x40104cUL)
+
+  [<TestMethod>]
+  member _.``A call does not return past its cold part``() =
+    (* die returns here, as errfinish of PostgreSQL does on a mere warning, and
+       the cold part of pick calls it last. The cold part of clamp follows, so
+       a return would run on into a part of another function. *)
+    let bytes = readZippedBinary "elf_x64_framelesscold"
+    (ByteArray.ofHexString "c390").CopyTo(bytes, 0x100c) (* ret; nop *)
+    let hdl = BinHandle.LoadFileBytes(bytes, ISA "x64")
+    let pick = BinaryBrew(hdl).Functions[0x40100eUL]
+    let actual = summarizeCall pick 0x401001UL
+    let expected = NotNoRet, 0, false
+    Assert.AreEqual<NonReturningStatus * int * bool>(expected, actual)
+
+  [<TestMethod>]
+  member _.``A function ending in a call does not return``() =
+    (* last calls popped, which returns, with its last instruction here, and
+       _start follows, so the call and thus last never return. *)
+    let expected = [ NotNoRet; NoRet ]
+    let actual = judgeCallEndingLast 6uy
+    Assert.AreEqual<NonReturningStatus list>(expected, actual)
+
+  [<TestMethod>]
+  member _.``A frame that ends amid a call tells nothing of its return``() =
+    (* The FDE of last ends amid the call here, as it does not describe the
+       code there, so nothing says that the call never returns. *)
+    let expected = [ NotNoRet; NotNoRet ]
+    let actual = judgeCallEndingLast 5uy
+    Assert.AreEqual<NonReturningStatus list>(expected, actual)
+
+  [<TestMethod>]
+  member _.``A function jumping through a table of functions returns``() =
+    (* pick ends in a jump through a table of functions here, as pfree of
+       PostgreSQL does. The recovery reads the first two entries of the table,
+       which lead to die, but the jump may well read others, which lead to
+       functions that return. *)
+    let bytes = readZippedBinary "elf_x64_framelesscold"
+    let patch (offset: int) hex =
+      (ByteArray.ofHexString hex).CopyTo(bytes, offset)
+    patch 0x102a (String.replicate 18 "cc") (* int3 past the jump *)
+    patch 0x2000 "0cf0ffff0cf0ffff" (* die, twice *)
+    let hdl = BinHandle.LoadFileBytes(bytes, ISA "x64")
+    let pick = BinaryBrew(hdl).Functions[0x40100eUL]
+    let entries = pick.JumpTables |> Array.map _.NumEntries |> Array.toList
+    let expected = [ 2 ], NotNoRet
+    let actual = entries, pick.NoRet
+    Assert.AreEqual<int list * NonReturningStatus>(expected, actual)
 
   [<TestMethod>]
   [<Timeout(10000)>]

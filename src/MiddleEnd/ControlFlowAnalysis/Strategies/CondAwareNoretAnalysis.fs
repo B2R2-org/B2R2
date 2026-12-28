@@ -641,6 +641,29 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
     else
       NoRet
 
+  /// Gets the returning status of the callee that the given abstract vertex
+  /// stands for. The recovery reads a table of functions only as far as its
+  /// entries lead to functions that it knows, so a jump through such a table
+  /// may well call another function, which returns, whatever this one does.
+  let getCalleeStatus (ctx: CFGBuildingContext<_, _>) v =
+    let blk = (v: IVertex<LowUIRBasicBlock>).VData.Internals
+    let isCalledFrom (jmptbl: JmpTableInfo) =
+      blk.PPoint.CallSite = Some(LeafCallSite jmptbl.InsAddr)
+    let isThroughTable =
+      ctx.JumpTables.Values
+      |> Seq.exists (fun tbl -> tbl.IsFunctionPointerTable && isCalledFrom tbl)
+    if isThroughTable then NotNoRet
+    else blk.AbstractContent.ReturningStatus
+
+  /// Checks if the given abstract vertex stands for the callee of a call that
+  /// never returns to the function, although the callee may return, as the
+  /// code after the call lies past the frame of the call.
+  let leavesFrame (ctx: CFGBuildingContext<_, _>) v =
+    ctx.CFG.GetPreds v
+    |> Array.exists (fun (caller: IVertex<LowUIRBasicBlock>) ->
+      let ins = caller.VData.Internals.LastInstruction
+      ReturnAddress.leavesFrame ctx.BinHandle ins)
+
   /// Judges whether the function returns through the given exit vertex,
   /// leaving to judgeReturn an exit through which it returns unless a call to
   /// a conditionally non-returning function dominates the exit.
@@ -657,9 +680,11 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
       else
         UnknownNoRet
     else
-      match vData.AbstractContent.ReturningStatus with
+      match getCalleeStatus ctx v with
       | ConditionalNoRet(loc, cond) ->
         judgeConditionalExit ctx tryGetCallerLoc v loc cond
+      | NotNoRet when leavesFrame ctx v ->
+        NoRet
       | NotNoRet ->
         getStatusFromDominators dom tryGetCallerLoc judgeReturn v
       | status ->

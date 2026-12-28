@@ -139,4 +139,5 @@ type internal SPARCCFGRecoveryRules<'FnCtx, 'GlCtx>() =
     if refutesReturn ctx caller then Some(NoRet, 0)
     else base.TryJudgeIndirectReturn(ctx, caller)
 
-  override _.RefutesReturn(ctx, v) = refutesReturn ctx v
+  override _.RefutesReturn(ctx, v) =
+    refutesReturn ctx v || base.RefutesReturn(ctx, v)

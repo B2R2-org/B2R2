@@ -235,4 +235,5 @@ type internal S390CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     || isPast jmptbl.MaskedEntries
     || (idx = 0 && leadsBelowRangeAt ctx rules jmptbl idx)
 
-  override _.RefutesReturn(ctx, v) = callsBeforeSave ctx v
+  override _.RefutesReturn(ctx, v) =
+    callsBeforeSave ctx v || base.RefutesReturn(ctx, v)

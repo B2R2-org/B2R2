@@ -237,7 +237,8 @@ type internal SH4CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     if callsBeforeData ctx caller then Some(NoRet, 0)
     else base.TryJudgeIndirectReturn(ctx, caller)
 
-  override _.RefutesReturn(ctx, caller) = callsBeforeData ctx caller
+  override _.RefutesReturn(ctx, caller) =
+    callsBeforeData ctx caller || base.RefutesReturn(ctx, caller)
 
   override _.RefutesGap(ctx, gapAddr) =
     startsWithData ctx gapAddr || startsWithPool ctx gapAddr

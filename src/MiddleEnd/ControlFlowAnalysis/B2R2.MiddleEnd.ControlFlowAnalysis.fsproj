@@ -59,6 +59,7 @@
     <Compile Include="Strategies\SSALifter.fs" />
     <Compile Include="Strategies\Guard.fs" />
     <Compile Include="Strategies\ExitEvaluation.fs" />
+    <Compile Include="Strategies\ReturnAddress.fs" />
     <Compile Include="Strategies\CondAwareNoretAnalysis.fs" />
     <Compile Include="Strategies\CalleeClobberAnalysis.fs" />
     <Compile Include="Strategies\PointerWriteAnalysis.fs" />
@@ -68,7 +69,6 @@
     <Compile Include="Strategies\JmpTableAnalysis.fs" />
     <Compile Include="Strategies\SRetAnalysis.fs" />
     <Compile Include="Strategies\SyscallAnalysis.fs" />
-    <Compile Include="Strategies\ReturnAddress.fs" />
     <Compile Include="Strategies\FunctionSummarizer.fs" />
     <Compile Include="Strategies\EVMGlobalContext.fs" />
     <Compile Include="Strategies\EVMFunctionSummarizer.fs" />

@@ -325,9 +325,10 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   /// Takes no indirect jump for a call, as a call instruction tells one.
   default _.TryFindReturnOfJump(_, _) = None
 
-  /// Leaves the return of a direct call to what the recovery finds of its
-  /// callee.
-  default _.RefutesReturn(_, _) = false
+  /// Judges by the call frame information, leaving the rest to what the
+  /// recovery finds of the callee.
+  default _.RefutesReturn(ctx, v) =
+    ReturnAddress.leavesFrame ctx.BinHandle v.VData.Internals.LastInstruction
 
   /// Leaves whether the function returns to what the recovery finds of its
   /// code.
