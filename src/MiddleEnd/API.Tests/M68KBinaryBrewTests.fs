@@ -26,6 +26,7 @@ namespace B2R2.MiddleEnd.Tests
 
 open Microsoft.VisualStudio.TestTools.UnitTesting
 open B2R2
+open B2R2.ABI
 open B2R2.FrontEnd
 open B2R2.MiddleEnd
 open B2R2.MiddleEnd.ControlFlowAnalysis
@@ -676,3 +677,42 @@ type M68KBinaryBrewTests() =
         "4e75" (* rts *)
         "60fe" (* 0x10: g: bra.s g *) ]
     CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0xcUL)
+
+  (* Linux loads executables of m68k at 0x80000000, where the evaluation of a
+     block would put its stack, too. pass hands its argument on to check, which
+     never returns on zero, and what the image holds right past its start is
+     zero, but that is no argument of pass, so pass returns. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``The image of a binary holds no argument of its functions``() =
+    let code =
+      [ "600e" (* 0x00: bra.s 0x10 *)
+        String.replicate 14 "00"
+        "48780001" (* 0x10: pea (1).w *)
+        "6106" (* bsr.s 0x1c (pass) *)
+        "588f" (* addq.l #4,sp *)
+        "4e75" (* rts *)
+        "4e71" (* nop *)
+        "4e560000" (* 0x1c: pass: link a6,#0 *)
+        "2f2e0008" (* move.l (8,a6),-(sp) *)
+        "6108" (* bsr.s 0x2e (check) *)
+        "588f" (* addq.l #4,sp *)
+        "4e5e" (* unlk a6 *)
+        "4e75" (* rts *)
+        "4e71" (* nop *)
+        "4aaf0004" (* 0x2e: check: tst.l (4,sp) *)
+        "6702" (* beq.s 0x36 *)
+        "4e75" (* rts *)
+        "6102" (* 0x36: bsr.s 0x3a (die) *)
+        "4e71" (* nop *)
+        "60fe" (* 0x3a: die: bra.s die *) ]
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let isa = ISA Architecture.M68K
+    let hdl = BinHandle.LoadRawImage(bytes, isa, 0x80000000UL, OS.Linux)
+    let fns = BinaryBrew(hdl).Functions
+    let loc = ArgLocation.Stack { FirstOffset = 4; SlotSize = 4 }
+    let expected = [ NoRet; ConditionalNoRet(loc, OnZero); NotNoRet ]
+    let actual =
+      [ 0x8000003aUL; 0x8000002eUL; 0x8000001cUL ]
+      |> List.map (fun addr -> fns[addr].NoRet)
+    Assert.AreEqual<NonReturningStatus list>(expected, actual)
