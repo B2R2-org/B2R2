@@ -81,46 +81,26 @@ module internal HandlerTable =
 /// others every member reports an empty result.
 /// </summary>
 type ExceptionInfo(liftingUnit: LiftingUnit) =
-  /// If a handler has a direct branch to another function, then we consider the
-  /// frame containing the handler as a non-function frame.
-  let checkIfFrameIsFunction (frame: BinExceptionFrame) handler =
-    let parsed = liftingUnit.ParseBBlock(addr = handler)
-    if parsed.IsTerminated then
-      let blk = parsed.Instructions
-      let last = blk[blk.Length - 1]
-      if not last.IsCall then
-        match last.DirectBranchTarget() with
-        | true, jmpTarget ->
-          frame.FunctionStart <= jmpTarget && jmpTarget <= frame.FunctionEnd
-        | _ ->
-          true
-      else
-        true
-    else
-      true
-
-  let loopHandlers (frame: BinExceptionFrame) acc =
+  let addHandlers tbl (frame: BinExceptionFrame) =
     frame.Handlers
-    |> Array.fold (fun (tbl, isFunc) handler ->
+    |> Array.fold (fun tbl handler ->
       match handler.Handler with
       | Some landingPad ->
         let range = AddrRange.create handler.BlockStart handler.BlockEnd
-        let tbl = HandlerTable.add range landingPad tbl
-        tbl, checkIfFrameIsFunction frame landingPad
+        HandlerTable.add range landingPad tbl
       | None ->
-        tbl, isFunc) (acc, true)
+        tbl) tbl
 
   let fnRanges = Dictionary<Addr, Addr>()
 
   (* A fragment carries on a function that starts elsewhere, so it opens none,
-     though its handlers still guard the code it covers. *)
-  let buildExceptionTable acc (frame: BinExceptionFrame) =
-    let tbl, isFunc = loopHandlers frame acc
-    if isFunc && not frame.IsFragment then
-      fnRanges[frame.FunctionStart] <- frame.FunctionEnd
-    else
-      ()
-    tbl
+     though its handlers still guard the code it covers. Where the landing pads
+     of a frame go tells nothing of that: GCC has those of a function jump to
+     the cold part that it splits off the function. *)
+  let buildExceptionTable tbl (frame: BinExceptionFrame) =
+    if frame.IsFragment then ()
+    else fnRanges[frame.FunctionStart] <- frame.FunctionEnd
+    addHandlers tbl frame
 
   let exnTbl =
     BinFileOps.getExceptionFrames liftingUnit.File

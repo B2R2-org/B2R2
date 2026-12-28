@@ -41,10 +41,10 @@ type ExceptionInfoTests() =
   static let rawHdl =
     BinHandle.LoadRawImage([| 0x90uy; 0x90uy; 0xc3uy; 0x90uy |], isa)
 
-  /// Loads the .eh_frame fixture that lives next to the BinFile tests, a small
+  /// Reads the .eh_frame fixture that lives next to the BinFile tests, a small
   /// C++ program whose FDEs cover the PLT (0x1020) and main (0x1229) among
   /// others.
-  static let loadEhFrameFixture () =
+  static let readEhFrameFixture () =
     let name = "elf_x64_eh_frame"
     let path =
       System.AppDomain.CurrentDomain.BaseDirectory
@@ -53,7 +53,12 @@ type ExceptionInfoTests() =
     use stream = archive.GetEntry(name).Open()
     use ms = new MemoryStream()
     stream.CopyTo ms
-    BinHandle.LoadFileBytes(ms.ToArray(), isa)
+    ms.ToArray()
+
+  /// Returns the function entries that the exception table of the given
+  /// binary tells.
+  static let entriesOf bytes =
+    ExceptionInfo(BinHandle.LoadFileBytes(bytes, isa)).FunctionEntryPoints
 
   /// A window of 0x1000 addresses, used to keep the expected ratios exact.
   static let winLo, winHi = 0x1000UL, 0x1fffUL
@@ -188,6 +193,19 @@ type ExceptionInfoTests() =
      main's opens one as usual. *)
   [<TestMethod>]
   member _.``[ExceptionInfo] fragments open no function test``() =
-    let entries = ExceptionInfo(loadEhFrameFixture ()).FunctionEntryPoints
+    let entries = entriesOf (readEhFrameFixture ())
     Assert.AreEqual<bool>(false, Array.contains 0x1020UL entries)
     Assert.AreEqual<bool>(true, Array.contains 0x1229UL entries)
+
+  (* GCC has the landing pads of a function jump to the cold part that it
+     splits off the function, so a jump out of the frame tells nothing of
+     whether the frame opens a function: main opens one still, once its landing
+     pads, at 0x1247 and 0x1289, jump to 0x12a8. *)
+  [<TestMethod>]
+  member _.``[ExceptionInfo] landing pads may leave their frame test``() =
+    let bytes = readEhFrameFixture ()
+    let patch (offset: int) hex =
+      (ByteArray.ofHexString hex).CopyTo(bytes, offset)
+    patch 0x1247 "e95c000000" (* jmp 0x12a8 *)
+    patch 0x1289 "e91a000000" (* jmp 0x12a8 *)
+    Assert.AreEqual<bool>(true, Array.contains 0x1229UL (entriesOf bytes))
