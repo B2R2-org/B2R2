@@ -156,25 +156,13 @@ type SPARCFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       entryEvidence[addr] <- shows
       shows
 
-  /// Splits the given words, which are in order, into runs of words that lie
-  /// next to each other.
-  let splitIntoRuns (words: (Addr * Addr)[]) =
-    let runs = List<List<Addr>>()
-    let mutable lastSlot = None
-    for slot, v in words do
-      match lastSlot with
-      | Some last when slot = last + pointerSize -> runs[runs.Count - 1].Add v
-      | _ -> runs.Add(List [ v ])
-      lastSlot <- Some slot
-    runs
-
   /// Returns the code addresses that the runs of words naming code in the
   /// read-only data hold, keeping only the runs whose every word names code
   /// that shows a function starting, as a table of callbacks holds nothing
   /// else.
   let readTablesOfCallbacks (section: BinSection) =
     readCodeWords section
-    |> splitIntoRuns
+    |> splitIntoRuns pointerSize
     |> Seq.filter (Seq.forall showsEntry)
     |> Seq.concat
     |> Seq.toArray

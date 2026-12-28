@@ -122,28 +122,60 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     | :? PEBinFile as pe -> HashSet(IntelSEH.findNamedCode hdl pe)
     | _ -> HashSet()
 
+  /// Tells whether the compiler of the binary aligns functions with nops, as
+  /// GCC and Clang do, while MSVC pads them with int3 alone.
+  let padsWithNops = file.Format <> FileFormat.PEBinary
+
+  /// Returns the given code addresses, which pointers next to each other hold,
+  /// but for the labels among them, given those that start cleanly: a computed
+  /// goto, of the GNU dialect of C, goes to labels that a table in data holds,
+  /// as interpreters dispatch by one. Most labels name code that does not start
+  /// cleanly, as it goes on with what its function has set up, so where those
+  /// outnumber the others from the first to the last of them, the others there
+  /// are labels as well.
+  let dropLabels (clean: HashSet<Addr>) (addrs: List<Addr>) =
+    let isLabel addr = not (clean.Contains addr)
+    let first, last = addrs.FindIndex isLabel, addrs.FindLastIndex isLabel
+    if first >= 0 && 2 * addrs.FindAll(isLabel).Count > last - first + 1 then
+      addrs.RemoveRange(first, last - first + 1)
+    else
+      ()
+    addrs
+
+  /// The size of a pointer.
+  let pointerSize = WordSize.toByteWidth hdl.ISA.WordSize |> uint64
+
   /// Returns the code addresses that the relocations of the binary write in
   /// its data, where the code starts cleanly, but the code that the scope
-  /// tables of SEH name, which no function starts at.
+  /// tables of SEH name, which no function starts at, and the labels of GCC
+  /// and Clang, as dropLabels tells.
   let findDataPointers () =
     match file.Relocations with
     | Some relocs ->
       let sehCode = findSEHCode ()
-      relocs.Relocations
-      |> Seq.filter (fun reloc -> isInData reloc.Address)
-      |> Seq.choose (fun reloc ->
-        relocs.TryComputeRelocationValue reloc.Address |> Result.toOption)
-      |> Seq.filter isCodePointer
+      let pointers =
+        relocs.Relocations
+        |> Seq.filter (fun reloc -> isInData reloc.Address)
+        |> Seq.choose (fun reloc ->
+          match relocs.TryComputeRelocationValue reloc.Address with
+          | Ok addr when isCodePointer addr -> Some(reloc.Address, addr)
+          | _ -> None)
+        |> Seq.sortBy fst
+        |> Seq.toArray
+      let clean =
+        pointers
+        |> Array.map snd
+        |> Array.distinct
+        |> ParallelArray.filter startsCleanly
+        |> HashSet
+      pointers
+      |> splitIntoRuns pointerSize
+      |> Seq.collect (if padsWithNops then dropLabels clean else id)
       |> Seq.distinct
-      |> Seq.filter (fun addr -> not (sehCode.Contains addr))
+      |> Seq.filter (fun a -> clean.Contains a && not (sehCode.Contains a))
       |> Seq.toArray
-      |> ParallelArray.filter startsCleanly
     | None ->
       [||]
-
-  /// Tells whether the compiler of the binary aligns functions with nops, as
-  /// GCC and Clang do, while MSVC pads them with int3 alone.
-  let padsWithNops = file.Format <> FileFormat.PEBinary
 
   /// Skips the int3, and the nops if the compiler pads functions with them,
   /// that pad code from the given address on, up to the given next entry,

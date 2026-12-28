@@ -2765,6 +2765,24 @@ type BinaryBrewTests() =
     Assert.AreEqual<bool list>([ true; false ], actual)
 
   [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``Labels that a computed goto goes to start no function``() =
+    (* The table of writable holds four labels, of which the second one starts
+       as a function may, mov eax, 0x14; ret, while the others go on with what
+       EBX holds here, mov eax, ebx; nop; ret. The table of relro holds three
+       that all start as functions, as those of a table of functions do. *)
+    let bytes = readZippedBinary "elf_x64_labeltbl"
+    for offset in [ 0x3b0; 0x3bc; 0x3c2 ] do
+      (ByteArray.ofHexString "89d80f1f00c3").CopyTo(bytes, offset)
+    let fns = brewUncovered (BinHandle.LoadFileBytes(bytes, ISA "x64"))
+    let labels = [ 0x13b0UL; 0x13b6UL; 0x13bcUL; 0x13c2UL ]
+    let others = [ 0x13d5UL; 0x13dbUL; 0x13e1UL ]
+    let starts = Seq.toList fns.Addresses
+    let isStart addr = List.contains addr starts
+    Assert.AreEqual<Addr list>([], List.filter isStart labels)
+    Assert.AreEqual<Addr list>(others, List.filter isStart others)
+
+  [<TestMethod>]
   member _.``A start that is not firm waits for a function found later``() =
     (* The given code lies at 0x10, past a call that never returns, and the
        function at 0x50 comes to light past the padding of the one at 0x40 in

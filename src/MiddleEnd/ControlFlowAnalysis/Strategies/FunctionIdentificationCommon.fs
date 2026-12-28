@@ -49,6 +49,18 @@ module internal FunctionIdentificationCommon =
     | None ->
       Seq.empty
 
+  /// Splits the given pointers, each with where it lies, in order, into runs of
+  /// those that lie next to each other, given the size of one.
+  let splitIntoRuns pointerSize (pointers: (Addr * Addr)[]) =
+    let runs = List<List<Addr>>()
+    let mutable lastSlot = None
+    for slot, v in pointers do
+      match lastSlot with
+      | Some last when slot = last + pointerSize -> runs[runs.Count - 1].Add v
+      | _ -> runs.Add(List [ v ])
+      lastSlot <- Some slot
+    runs
+
   /// Tells whether the section holds code that a function may start in: it is
   /// executable, and it does not link the binary to others, as a PLT does,
   /// which serves imports.
