@@ -91,6 +91,13 @@ type internal FragmentWays() =
   /// for a target within its range.
   member _.LeavesWithinRange(src: Addr) = leavingWithinRange.Contains src
 
+  /// Checks if a jump noted to leave the code for a target within its range
+  /// goes to the fragment at the given entry.
+  member _.LeaveWithinRangeFor(entry: Addr) =
+    ways
+    |> Seq.exists (fun struct (src, target, _) ->
+      target = entry && leavingWithinRange.Contains src)
+
   /// Notes that a jump to the fragment at the given entry shows that a
   /// function starts there, as TailCallEvidence tells.
   member _.NoteShowingFunction(entry: Addr) =
@@ -755,6 +762,13 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     match fragmentWays with
     | null -> false
     | ways -> ways.LeadTo entry
+
+  /// Checks if a jump leaves the function for the fragment at the given entry,
+  /// though it lies within the range of the function.
+  member internal _.LeavesWithinRangeFor entry =
+    match fragmentWays with
+    | null -> false
+    | ways -> ways.LeaveWithinRangeFor entry
 
   /// Checks if a jump of the function shows that a function starts where the
   /// fragment at the given entry does.

@@ -59,6 +59,13 @@ type FragmentWatchTests() =
       ways.NoteShowingFunction entry
       map.AddDependency(caller, entry, false)
 
+  /// Has the builder at the given caller address leave for the given entry
+  /// within its range.
+  let leaveWithinRange (table: CFGBuilderTable<_, _>) caller entry =
+    let ways = table[caller].Context.GetOrCreateFragmentWays()
+    ways.Ways.Add(struct (caller, entry, FragmentWayKind.Jump)) |> ignore
+    ways.NoteLeavingWithinRange caller
+
   /// Has the function at the given address forget what it calls.
   let forget (watch: FragmentWatch<_, _>) (map: FunctionDependenceMap) addr =
     watch.NoteLosing addr
@@ -92,6 +99,32 @@ type FragmentWatchTests() =
     map.AddDependency(0x10UL, 0x20UL, false)
     for entry in [ 0x10UL; 0x20UL ] do watch.Note entry
     CollectionAssert.AreEqual([| 0x20UL |], watch.TakeUnreached())
+
+  [<TestMethod>]
+  member _.``A fragment that another one leaves for in its range stays``() =
+    (* The fragment at 0x10 ranges past the one at 0x20, but leaves for it all
+       the same, as the rules of an architecture tell that a function starts
+       there, which they tell whether a fragment starts there or not. *)
+    let table = tableOf [ 0x0UL ] [ 0x10UL; 0x20UL ]
+    let map = FunctionDependenceMap()
+    let watch = FragmentWatch(table, map)
+    map.AddDependency(0x0UL, 0x10UL, false)
+    map.AddDependency(0x10UL, 0x20UL, false)
+    leaveWithinRange table 0x10UL 0x20UL
+    for entry in [ 0x10UL; 0x20UL ] do watch.Note entry
+    CollectionAssert.AreEqual(none, watch.TakeUnreached())
+
+  [<TestMethod>]
+  member _.``A jump within a range brings a fragment back once``() =
+    (* The fragment at 0x10 goes back to the one at 0x8 and leaves for the one
+       at 0x20 within its range. *)
+    let table = tableOf [ 0x0UL ] [ 0x8UL; 0x10UL; 0x18UL; 0x20UL ]
+    let watch = FragmentWatch(table, FunctionDependenceMap())
+    leaveWithinRange table 0x10UL 0x20UL
+    let actual =
+      [ 0x18UL; 0x8UL; 0x8UL; 0x20UL; 0x20UL ]
+      |> List.map (fun entry -> watch.BringsBack(0x10UL, entry))
+    Assert.AreEqual<bool list>([ false; true; true; true; false ], actual)
 
   [<TestMethod>]
   member _.``Fragments past a function that only each other enter stay``() =

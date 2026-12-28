@@ -620,6 +620,32 @@ type S390BinaryBrewTests() =
     let expected = [| 0x0UL; 0x18UL; 0x24UL |]
     CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
 
+  (* As above, but b calls c, right past itself, as its tail in turn, so the
+     recovery comes to know b as a fragment of a, and c as one that b leaves
+     for, before it finds that they are functions. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``Functions that jump each to the next one are functions``() =
+    let fns =
+      recoverCode
+        [ "ebeff0700024" (* 0x00: main: stmg %r14,%r15,112(%r15) *)
+          "a7fbff60" (* aghi %r15,-160 *)
+          "c0e500000007" (* brasl %r14,a *)
+          "ebeff1100004" (* lmg %r14,%r15,272(%r15) *)
+          "07fe" (* br %r14 *)
+          "a7490000" (* 0x18: a: lghi %r4,0 *)
+          "c0f400000004" (* jg b *)
+          "0707" (* nopr %r7 *)
+          "eb6ff0300024" (* 0x24: b: stmg %r6,%r15,48(%r15) *)
+          "eb6ff0300004" (* lmg %r6,%r15,48(%r15) *)
+          "c0f400000004" (* jg c *)
+          "0707" (* nopr %r7 *)
+          "eb6ff0300024" (* 0x38: c: stmg %r6,%r15,48(%r15) *)
+          "eb6ff0300004" (* lmg %r6,%r15,48(%r15) *)
+          "07fe" (* br %r14 *) ]
+    let expected = [| 0x0UL; 0x18UL; 0x24UL; 0x38UL |]
+    CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
+
   (* As bfd_hash_insert of binutils copies bytes by EXRL, b runs an MVC as
      EXRL makes it, whose registers the lifted EXRL picks by the fields of
      the MVC that it loads, reading one register of many, which tells

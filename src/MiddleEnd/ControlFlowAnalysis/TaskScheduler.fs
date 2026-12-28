@@ -1619,17 +1619,18 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
 
   /// Adds the dependency of the caller on the fragment that it enters at the
   /// given entry, building the fragment on its own if nothing is built there
-  /// yet, or bringing it back if it has retired and the caller leaves its
-  /// range for it, and presuming it a function if the given flag tells that a
-  /// jump of the caller shows one there. A fragment that comes to light or
-  /// back makes the fragments that hold its code build again.
+  /// yet, or bringing it back if it has retired and the caller does so, as
+  /// the watch over the fragments tells, and presuming it a function if the
+  /// given flag tells that a jump of the caller shows one there. A fragment
+  /// that comes to light or back makes the fragments that hold its code build
+  /// again.
   let addFragmentDependency caller entry showsFunction =
     let wasLive = builders.IsLiveFragment entry
     let bounded = forgetFailedFunctionAt entry
     builders.TryGetOrCreateFragmentBuilder(msgbox, entry, caller) |> ignore
     if builders.IsRetired entry
        && builders.IsFragment entry
-       && fragmentWatch.EntersIndependently(caller, entry) then
+       && fragmentWatch.BringsBack(caller, entry) then
       reviveFragment entry
     else
       ()

@@ -43,6 +43,10 @@ type internal FragmentWatch<'FnCtx, 'GlCtx>
   /// lost a way since the last check, or that have come to light since.
   let toCheck = HashSet<Addr>()
 
+  /// The fragments that have come back once as a jump leaves for them within
+  /// the range of its code.
+  let broughtBack = HashSet<Addr>()
+
   /// Checks if the builder at the given address builds a fragment or a
   /// presumed function, which has a place in the recovery only as long as
   /// something goes there.
@@ -73,6 +77,12 @@ type internal FragmentWatch<'FnCtx, 'GlCtx>
     || entry < caller
     || Option.exists (fun next -> entry >= next)
                      builders[caller].NextFunctionAddress
+
+  /// Checks if the builder at the given caller address leaves for the fragment
+  /// at the given entry within its range, as the rules of the architecture
+  /// tell that a function starts there.
+  let leavesWithinRangeFor caller entry =
+    builders[caller].Context.LeavesWithinRangeFor entry
 
   /// Searches the callers of the given entry, and those of the callers that
   /// the given function passes on, and so on, for one that the function takes
@@ -109,7 +119,8 @@ type internal FragmentWatch<'FnCtx, 'GlCtx>
 
   /// Checks if a function reaches the fragment at the given entry, as code that
   /// it reaches, as isCodeReached tells, leaves its range for the fragment, as
-  /// entersIndependently tells. A fragment that only fragments enter, where
+  /// entersIndependently tells, or leaves for it within the range, as
+  /// leavesWithinRangeFor tells. A fragment that only fragments enter, where
   /// they reach its entry amid their ranges, is reached by none of them. It
   /// makes no difference whether the code that leaves for the fragment is
   /// itself reached amid a range, as it would leave that range just as well if
@@ -117,7 +128,8 @@ type internal FragmentWatch<'FnCtx, 'GlCtx>
   let isReached entry =
     dependenceMap.ExistsConfirmedCaller(entry, fun caller ->
       hasBuilt caller
-      && entersIndependently caller entry
+      && (entersIndependently caller entry
+          || leavesWithinRangeFor caller entry)
       && isCodeReached caller)
 
   /// Checks if the function at the given caller address jumps to the given
@@ -146,11 +158,16 @@ type internal FragmentWatch<'FnCtx, 'GlCtx>
       else
         true)
 
-  /// Checks if the builder at the given caller address enters the fragment at
-  /// the given entry whether a fragment starts there or not, as it leaves its
-  /// range for it, rather than as a fragment goes on into another one where
-  /// it reaches its entry amid its range.
-  member _.EntersIndependently(caller, entry) = entersIndependently caller entry
+  /// Checks if the builder at the given caller address brings back the retired
+  /// fragment at the given entry as it enters it: it leaves its range for the
+  /// fragment, which it does whether one starts there or not, rather than goes
+  /// on into it amid its range, or it leaves for it within the range. The
+  /// latter brings a fragment back only once: the rules may tell it by the way
+  /// to the jump, which runs through the code of the fragment itself once that
+  /// has retired, so that the two would bring each other about forever.
+  member _.BringsBack(caller, entry) =
+    entersIndependently caller entry
+    || leavesWithinRangeFor caller entry && broughtBack.Add entry
 
   /// Notes the fragment or the presumed function at the given entry, if one is
   /// there, as one to check: it has come to light, or the code before it
