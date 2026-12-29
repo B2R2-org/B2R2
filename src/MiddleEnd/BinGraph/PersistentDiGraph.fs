@@ -121,7 +121,7 @@ type PersistentDiGraph<'V, 'E
   (* A graph holds at most one edge for an ordered pair of vertices, hence
      adding an edge that is already there changes nothing, and the label of the
      existing edge is the one that stays. *)
-  let addEdge (src: IVertex<'V>) (dst: IVertex<'V>) label =
+  let addEdge (src: IVertex<'V>) (dst: IVertex<'V>) label hasLabel =
     checkVertexExistence src
     checkVertexExistence dst
     let srcid = src.ID
@@ -130,7 +130,7 @@ type PersistentDiGraph<'V, 'E
     if outgoings |> List.exists (fun e -> e.Second.ID = dstid) then
       PersistentDiGraph(roots, vertices, preds, succs, id, edgeCount)
     else
-      let edge = Edge(src, dst, label)
+      let edge = Edge(src, dst, label, hasLabel)
       let succs = Map.add srcid (edge :: outgoings) succs
       let preds = Map.add dstid (edge :: findEdges dstid preds) preds
       PersistentDiGraph(roots, vertices, preds, succs, id, edgeCount + 1)
@@ -280,13 +280,13 @@ type PersistentDiGraph<'V, 'E
     member _.RemoveVertex v = removeVertex v
 
     member _.AddEdge(src: IVertex<'V>, dst: IVertex<'V>, label) =
-      addEdge src dst (EdgeLabel label)
+      addEdge src dst label true
 
     member _.AddEdge(src: IVertex<'V>, dst: IVertex<'V>) =
-      addEdge src dst null
+      addEdge src dst Unchecked.defaultof<'E> false
 
     member _.RemoveEdge(src: IVertex<'V>, dst: IVertex<'V>) =
-      removeEdge (Edge(src, dst, null))
+      removeEdge (Edge(src, dst, Unchecked.defaultof<'E>, false))
 
     member _.RemoveEdge(edge: Edge<'V, 'E>) = removeEdge edge
 

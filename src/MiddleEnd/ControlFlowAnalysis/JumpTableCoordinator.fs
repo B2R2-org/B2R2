@@ -91,15 +91,29 @@ type internal JumpTableCoordinator<'FnCtx, 'GlCtx>
       notes.AddWaitingFunction(jmptbl.TableAddress, waitingFnAddr)
     proceedAfterRegistration fnAddr jmptbl result
 
+  /// Selects which of the two given functions that share the given table owns
+  /// it, whichever of them registers it first, lest each take it over from
+  /// the other in turn, restarting the other each time. Two that jump through
+  /// the table from jumps of their own, as a compiler copies the jump of a
+  /// switch, leave it to the one with the lower jump. Two that hold the same
+  /// jump, as one does that jumps into the code of the other and builds it as
+  /// a fragment of its own, leave it to the one that starts below the jump,
+  /// the closer one if both do, whose range holds the jump.
+  let selectOwner fnAddr oldFnAddr (jmptbl: JmpTableInfo) =
+    let oldInsAddr = notes.GetIndBranchAddress jmptbl.TableAddress
+    if jmptbl.InsAddr <> oldInsAddr then
+      if jmptbl.InsAddr < oldInsAddr then fnAddr else oldFnAddr
+    else
+      let smallerFnAddr = min oldFnAddr fnAddr
+      let largerFnAddr = max oldFnAddr fnAddr
+      if jmptbl.InsAddr < largerFnAddr then smallerFnAddr else largerFnAddr
+
   let shareByFunctions fnAddr oldFnAddr (jmptbl: JmpTableInfo) =
 #if CFGDEBUG
     dbglog ManagerTid "JumpTable failed"
     <| $"{jmptbl.InsAddr:x}:{jmptbl.TableAddress:x} shared by two funcs."
 #endif
-    let smallerFnAddr = min oldFnAddr fnAddr
-    let largerFnAddr = max oldFnAddr fnAddr
-    let ownerFnAddr =
-      if jmptbl.InsAddr < largerFnAddr then smallerFnAddr else largerFnAddr
+    let ownerFnAddr = selectOwner fnAddr oldFnAddr jmptbl
     if oldFnAddr = ownerFnAddr then
 #if CFGDEBUG
       dbglog ManagerTid "JumpTable shared"
@@ -254,15 +268,30 @@ type internal JumpTableCoordinator<'FnCtx, 'GlCtx>
     | Ok sec -> fnAddr < target && target < sec.Address + sec.Size
     | Error _ -> false
 
+  /// Returns the address that a case of a table of the function at the given
+  /// address lies past: the entry of the function, or, for a fragment, the
+  /// entry of the closest function below it, as the fragment lies amid the
+  /// code of a function that starts anywhere down to there.
+  let findTableFloor fnAddr =
+    if builders.IsFragment fnAddr then
+      builders.TryFindBoundingEntryBefore fnAddr |> Option.defaultValue 0UL
+    else
+      fnAddr
+
   let isExpandable fnAddr tblAddr nextJumpTarget isFPTab =
     match builders[fnAddr].NextFunctionAddress with
+    | _ when builders[fnAddr].Context.EntersFragmentAt nextJumpTarget ->
+      (* The function branches there itself, as the range check of a switch
+         goes to its default, wherever GCC lays that. *)
+      true
     | Some nextFnAddr ->
       (* A hole in the table points to the end of the function, which is where
          the next function begins if no padding lies between the two. The next
          function can be an import, which has no builder to ask, so we go by
          its address alone. *)
       isFPTab (* Since we are handling a function pointer table, we just go *)
-      || (fnAddr < nextJumpTarget && nextJumpTarget <= nextFnAddr)
+      || (findTableFloor fnAddr < nextJumpTarget
+          && nextJumpTarget <= nextFnAddr)
       || isWithinFragment fnAddr tblAddr nextJumpTarget
     | None ->
       isWithinSectionOf fnAddr nextJumpTarget
@@ -312,11 +341,12 @@ type internal JumpTableCoordinator<'FnCtx, 'GlCtx>
     | NotifyRecovery(fnAddr, jmptbl, ch) ->
       ch.Reply <| register fnAddr jmptbl
     | NotifyBogusEntry(fnAddr, tblAddr, idx, ch) ->
-      ch.Reply <| markBogus fnAddr tblAddr idx
+      ch.Reply(notes.HasNote tblAddr && markBogus fnAddr tblAddr idx)
     | CancelRecovery(fnAddr, insAddr, tblAddr) ->
       cancel fnAddr insAddr tblAddr
     | ReportSuccess(fnAddr, tblAddr, idx, nextTarget, isFPTab, ch) ->
-      ch.Reply <| confirm fnAddr tblAddr idx nextTarget isFPTab
+      let hasNote = notes.HasNote tblAddr
+      ch.Reply(hasNote && confirm fnAddr tblAddr idx nextTarget isFPTab)
 
   /// Rolls back the jump table entry that the builder was recovering, if any,
   /// by shrinking the table to the entries before it, or by marking the table
@@ -325,17 +355,19 @@ type internal JumpTableCoordinator<'FnCtx, 'GlCtx>
   /// as its failure tells nothing of the table. Returns true if there was
   /// such an entry.
   member _.Rollback(builder: ICFGBuildable<'FnCtx, 'GlCtx>) =
-    match builder.Context.JumpTableRecoveryStatus.TryPeek() with
-    | false, _ ->
+    match List.tryHead builder.Context.JumpTableRecoveryStatus with
+    | None ->
       false
-    | true, (tblAddr, idx) when losesJump builder tblAddr ->
+    | Some(tblAddr, _) when not (notes.HasNote tblAddr) ->
+      false
+    | Some(tblAddr, idx) when losesJump builder tblAddr ->
 #if CFGDEBUG
       dbglog ManagerTid "Rollback for jump table"
       <| $"{tblAddr:x}[{idx}] @ {builder.EntryPoint:x} is given up"
 #endif
       giveUp builder.EntryPoint tblAddr
       true
-    | true, (tblAddr, 0) ->
+    | Some(tblAddr, 0) ->
 #if CFGDEBUG
       dbglog ManagerTid "Rollback for jump table"
       <| $"{tblAddr:x}[0] @ {builder.EntryPoint:x} is a phantom"
@@ -343,13 +375,23 @@ type internal JumpTableCoordinator<'FnCtx, 'GlCtx>
       (* No entry is left, so no table starts there. *)
       notes.MarkPhantom tblAddr
       true
-    | true, (tblAddr, idx) ->
+    | Some(tblAddr, idx) ->
 #if CFGDEBUG
       dbglog ManagerTid "Rollback for jump table"
       <| $"{tblAddr:x}[{idx}] @ {builder.EntryPoint:x}"
 #endif
       notes.SetPotentialEndPointByIndex(tblAddr, idx - 1)
       true
+
+  /// Forgets what the given function has found of its jump tables, as its
+  /// range has grown: an entry past where the range ended, which ended a
+  /// table before it or made the table a phantom, may lie within it now. The
+  /// function registers its tables anew as it builds again, and the functions
+  /// waiting on their notes start over.
+  member _.Forget(fnAddr: Addr) =
+    for tblAddr in notes.GetTablesOf fnAddr do
+      for waitingFnAddr in notes.Unregister(tblAddr, fnAddr) do
+        restartIfNotInProgress builders[waitingFnAddr]
 
   /// Has the function ever recovered a jump table? This stays true even after
   /// the function is rebuilt from scratch.

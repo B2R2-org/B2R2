@@ -96,9 +96,7 @@ module private PARISCCFGRecoveryRules =
       match state.GetAbsValue vp with
       | ConstantDomain.Const bv -> Some(bv.ToUInt64())
       | _ -> None
-    match state.PerVertexOutgoingDefs.TryGetValue v with
-    | true, defs -> Map.tryFind (Regular rid) defs |> Option.bind toConst
-    | false, _ -> None
+    state.TryGetOutgoingDef(v, Regular rid) |> Option.bind toConst
 
   /// Checks if a call leaves the given address in its link: the instruction
   /// that a call returns past, its delay slot included, is a call.

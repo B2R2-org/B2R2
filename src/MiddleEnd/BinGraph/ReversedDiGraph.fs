@@ -42,9 +42,9 @@ type internal ReversedDiGraph<'V, 'E when 'V: equality and 'E: equality>
   let implType = orig.ImplementationType
 
   (* Reversing swaps the two adjacency directions, hence the edges the original
-     holds as the ones into a vertex are the ones out of it here. They are the
-     original's own edge objects, from which both the neighbors and the edges
-     of this graph are read. *)
+     holds as the ones into a vertex are the ones out of it here. Both the
+     neighbors and the edges of this graph are read from those of the
+     original. *)
   let outgoing = Dictionary<IVertex<'V>, Edge<'V, 'E>[]>()
 
   let incoming = Dictionary<IVertex<'V>, Edge<'V, 'E>[]>()
@@ -58,8 +58,7 @@ type internal ReversedDiGraph<'V, 'E when 'V: equality and 'E: equality>
       else GraphUtils.raiseVertexNotFoundByID r.ID
 
   let reverse (v: IVertex<'V>) (e: Edge<'V, 'E>) =
-    if e.HasLabel then Edge(v, e.First, EdgeLabel e.Label)
-    else Edge(v, e.First, null)
+    Edge(v, e.First, e.RawLabel, e.HasLabel)
 
   (* An edge of a transpose is a pair of its own, so it is an object of its
      own, and one is made only once a caller asks for any of them. Both
@@ -177,8 +176,8 @@ type internal ReversedDiGraph<'V, 'E when 'V: equality and 'E: equality>
       | false, _ -> [||]
 
     (* Transposing a transpose turns nothing around: the two tables here are
-       the original's own, holding its own edge objects, so the result is that
-       graph read back off them, and no edge has to be made for it. It is not
+       the original's own, holding its edges, so the result is that graph read
+       back off them, and no edge has to be made for it. It is not
        that graph itself, though, for it answers for the state these tables
        were taken in and takes its roots anew. *)
     member _.Reverse vs =

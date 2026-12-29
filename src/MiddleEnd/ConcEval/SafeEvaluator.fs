@@ -108,6 +108,14 @@ and private evalBinOpConc (st, mode) e1 e2 fn =
   | Ok e1, Ok e2 -> fn (e1, e2) |> Def |> Ok
   | Error e, _ | _, Error e -> Error e
 
+and private evalDivOpConc (st, mode) e1 e2 fn =
+  let e1 = evalExprIn (st, mode) e1 |> unwrap
+  let e2 = evalExprIn (st, mode) e2 |> unwrap
+  match e1, e2 with
+  | Ok _, Ok e2 when e2.IsZero -> Error ErrorCase.InvalidExprEvaluation
+  | Ok e1, Ok e2 -> fn (e1, e2) |> Def |> Ok
+  | Error e, _ | _, Error e -> Error e
+
 and private evalUnOpConc (st, mode) e fn =
   evalExprIn (st, mode) e |> unwrap |> Result.map (fn >> Def)
 
@@ -140,14 +148,15 @@ and private evalUnOp (st, mode) e typ =
 
 and private evalBinOp (st, mode) e1 e2 typ =
   let eval = evalBinOpConc (st, mode) e1 e2
+  let evalDiv = evalDivOpConc (st, mode) e1 e2
   match typ with
   | BinOpType.ADD -> eval BitVector.Add
   | BinOpType.SUB -> eval BitVector.Sub
   | BinOpType.MUL -> eval BitVector.Mul
-  | BinOpType.DIV -> eval BitVector.Div
-  | BinOpType.SDIV -> eval BitVector.SDiv
-  | BinOpType.MOD -> eval BitVector.Modulo
-  | BinOpType.SMOD -> eval BitVector.SModulo
+  | BinOpType.DIV -> evalDiv BitVector.Div
+  | BinOpType.SDIV -> evalDiv BitVector.SDiv
+  | BinOpType.MOD -> evalDiv BitVector.Modulo
+  | BinOpType.SMOD -> evalDiv BitVector.SModulo
   | BinOpType.SHL -> eval BitVector.Shl
   | BinOpType.SAR -> eval BitVector.Sar
   | BinOpType.SHR -> eval BitVector.Shr

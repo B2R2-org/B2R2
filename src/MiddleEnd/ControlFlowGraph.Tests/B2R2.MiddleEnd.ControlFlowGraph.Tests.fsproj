@@ -6,6 +6,7 @@
 
   <ItemGroup>
     <Compile Include="BasicBlockTests.fs" />
+    <Compile Include="CompactIRTests.fs" />
     <Compile Include="CFGTests.fs" />
     <Compile Include="DisasmCFGTests.fs" />
   </ItemGroup>

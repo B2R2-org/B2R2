@@ -153,6 +153,24 @@ and ICFGRevisingStrategy<'FnCtx, 'GlCtx> =
   /// once none is left to revise.
   abstract FindFunctionsToRebuild: IFunctionBuilder[] -> Addr[]
 
+/// Represents a revising strategy that revises each function on its own: on
+/// the function, on where the next function starts, and on what the manager
+/// tells of the builders at the addresses that it names for the function,
+/// such as where the jumps go that the function builds without calling a
+/// function there. FindFunctionsToRebuild then tells each of the given
+/// builders whatever the others are, so that the recovery goes through only
+/// the functions that what has changed since the last revision may tell
+/// otherwise, rather than through every function each time.
+and ICFGSelectiveRevisingStrategy<'FnCtx, 'GlCtx> =
+  inherit ICFGRevisingStrategy<'FnCtx, 'GlCtx>
+
+  /// Returns the addresses of the builders that revising the function of the
+  /// given builder reads, besides its own and where the next function starts,
+  /// or None if revising it reads more, which only a revision of every
+  /// function at once tells.
+  abstract TryFindRevisionInputs:
+    ICFGBuildable<'FnCtx, 'GlCtx> -> Addr[] option
+
 /// Represents the recovery targets to build. This is used for filtering the
 /// candidates to build, and it is defined as part of the strategy because some
 /// strategies may want to build only a subset of the candidates.

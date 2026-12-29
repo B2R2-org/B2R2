@@ -40,11 +40,7 @@ type LowUIRStmtCache() =
 
   let liftStatements (v: IVertex<LowUIRBasicBlock>) (pp: ProgramPoint) =
     if not v.VData.Internals.IsAbstract then (* regular vertex *)
-      let startPos = pp.Position
-      v.VData.Internals.LiftedInstructions
-      |> Array.collect (fun ins ->
-        ins.Stmts |> Array.mapi (fun i stmt ->
-          stmt, ProgramPoint(ins.Original.Address, startPos + i)))
+      v.VData.GetStatementRows()
     else (* abstract vertex *)
       let startPos = 1 (* we reserve 0 for phi definitions. *)
       let cs = Option.get pp.CallSite
@@ -91,6 +87,13 @@ type LowUIRStmtCache() =
   member _.Clear() =
     stmtInfos.Clear()
     stmtOfBBLs.Clear()
+
+  /// Forgets everything, giving back the room that it took up as well.
+  member _.Release() =
+    stmtInfos.Clear()
+    stmtInfos.TrimExcess()
+    stmtOfBBLs.Clear()
+    stmtOfBBLs.TrimExcess()
 
 /// Represents a Low-UIR statement and its corresponding program point.
 and StmtInfo = Stmt * ProgramPoint

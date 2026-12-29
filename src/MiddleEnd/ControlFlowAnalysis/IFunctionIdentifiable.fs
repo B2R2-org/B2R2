@@ -54,6 +54,25 @@ and IIncrementalFunctionIdentifiable =
   /// are valid only during the call.
   abstract IdentifyMore: recovered: Function[] -> Addr[]
 
+/// Represents an incremental function identification strategy that keeps what
+/// it has gone through, so that a round goes through only the functions that
+/// the recovery has built since the last one, as long as building them is all
+/// that the recovery has done since: it has built no function again and given
+/// none up. What the identification finds in the rest stays what it found
+/// before, but where the new functions change it, as they cover code or start
+/// right past a function, which the identification keeps track of itself.
+and ICumulativeFunctionIdentifiable =
+  inherit IIncrementalFunctionIdentifiable
+
+  /// Finds more candidate functions, as IdentifyMore would in every function
+  /// that the recovery has built: the functions given in the last call of
+  /// IdentifyMore and in the calls of this one since, which the recovery has
+  /// kept as they were, so that they stay valid, and the given ones, which it
+  /// has built since, in the order of their entries, leaving out external
+  /// functions. It may leave out what the earlier calls found, where the
+  /// recovery has started a builder since.
+  abstract IdentifyMoreSince: added: Function[] -> Addr[]
+
 /// Represents an incremental function identification strategy that also
 /// guesses where functions start in what the recovery has built, on what the
 /// recovery may yet find otherwise, such as code right past a call that never
@@ -67,3 +86,19 @@ and IGuessingFunctionIdentifiable =
   /// empty array once it guesses no more. The functions are valid only during
   /// the call.
   abstract GuessMore: recovered: Function[] -> Addr[]
+
+/// Represents an incremental function identification strategy that reads what
+/// it needs of a function as soon as the recovery has built it, while the
+/// blocks of the function still hold their instructions and statements. The
+/// recovery lets those go once the function is done, so a round of
+/// IdentifyMore that reads the function only then would have its blocks parse
+/// and lift them again, and hold the statements again once lifted.
+and IEagerFunctionIdentifiable =
+  inherit IIncrementalFunctionIdentifiable
+
+  /// Reads what the identification needs of the given function, which the
+  /// recovery has just built, keeping it for the rounds of IdentifyMore to
+  /// come as long as the function stays as it is. The recovery calls this on
+  /// the thread that built the function while other threads build others, so
+  /// calls may run at once. The function is valid only during the call.
+  abstract ReadBuilt: built: Function -> unit

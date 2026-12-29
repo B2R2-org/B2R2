@@ -38,5 +38,5 @@ module B2R2.MiddleEnd.BinGraph.GraphFactory
 [<CompiledName "Create">]
 let create t =
   match t with
-  | Mutable -> MutableDiGraph() :> IMutableDiGraph<_, _>
+  | Mutable -> CompactDiGraph() :> IMutableDiGraph<_, _>
   | Persistent -> MutablePersistentDiGraph(PersistentDiGraph())

@@ -156,25 +156,13 @@ type SPARCFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       entryEvidence[addr] <- shows
       shows
 
-  /// Splits the given words, which are in order, into runs of words that lie
-  /// next to each other.
-  let splitIntoRuns (words: (Addr * Addr)[]) =
-    let runs = List<List<Addr>>()
-    let mutable lastSlot = None
-    for slot, v in words do
-      match lastSlot with
-      | Some last when slot = last + pointerSize -> runs[runs.Count - 1].Add v
-      | _ -> runs.Add(List [ v ])
-      lastSlot <- Some slot
-    runs
-
   /// Returns the code addresses that the runs of words naming code in the
   /// read-only data hold, keeping only the runs whose every word names code
   /// that shows a function starting, as a table of callbacks holds nothing
   /// else.
   let readTablesOfCallbacks (section: BinSection) =
     readCodeWords section
-    |> splitIntoRuns
+    |> splitIntoRuns pointerSize
     |> Seq.filter (Seq.forall showsEntry)
     |> Seq.concat
     |> Seq.toArray
@@ -463,8 +451,8 @@ type SPARCFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// code of a function at or before it reaches, along with the function, what
   /// the recovery has built of it, where that ends, and the next entry.
   let findResumes internals =
-    withNextEntries internals
-    |> Array.fold (fun (reach, starts) (fn: Function, next) ->
+    withNextProvenEntries internals
+    |> Array.fold (fun (reach, starts) (struct (fn: Function, next)) ->
       let built = findBuiltCode fn
       match tryFindCodeEnd built with
       | Some codeEnd ->
@@ -666,3 +654,8 @@ type SPARCFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       recovered
       |> Array.filter (fun fn -> not fn.IsExternal)
       |> guessNextStarts
+
+  /// Reads the values that the code of a function hands on, which a round
+  /// reads of every function, while its blocks still hold their statements.
+  interface IEagerFunctionIdentifiable with
+    member _.ReadBuilt built = valuesHandedOnBy built |> ignore

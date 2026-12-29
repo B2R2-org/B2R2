@@ -79,9 +79,11 @@ type private Calls =
 /// next function, calls a function as its tail, as code of 32-bit ARM keeps
 /// each function in one piece. A code address that the data of the binary
 /// holds, or that recovered code stores to memory, may name a label instead,
-/// whose address GNU C lets a program take, so it starts a function only once
-/// the code there shows one starting, as ARM32EntryEvidence tells, which the
-/// target of such a jump also has to.
+/// whose address GNU C lets a program take, or be no address at all, so it
+/// only guesses where a function starts, once the code there shows one
+/// starting, as ARM32EntryEvidence tells, which the target of such a jump also
+/// has to. The recovery gives a guess up once the code of a function that it
+/// knows reaches the code there, which no such pointer overrides.
 type ARM32FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   let metadata = FunctionIdentification(hdl, exnInfo) :> IFunctionIdentifiable
 
@@ -372,7 +374,7 @@ type ARM32FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     let args = if readsArgs then argsAtEntry else Map.empty
     for root in cfg.Roots do
       let regs =
-        if root.VData.Internals.PPoint.Address = fn.EntryPoint then args
+        if root.VData.Internals.BlockAddress = fn.EntryPoint then args
         else Map.empty
       knownsAt[root] <- { Registers = regs; Temps = Map.empty }
       work.Enqueue root
@@ -585,16 +587,19 @@ type ARM32FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     |> Array.distinct
 
   /// Pairs each of the recovered functions that the binary defines, in the
-  /// order of their entries, with the entry of the next one.
-  let withNextEntries (recovered: Function[]) =
+  /// order of their entries, with the entry of the next one that is proved to
+  /// be a function, as what lies past a function may prove a presumed one.
+  let withNextProvenEntries (recovered: Function[]) =
     let internals =
       recovered
       |> Array.filter (fun fn -> not fn.IsExternal)
       |> Array.sortBy (fun fn -> fn.EntryPoint)
-    internals
-    |> Array.mapi (fun i fn ->
-      if i + 1 < internals.Length then fn, internals[i + 1].EntryPoint
-      else fn, System.UInt64.MaxValue)
+    let nexts = Array.zeroCreate internals.Length
+    let mutable next = System.UInt64.MaxValue
+    for i = internals.Length - 1 downto 0 do
+      nexts[i] <- next
+      if internals[i].IsUnproven then () else next <- internals[i].EntryPoint
+    Array.mapi (fun i fn -> fn, nexts[i]) internals
 
   /// Checks if the recovery followed the jump that ends the given vertex
   /// within its function, rather than took it for a tail call.
@@ -604,12 +609,9 @@ type ARM32FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// Returns where the direct jump that ends the given vertex goes, if the
   /// recovery followed it within its function.
   let tryFollowedTarget cfg (v: IVertex<LowUIRBasicBlock>) =
-    match v.VData.Internals.Terminator with
-    | InterJmp(Target = Num(Value = n); Kind = InterJmpKind.Base)
-      when isFollowedWithin cfg v ->
-      Some(n.ToUInt64())
-    | _ ->
-      None
+    match v.VData.Exit with
+    | JumpsTo target when isFollowedWithin cfg v -> Some target
+    | _ -> None
 
   /// Returns where the given instruction jumps to in the form that Identify
   /// gives, with the lowest bit set for Thumb, as a direct jump stays in its
@@ -692,7 +694,7 @@ type ARM32FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// starting without only branching on, and no function may cover it but
   /// through such a jump. A jump amid data proves nothing.
   let proveByTailCalls (evidence: ARM32EntryEvidence) recovered =
-    let leaving = withNextEntries recovered |> Array.map findLeavingOnce
+    let leaving = withNextProvenEntries recovered |> Array.map findLeavingOnce
     let home = leaving |> Array.collect snd |> AddrRangeUnion.ofArray
     leaving
     |> Array.collect fst
@@ -739,17 +741,31 @@ type ARM32FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// form that Identify gives, which covers functions that nothing calls or
   /// points to, such as dead code that a linker keeps.
   let findNextStarts evidence recovered =
-    withNextEntries recovered
+    withNextProvenEntries recovered
     |> Array.choose (fun (fn, next) -> tryFindStartPast evidence next fn)
+
+  /// The evidence that the last round read in the recovered functions, along
+  /// with them, which GuessMore reads in the same round as IdentifyMore.
+  let mutable roundEvidence: (Function[] * ARM32EntryEvidence) option = None
+
+  /// Returns the evidence of the given recovered functions, reading them only
+  /// once a round.
+  let evidenceOf (recovered: Function[]) =
+    match roundEvidence with
+    | Some(fns, evidence) when obj.ReferenceEquals(fns, recovered) ->
+      evidence
+    | _ ->
+      let evidence =
+        ARM32EntryEvidence(memo, recovered, toCalleeAddr, argJumpsOf)
+      roundEvidence <- Some(recovered, evidence)
+      evidence
 
   interface IIncrementalFunctionIdentifiable with
     member _.Identify() = metadata.Identify()
 
     member _.IdentifyMore recovered =
       let calledArgs = findCalledArgs recovered
-      let evidence =
-        ARM32EntryEvidence(memo, recovered, toCalleeAddr, argJumpsOf)
-      let pointers = Array.append dataPointers (pointersStoredBy recovered)
+      let evidence = evidenceOf recovered
       recovered
       |> Seq.filter (fun fn -> not fn.IsExternal)
       |> Seq.collect (fun fn -> (findCallsOnce fn).Sites)
@@ -757,6 +773,22 @@ type ARM32FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       |> Seq.append (proveByTailCalls evidence recovered)
       |> Seq.append (findNextStarts evidence recovered)
       |> Seq.filter isCodePointer
-      |> Seq.append (Array.filter evidence.IsLikelyEntry pointers)
       |> Seq.distinct
       |> Seq.toArray
+
+  /// Guesses where functions start at the code addresses that the data of the
+  /// binary holds, or that recovered code stores to memory, which a pointer
+  /// only guesses, as the recovery gives such a guess up once a function that
+  /// it knows reaches the code there.
+  interface IGuessingFunctionIdentifiable with
+    member _.GuessMore recovered =
+      let evidence = evidenceOf recovered
+      roundEvidence <- None
+      Array.append dataPointers (pointersStoredBy recovered)
+      |> Array.filter evidence.IsLikelyEntry
+      |> Array.distinct
+
+  /// Reads the calls that a function makes, which a round reads of every
+  /// function, while its blocks still hold their statements.
+  interface IEagerFunctionIdentifiable with
+    member _.ReadBuilt built = findCallsOnce built |> ignore

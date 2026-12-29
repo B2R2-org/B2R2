@@ -28,6 +28,24 @@ open System.Threading
 open B2R2
 open B2R2.FrontEnd.BinFile
 
+/// Represents what parses instructions on demand, at any address, with a unit
+/// of its own. An instruction right past the last one may lie in an IT block of
+/// Thumb that the unit is inside, while one anywhere else lies in none,
+/// whatever the last one left behind.
+type private OnDemandParser(liftingUnit: LiftingUnit) =
+  /// Where the last instruction ends, which no instruction starts at if there
+  /// is none or it did not parse.
+  let mutable lastEnd = System.UInt64.MaxValue
+
+  /// Parses the instruction at the given address.
+  member _.TryParse(addr: Addr) =
+    if addr <> lastEnd then liftingUnit.ITState <- 0uy else ()
+    let result = liftingUnit.TryParseInstruction(addr = addr)
+    match result with
+    | Ok ins -> lastEnd <- addr + uint64 ins.Length
+    | Error _ -> lastEnd <- System.UInt64.MaxValue
+    result
+
 /// Represents a linear sweep instruction collector, which is the most basic
 /// instruction collector performing linear sweep disassembly.
 type LinearSweepInstructionCollector(hdl: BinHandle, liftingUnit: LiftingUnit) =
@@ -35,13 +53,13 @@ type LinearSweepInstructionCollector(hdl: BinHandle, liftingUnit: LiftingUnit) =
      LiftingUnit is not thread-safe, so each thread keeps its own instead of
      building one per call. Each reads the encoding the given unit reads, which
      need not be the one BinHandle picks. *)
-  let newOnDemandUnit () =
+  let newOnDemandParser () =
     let unit = hdl.NewLiftingUnit()
     unit.IsThumb <- liftingUnit.IsThumb
     unit.ISAMode <- liftingUnit.ISAMode
-    unit
+    OnDemandParser unit
 
-  let onDemandUnits = new ThreadLocal<LiftingUnit>(newOnDemandUnit)
+  let onDemandParsers = new ThreadLocal<OnDemandParser>(newOnDemandParser)
 
   let rec update updateFn (token: CancellationToken) (ptr: BinFilePointer) =
     if ptr.CanReadFileBytes && not token.IsCancellationRequested then
@@ -64,6 +82,6 @@ type LinearSweepInstructionCollector(hdl: BinHandle, liftingUnit: LiftingUnit) =
       update updateFn token ptr
 
     member _.ParseInstructionCandidate addr =
-      match onDemandUnits.Value.TryParseInstruction(addr = addr) with
+      match onDemandParsers.Value.TryParse addr with
       | Ok ins -> Ok(OnlyOne ins)
       | Error _ -> Error ErrorCase.ParsingFailure

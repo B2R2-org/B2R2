@@ -158,18 +158,6 @@ type S390FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       entryEvidence[addr] <- shows
       shows
 
-  /// Splits the given words, which are in order, into runs of words that lie
-  /// next to each other.
-  let splitIntoRuns (words: (Addr * Addr)[]) =
-    let runs = List<List<Addr>>()
-    let mutable lastSlot = None
-    for slot, v in words do
-      match lastSlot with
-      | Some last when slot = last + pointerSize -> runs[runs.Count - 1].Add v
-      | _ -> runs.Add(List [ v ])
-      lastSlot <- Some slot
-    runs
-
   /// Returns the code addresses that the runs of words naming code in the
   /// read-only data hold, keeping only the runs whose every word names code
   /// that shows a function starting. Read-only data holds tables of
@@ -178,7 +166,7 @@ type S390FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// table of callbacks holds nothing else.
   let readTablesOfCallbacks (section: BinSection) =
     readCodeWords section
-    |> splitIntoRuns
+    |> splitIntoRuns pointerSize
     |> Seq.filter (Seq.forall showsEntry)
     |> Seq.concat
     |> Seq.toArray
@@ -334,8 +322,8 @@ type S390FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// of a function at or before it reaches, along with the function, what the
   /// recovery has built of it, and where that ends.
   let findResumes internals =
-    withNextEntries internals
-    |> Array.fold (fun (reach, starts) (fn: Function, next) ->
+    withNextProvenEntries internals
+    |> Array.fold (fun (reach, starts) (struct (fn: Function, next)) ->
       let built = findBuiltCode fn
       match tryFindCodeEnd built with
       | Some codeEnd ->
@@ -349,33 +337,58 @@ type S390FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
         reach, starts) (0UL, [])
     |> snd
 
+  /// Tells whether the code that the recovery has built for the function
+  /// returns or jumps where a piece of it ends, at the given address, rather
+  /// than calls a function that never returns, past which a compiler may
+  /// leave code that nothing reaches.
+  let leavesAt (fn: Function) codeEnd =
+    fn.CFG.Vertices
+    |> Array.exists (fun v ->
+      let bbl = v.VData.Internals
+      not bbl.IsAbstract
+      && bbl.Range.Max + 1UL = codeEnd
+      && S390Code.leaves bbl.LastInstruction)
+
+  /// Returns where code resumes past the holes amid the code that the
+  /// recovery has built for the given function, up to the given next entry:
+  /// past a piece of the code that returns or jumps, as leavesAt tells, and
+  /// past the padding there, before the next piece, along with the function,
+  /// what the recovery has built of it, and where the piece ends. The function
+  /// does not reach the code of a hole, which may hold another function, as
+  /// it does between functions.
+  let findHoleResumes (fn: Function) next =
+    let built = findBuiltCode fn
+    let isWithin (range: AddrRange) =
+      range.Min >= fn.EntryPoint && range.Max < next
+    built.Ranges
+    |> Array.filter isWithin
+    |> Array.pairwise
+    |> Array.choose (fun (above, below) ->
+      let codeEnd = above.Max + 1UL
+      let start = S390Code.skipPadding lu codeEnd below.Min
+      if start < below.Min && leavesAt fn codeEnd then
+        Some(fn, built, codeEnd, start)
+      else
+        None)
+    |> Array.toList
+
   /// Returns where code resumes past each of the given functions, as
-  /// findResumes finds, where the code shows a function starting and the code
-  /// of the function does not jump, as it does to a block of its own that the
+  /// findResumes finds, and past the holes amid them, as findHoleResumes
+  /// finds, where the code shows a function starting and the code of the
+  /// function does not jump, as it does to a block of its own that the
   /// recovery has yet to build. Nothing else leads to a function that nothing
   /// calls or points to, such as one that only calls itself.
   let findNextStarts internals =
-    findResumes internals
+    withNextProvenEntries internals
+    |> Array.toList
+    |> List.collect (fun (struct (fn, next)) -> findHoleResumes fn next)
+    |> List.append (findResumes internals)
     |> List.filter (fun (fn, built, codeEnd, start) ->
       isCodePointer start
       && showsEntryPast fn codeEnd start
       && not (jumpsAhead fn.EntryPoint built start))
     |> List.map (fun (_, _, _, start) -> start)
     |> List.toArray
-
-  /// Tells whether the code that the recovery has built for the function ends
-  /// at the given address with a call that returns nowhere in it, as the
-  /// recovery takes the callee never to return there.
-  let endsInCallAt (fn: Function) codeEnd =
-    fn.CFG.Vertices
-    |> Array.exists (fun v ->
-      let bbl = v.VData.Internals
-      not bbl.IsAbstract
-      && bbl.Range.Max + 1UL = codeEnd
-      && bbl.LastInstruction.IsCall
-      && fn.CFG.GetSuccs v
-         |> Array.forall (fun w ->
-           w.VData.Internals.IsAbstract && Array.isEmpty (fn.CFG.GetSuccs w)))
 
   /// Returns where code resumes past each of the given functions, as
   /// findResumes finds, where the code would show a function starting, were
@@ -411,3 +424,8 @@ type S390FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       recovered
       |> Array.filter (fun fn -> not fn.IsExternal)
       |> guessNextStarts
+
+  /// Reads the addresses that the code of a function takes, which a round
+  /// reads of every function, while its blocks still hold their instructions.
+  interface IEagerFunctionIdentifiable with
+    member _.ReadBuilt built = addressesTakenBy built |> ignore

@@ -148,12 +148,9 @@ module private SH4CFGRecoveryRules =
   /// Collects where the code that the function of the given context has built
   /// reads data.
   let collectDataAddrs (ctx: CFGBuildingContext<_, _>) =
-    let addrs = HashSet<Addr>()
-    for v in ctx.CFG.Vertices do
-      let bbl = v.VData.Internals
-      if bbl.IsAbstract then ()
-      else for lifted in bbl.LiftedInstructions do addDataAddrs addrs lifted
-    addrs
+    ctx.CollectDataReads(fun addrs bbl ->
+      for lifted in bbl.Internals.LiftedInstructions do
+        addDataAddrs addrs lifted)
 
   /// Skips the NOPs at the given address, which GCC pads a literal pool or a
   /// table with up to its alignment.
@@ -191,41 +188,6 @@ module private SH4CFGRecoveryRules =
     && collectDataAddrs ctx
        |> Seq.exists (fun data -> addr <= data && data < addr + PoolLead)
 
-  /// Checks if the entry at the given index of the given table sends the jump
-  /// below the function of the given context, to code that starts no function
-  /// that the recovery knows of. A table of handlers, which the code jumps
-  /// through as it calls one as its tail, sends the jump to other functions.
-  let leadsBelowFunction (ctx: CFGBuildingContext<_, _>) jmptbl idx =
-    match JmpTableInfo.tryReadTarget ctx.BinHandle jmptbl idx with
-    | Some target when target < ctx.FunctionAddress ->
-      not (isFuncEntryPoint ctx target)
-    | _ ->
-      false
-
-  /// Checks if the code at the given address shows a function starting there,
-  /// as SH4Code tells.
-  let showsEntryAt (ctx: CFGBuildingContext<_, _>) addr =
-    let isSectionStart =
-      BinFileOps.getSections ctx.BinHandle.File
-      |> Seq.exists (fun s -> s.Address = addr)
-    SH4Code.showsEntry ctx.ScanningUnit isSectionStart addr
-
-  /// Checks if the given address lies outside the function of the given
-  /// context: below its entry, or at or past the entry of the next function,
-  /// as GCC lays out each function in one piece from its entry on.
-  let liesOutside (ctx: CFGBuildingContext<_, _>) addr =
-    let fnAddr = ctx.FunctionAddress
-    addr < fnAddr
-    || match ctx.ManagerChannel.GetNextFunctionAddress fnAddr with
-       | Some next -> addr >= next
-       | None -> false
-
-  /// Checks if a function may start at the given target of a jump: it lies
-  /// outside the function of the given context, and the code there shows a
-  /// function starting.
-  let startsOutside ctx target =
-    liesOutside ctx target && showsEntryAt ctx target
-
   /// Checks if the call that ends the given vertex returns onto data that the
   /// function reads, which GCC places right past code that goes elsewhere, as
   /// it does past a call through a pointer to a function that never returns,
@@ -255,17 +217,11 @@ module private SH4CFGRecoveryRules =
 /// data rather than code, and a call right before such data never returns,
 /// whatever the recovery takes its callee to do. So is a gap that starts with
 /// a literal pool whose first words only code yet to be built reads, ahead of
-/// a word that the function reads. GCC lays out each function in one piece
-/// from its entry on, so a jump that leaves its function, below its entry or
-/// past the entry of the next function, as one to an address from a literal
-/// pool, may call a function there as its tail, where the code shows a
-/// function starting, while the recovery knows of none there yet. A function
-/// that jumps to another one before the recovery has found that one is built
-/// again to call it as its tail, as a stripped binary tells no function up
-/// front. The hand-written code of libgcc, though, jumps past the entry of
-/// the next function into the middle of its code, so a function that does so
-/// is built again to share that code, once the building of the next one shows
-/// code there.
+/// a word that the function reads. A jump that leaves its function, as one
+/// to an address from a literal pool, calls the code there as its tail, as
+/// the rules of every architecture judge, and the hand-written code of
+/// libgcc, which jumps past the entry of the next function into the middle
+/// of its code, calls an alt entry of that function.
 type internal SH4CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
@@ -274,13 +230,6 @@ type internal SH4CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   override _.TryResolveIndirectCallee(ctx, caller) =
     tryFindConstCallee ctx caller
 
-  override _.JudgeTailCall(ctx, jmpAddr, target) =
-    match base.JudgeTailCall(ctx, jmpAddr, target) with
-    | NotTailCall when startsOutside ctx target ->
-      TentativeTailCall
-    | judgment ->
-      judgment
-
   override _.TryResolveIndirectJump(ctx, jmpV) =
     tryFindLiteralJumpTarget ctx jmpV
 
@@ -288,19 +237,26 @@ type internal SH4CFGRecoveryRules<'FnCtx, 'GlCtx>() =
     if callsBeforeData ctx caller then Some(NoRet, 0)
     else base.TryJudgeIndirectReturn(ctx, caller)
 
-  override _.RefutesReturn(ctx, caller) = callsBeforeData ctx caller
+  override _.RefutesReturn(ctx, caller) =
+    callsBeforeData ctx caller || base.RefutesReturn(ctx, caller)
 
   override _.RefutesGap(ctx, gapAddr) =
     startsWithData ctx gapAddr || startsWithPool ctx gapAddr
 
-  override _.EndsJumpTableBefore(ctx, jmptbl, idx) =
+  /// Finds the data that the function reads where the PC gives, as SH4Code
+  /// tells, which lies amid its code: literal pools and tables.
+  override _.FindReadData ctx =
+    let lu = ctx.ScanningUnit
+    ctx.CFG.Vertices
+    |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+    |> Array.collect (fun v -> v.VData.Internals.Instructions)
+    |> Array.choose (fun ins ->
+      SH4Code.tryReadData lu (ins :?> SH4.Instruction))
+    |> Array.map (fun (addr, size) -> AddrRange.create addr (addr + size - 1UL))
+
+  override this.EndsJumpTableBefore(ctx, jmptbl, idx) =
     let isPast = Option.exists (fun n -> idx >= n)
+    let rules = this :> ICFGRecoveryRules<_, _>
     isPast jmptbl.AdmittedEntryCount
     || isPast jmptbl.MaskedEntries
-    || leadsBelowFunction ctx jmptbl idx
-
-  override this.FindFunctionsMissingTailCalls builders =
-    findFunctionsMissingTailCalls this false builders
-
-  override _.FindFunctionsSharingCode builders =
-    findFunctionsSharingCode<'FnCtx, 'GlCtx> builders
+    || (idx = 0 && leadsBelowRangeAt ctx rules jmptbl idx)

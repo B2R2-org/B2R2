@@ -211,3 +211,35 @@ type BinIRTests() =
   member _.``TypeCheckException Message Test``() =
     let e = TypeCheckException "Operands differ in type."
     Assert.AreEqual<string>("Operands differ in type.", e.Message)
+
+  /// Checks that every mark of a length is one node, as each instruction gets
+  /// two and their lengths take few values.
+  [<TestMethod>]
+  member _.``Instruction Mark Sharing Test``() =
+    Assert.AreSame(AST.ismark 4u, AST.ismark 4u)
+    Assert.AreSame(AST.iemark 4u, AST.iemark 4u)
+
+  /// Checks that a temporary of a width and a number is one node, as each
+  /// function numbers its temporaries from one again.
+  [<TestMethod>]
+  member _.``Temporary Sharing Test``() =
+    Assert.AreSame(AST.tmpvar 64<rt> 3, AST.tmpvar 64<rt> 3)
+    Assert.AreSame(AST.tmpvar 1<rt> 7, AST.tmpvar 1<rt> 7)
+
+  /// Checks that a small number of a width is one node, as lifters write the
+  /// same flags, shifts, and offsets everywhere.
+  [<TestMethod>]
+  member _.``Small Number Sharing Test``() =
+    let num (v: uint64) rt = AST.num (BitVector(v, rt))
+    Assert.AreSame(num 42UL 32<rt>, num 42UL 32<rt>)
+    Assert.AreSame(num 1UL 1<rt>, num 1UL 1<rt>)
+    Assert.AreSame(AST.num0 64<rt>, num 0UL 64<rt>)
+    match num 200UL 8<rt> with
+    | Num(Value = bv) -> Assert.AreEqual<BitVector>(BitVector(200UL, 8<rt>), bv)
+    | e -> Assert.Fail $"{e} is no number."
+
+  /// Checks that an undefined expression of a width and a reason is one node,
+  /// as a summary writes one for every register that a call clobbers.
+  [<TestMethod>]
+  member _.``Undefined Expression Sharing Test``() =
+    Assert.AreSame(AST.undef 32<rt> "EAX", AST.undef 32<rt> "EAX")

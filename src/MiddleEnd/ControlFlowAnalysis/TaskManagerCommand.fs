@@ -43,31 +43,42 @@ type internal TaskManagerCommand<'FnCtx, 'GlCtx> =
   | AddDependency of caller: Addr
                    * callee: Addr
                    * AgentReplyChannel<CalleeStatus>
-  /// Take the code at the given address for a function on the guess that a
-  /// jump calls it as its tail, replying whether it may.
-  | GuessTailCallee of callee: Addr * AgentReplyChannel<bool>
-  /// Check if the code at the given address may be taken for a function on
-  /// the guess that a jump calls it as its tail, without taking it so.
-  | MayGuessTailCallee of callee: Addr * AgentReplyChannel<bool>
   /// Add a dependency between two functions, of which the caller calls the
   /// callee as its tail.
   | AddTailCallDependency of caller: Addr
                            * callee: Addr
-                           * AgentReplyChannel<TailCalleeStatus>
-  /// Refute the guess that the code at the given address is a function.
-  | RefuteTailCallee of callee: Addr
+                           * AgentReplyChannel<CalleeStatus>
+  /// Add a dependency of the caller on the fragment that it enters at the
+  /// given entry, building the fragment on its own if nothing is built there,
+  /// and presuming it a function if a jump of the caller shows one there.
+  | AddFragmentDependency of caller: Addr
+                           * entry: Addr
+                           * showsFunction: bool
+                           * AgentReplyChannel<CalleeStatus>
+  /// Prove that a function starts where the fragment at the given address
+  /// starts, as the fragment calls its own entry.
+  | ProveEntry of Addr * AgentReplyChannel<unit>
   /// Report the result of a task.
   | ReportCFGResult of Addr * CFGResult
   /// Report an unexpected exception raised while building a CFG.
   | ReportCFGException of Addr * exn
   /// Retrieve the status of a function.
   | GetCalleeStatus of Addr * AgentReplyChannel<CalleeStatus>
+  /// Check if a function starts at the given address.
+  | IsFunctionEntry of Addr * AgentReplyChannel<bool>
+  /// Check if a function is known to start at the given address, rather than
+  /// presumed to.
+  | IsKnownFunctionEntry of Addr * AgentReplyChannel<bool>
+  /// Retrieve where the fragments start within the range of a builder.
+  | GetFragmentEntriesWithin of Addr * AgentReplyChannel<Addr[]>
   /// Retrieve the status of an external function, creating its builder if
   /// needed.
   | GetExternalCalleeStatus of
     ExternalFunctionReference * string * AgentReplyChannel<CalleeStatus>
-  /// Get the next function of the given function address.
+  /// Get where the closest function past the given address starts.
   | GetNextFunctionAddress of Addr * AgentReplyChannel<Addr option>
+  /// Get where the closest function below the given address starts.
+  | GetPreviousFunctionAddress of Addr * AgentReplyChannel<Addr option>
   /// Coordinate jump table recovery with the manager.
   | JumpTable of JumpTableRequest
   /// Access the global context with the accessor, which has a side effect.

@@ -30,6 +30,7 @@ open B2R2
 open B2R2.FrontEnd
 open B2R2.MiddleEnd
 open B2R2.MiddleEnd.ConcEval
+open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.MiddleEnd.ControlFlowAnalysis
 
 /// Tests the recovery of RISCV binaries.
@@ -444,3 +445,34 @@ type RISCVBinaryBrewTests() =
     let st = CFGEvaluator.evalBlockFromScratch hdl blk
     let a0 = RISCV.Register.toRegID RISCV.Register.X10
     Assert.AreEqual<ConcEvalValue>(Undef, st.TryGetReg a0)
+
+  (* count has fill set the zero that it keeps on the stack, and exits if it
+     is still there. The recovery does not see what fill writes, so the test
+     seems to read the zero register, which is no argument that a caller could
+     pass: count returns. *)
+  [<TestMethod>]
+  member _.``A function does not exit on the zero register``() =
+    let code =
+      [ "ef000001" (* 0x00: jal ra, 0x10 (count) *)
+        "ef00c000" (* jal ra, 0x10 (count) *)
+        "67800000" (* ret *)
+        "13000000" (* nop *)
+        "130101ff" (* 0x10: addi sp, sp, -16 *)
+        "23341100" (* sd ra, 8(sp) *)
+        "23300100" (* sd zero, 0(sp) *)
+        "13050100" (* mv a0, sp *)
+        "ef00c001" (* jal ra, 0x3c (fill) *)
+        "83370100" (* ld a5, 0(sp) *)
+        "63880700" (* beqz a5, 0x38 *)
+        "83308100" (* ld ra, 8(sp) *)
+        "13010101" (* addi sp, sp, 16 *)
+        "67800000" (* ret *)
+        "ef000001" (* 0x38: jal ra, 0x48 (die) *)
+        "93071000" (* 0x3c: li a5, 1 *)
+        "2330f500" (* sd a5, 0(a0) *)
+        "67800000" (* ret *)
+        "73001000" (* 0x48: ebreak *) ]
+    let fns = recoverCode code
+    let expected = [ NoRet; NotNoRet; NotNoRet ]
+    let actual = [ 0x48UL; 0x10UL; 0x0UL ] |> List.map (fun a -> fns[a].NoRet)
+    Assert.AreEqual<NonReturningStatus list>(expected, actual)

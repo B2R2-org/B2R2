@@ -35,9 +35,7 @@ type VisGraph = IMutableDiGraph<VisBBlock, VisEdge>
 [<RequireQualifiedAccess>]
 module VisGraph =
   /// Creates an empty graph for visualization.
-  let init () =
-    MutableDiGraph<VisBBlock, VisEdge>()
-    :> VisGraph
+  let init (): VisGraph = GraphFactory.create Mutable
 
   /// Builds a graph for visualization out of the given CFG, laying its blocks
   /// out for a font of the given character width and height. The roots of the

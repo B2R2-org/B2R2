@@ -65,11 +65,31 @@ let private memoryReader (hdl: BinHandle) _pc addr typ _e =
   else
     Error ErrorCase.InvalidMemoryRead
 
-let private stackAddr t = BitVector(InitialStackPointer, t)
+/// How far from where it starts the stack that an evaluation makes up is taken
+/// to reach, down into the frame of the function and up into its arguments.
+let [<Literal>] private StackReach = 0x10000UL
+
+/// Checks if a stack that starts at the given address lies clear of the image
+/// of the binary.
+let private isClearOfImage (file: IBinFile) addr =
+  not (file.IsValidAddr addr)
+  && not (file.IsValidAddr(addr - StackReach))
+  && not (file.IsValidAddr(addr + StackReach))
+
+/// Gives the stack pointer that an evaluation starts from: the one that the
+/// analyses take where they need a concrete one, unless the image of the
+/// binary lies there, as Linux loads executables of m68k right there. The
+/// blocks would read what the image holds for what the function keeps on its
+/// stack, such as its arguments.
+let private stackAddr (hdl: BinHandle) t =
+  if isClearOfImage hdl.File InitialStackPointer then
+    BitVector(InitialStackPointer, t)
+  else
+    BitVector(InitialStackPointer / 2UL, t)
 
 let private obtainStackDef (hdl: BinHandle) =
   match hdl.RegisterFactory.StackPointer with
-  | Some r -> [| r, hdl.ISA.WordSize |> WordSize.toRegType |> stackAddr |]
+  | Some r -> [| r, hdl.ISA.WordSize |> WordSize.toRegType |> stackAddr hdl |]
   | None -> [||]
 
 let private obtainFramePointerDef (hdl: BinHandle) toValue =
@@ -157,7 +177,7 @@ let evalBlockFromScratch hdl blk = evalBlocksFromScratch hdl [| blk |]
 /// points where the stack pointer does rather than to zero, so that the blocks
 /// read nothing that the binary holds off a frame that they have not written.
 let evalBlocksWithFrameOnStack hdl (blks: IVertex<LowUIRBasicBlock>[]) =
-  let fp = obtainFramePointerDef hdl stackAddr
+  let fp = obtainFramePointerDef hdl (stackAddr hdl)
   let st = initState hdl blks (Array.append (obtainStackDef hdl) fp)
   evalBlocks st blks
 

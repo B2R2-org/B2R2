@@ -127,9 +127,9 @@ type private ProvenanceTracer(state: LowUIRSparseDataFlow.State<_>, args) =
       values[def]
 
   let readUse reader pp vk =
-    match state.UseDefMap.TryGetValue { ProgramPoint = pp; VarKind = vk } with
-    | true, def -> readDef reader def
-    | false, _ -> Unrelated
+    match state.TryFindReachingDef { ProgramPoint = pp; VarKind = vk } with
+    | Some def -> readDef reader def
+    | None -> Unrelated
 
   (* The data flow knows a register that holds zero, such as the zero register
      of MIPS, with which MIPS copies a register. *)
@@ -212,13 +212,13 @@ type private ProvenanceTracer(state: LowUIRSparseDataFlow.State<_>, args) =
   /// Finds where the given register comes from as the given vertex starts.
   member _.EvaluateAtStart(v: IVertex<LowUIRBasicBlock>, rid) =
     let vk = Regular rid
-    match state.PerVertexIncomingDefs.TryGetValue v with
-    | true, defs when Map.containsKey vk defs ->
+    match state.TryGetIncomingDef(v, vk) with
+    | Some def ->
       let root = { ProgramPoint = ProgramPoint.Fake; VarKind = Memory }
-      readDef root defs[vk] |> ignore
+      readDef root def |> ignore
       solve ()
-      readDef root defs[vk]
-    | _ ->
+      readDef root def
+    | None ->
       getBaseCase vk
 
 [<RequireQualifiedAccess>]

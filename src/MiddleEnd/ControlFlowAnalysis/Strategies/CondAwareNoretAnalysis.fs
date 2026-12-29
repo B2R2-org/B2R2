@@ -47,9 +47,16 @@ module private CondAwareNoretAnalysisHelper =
   type LazyIRState =
     Lazy<LowUIRSparseDataFlow.State<UntouchedValueDomain.Lattice>>
 
-  let hasNonZeroInRegister st rid =
+  /// Checks if the given value of an argument is what the given condition
+  /// tells, so that the callee does not return.
+  let isMet condition (value: BitVector) =
+    match condition with
+    | OnNonZero -> not value.IsZero
+    | OnZero -> value.IsZero
+
+  let isMetInRegister cond st rid =
     match (st: ConcState).TryGetReg rid with
-    | Def bv -> not bv.IsZero
+    | Def bv -> isMet cond bv
     | _ -> false
 
   let tryGetStackPointer (hdl: BinHandle) (st: ConcState) =
@@ -59,45 +66,122 @@ module private CondAwareNoretAnalysisHelper =
       | Def sp -> Some sp
       | _ -> None)
 
-  let hasNonZeroOnStack (hdl: BinHandle) st (layout: StackArgLayout) =
+  let isMetOnStack cond (hdl: BinHandle) st (layout: StackArgLayout) =
     match tryGetStackPointer hdl st with
     | Some sp ->
       let p = sp + BitVector(layout.FirstOffset, sp.Length)
       let rt = RegType.fromByteWidth layout.SlotSize
       match Memory.read (p.ToUInt64()) hdl.ISA.Endian rt st.Memory with
-      | Ok v -> not v.IsZero
+      | Ok v -> isMet cond v
       | Error _ -> false
     | None ->
       false
 
-  /// Checks if the argument at the given location is non-zero in the state.
-  let hasNonZeroAt hdl st loc =
+  /// Checks if the argument at the given location is what the given condition
+  /// tells in the state.
+  let isMetAt cond hdl st loc =
     match loc with
-    | ArgLocation.Reg rid -> hasNonZeroInRegister st rid
-    | ArgLocation.Stack layout -> hasNonZeroOnStack hdl st layout
+    | ArgLocation.Reg rid -> isMetInRegister cond st rid
+    | ArgLocation.Stack layout -> isMetOnStack cond hdl st layout
     | ArgLocation.RegPair _ -> false
+
+  /// Checks if the given address, which the i-th statement of a block reads,
+  /// may lie in the frame of the function, following the definitions in the
+  /// block, which tryFindDef finds before a statement. What the block reads as
+  /// it comes in is taken for an address in the frame only if it is the stack
+  /// or the frame pointer.
+  let rec mayLieInFrame (hdl: BinHandle) tryFindDef i addr =
+    match addr with
+    | LowUIR.Var(RegisterID = rid) ->
+      match tryFindDef i addr with
+      | Some(j, src) ->
+        mayLieInFrame hdl tryFindDef j src
+      | None ->
+        hdl.RegisterFactory.IsStackPointer rid
+        || hdl.RegisterFactory.IsFramePointer rid
+    | LowUIR.BinOp(Left = l; Right = r) ->
+      mayLieInFrame hdl tryFindDef i l || mayLieInFrame hdl tryFindDef i r
+    | LowUIR.Num _ | LowUIR.Load _ ->
+      false
+    | _ ->
+      true
+
+  /// Finds the expression that makes the given one, which the i-th statement
+  /// of a block reads, within the block: a number, a computation, or a load
+  /// from outside the frame. Returns None if the block takes the value as it
+  /// comes in, from its frame, or in another way that does not tell.
+  let rec tryFindMaking hdl tryFindDef i e =
+    match e with
+    | LowUIR.Num _ ->
+      Some e
+    | LowUIR.Var _ | LowUIR.TempVar _ ->
+      tryFindDef i e
+      |> Option.bind (fun (j, src) -> tryFindMaking hdl tryFindDef j src)
+    | LowUIR.Load(Addr = addr) when not (mayLieInFrame hdl tryFindDef i addr) ->
+      Some e
+    | LowUIR.Extract(Operand = e) | LowUIR.Cast(Operand = e) ->
+      tryFindMaking hdl tryFindDef i e
+    | LowUIR.BinOp(Right = LowUIR.Num(Value = n)) when not n.IsZero ->
+      Some e
+    | _ ->
+      None
+
+  /// Finds the statement before the i-th of the given ones that defines the
+  /// given variable, along with its index and what it defines the variable as.
+  let rec tryFindDefBefore (stmts: LowUIR.Stmt[]) i var =
+    if i = 0 then
+      None
+    else
+      match stmts[i - 1] with
+      | LowUIR.Put(Dst = dst; Src = src) when dst = var -> Some(i - 1, src)
+      | _ -> tryFindDefBefore stmts (i - 1) var
+
+  /// Finds the expression that makes what the given register holds at the end
+  /// of the given blocks, through which the control runs in turn, as
+  /// tryFindMaking does.
+  let tryFindMakingOf hdl (blks: IVertex<LowUIRBasicBlock>[]) rid =
+    let reg = (hdl: BinHandle).RegisterFactory.GetRegVar(rid: RegisterID)
+    let stmts =
+      blks
+      |> Array.collect (fun blk -> blk.VData.Internals.LiftedInstructions)
+      |> Array.collect _.Stmts
+    tryFindMaking hdl (tryFindDefBefore stmts) stmts.Length reg
+
+  /// Checks if the given blocks make the argument at the given location of
+  /// something that is not known to be zero, such as an address.
+  let makesNoZero hdl blks loc =
+    match loc with
+    | ArgLocation.Reg rid ->
+      match tryFindMakingOf hdl blks rid with
+      | Some(LowUIR.Num(Value = n)) -> not n.IsZero
+      | making -> Option.isSome making
+    | _ ->
+      false
 
   /// Locally analyzes the given basic blocks, through which the control runs
   /// in turn, and checks if the argument at the given location, which the call
-  /// ending the last block passes, is non-zero, whether the frame pointer holds
-  /// zero or points to the stack. A frame pointer of zero alone would read what
-  /// the binary holds near zero where the code reads a frame that it has not
-  /// written, as SPARC does above the frame pointer, while what the blocks
-  /// write to the frame and read back stays the same either way.
-  let hasNonZero hdl blks loc =
-    [ CFGEvaluator.evalBlocksFromScratch
-      CFGEvaluator.evalBlocksWithFrameOnStack ]
-    |> List.forall (fun eval -> hasNonZeroAt hdl (eval hdl blks) loc)
+  /// ending the last block passes, is what the given condition tells, whether
+  /// the frame pointer holds zero or points to the stack. A frame pointer of
+  /// zero alone would read what the binary holds near zero where the code reads
+  /// a frame that it has not written, as SPARC does above the frame pointer,
+  /// while what the blocks write to the frame and read back stays the same
+  /// either way. Many a function aborts on a null pointer, but its callers
+  /// mostly pass what is plainly no constant zero, which takes no evaluation.
+  let passes hdl blks loc cond =
+    not (cond = OnZero && makesNoZero hdl blks loc)
+    && [ CFGEvaluator.evalBlocksFromScratch
+         CFGEvaluator.evalBlocksWithFrameOnStack ]
+       |> List.forall (fun eval -> isMetAt cond hdl (eval hdl blks) loc)
 
   /// Checks if every predecessor of the given caller, none of which may be a
-  /// call it returns from, sets the argument at the given location to a
-  /// non-zero one that the call ending the caller passes.
-  let hasNonZeroFromPreds hdl (g: IDiGraph<_, _>) caller loc =
+  /// call it returns from, sets the argument at the given location, which the
+  /// call ending the caller passes, to one that the given condition tells.
+  let passesFromPreds hdl (g: IDiGraph<_, _>) caller loc cond =
     let preds = g.GetPreds caller
     not (Array.isEmpty preds)
     && preds |> Array.forall (fun (pred: IVertex<LowUIRBasicBlock>) ->
       not pred.VData.Internals.IsAbstract
-      && hasNonZero hdl [| pred; caller |] loc)
+      && passes hdl [| pred; caller |] loc cond)
 
   /// Represents what holds a value within the statements of a vertex: a
   /// register, or a temporary of the instruction that they belong to.
@@ -131,16 +215,16 @@ module private CondAwareNoretAnalysisHelper =
     let stmts = v.VData.Internals.LiftedInstructions |> Array.collect _.Stmts
     tryTraceCopy stmts (stmts.Length - 1) holder
 
-  /// Checks if the given holder holds a non-zero value at the end of the given
-  /// vertex, whatever the control brings into it.
-  let isNonZeroAtEnd hdl v holder =
+  /// Checks if the given holder holds a value that the given condition tells
+  /// at the end of the given vertex, whatever the control brings into it.
+  let isMetAtEnd cond hdl v holder =
     let st = CFGEvaluator.evalBlockWith hdl [||] v
     let value =
       match holder with
       | Holder.Reg r -> st.TryGetReg r
       | Holder.Temp i -> st.TryGetTmp i
     match value with
-    | Def bv -> not bv.IsZero
+    | Def bv -> isMet cond bv
     | _ -> false
 
   /// Tells whether the given vertex starts past the first statement of an
@@ -186,37 +270,40 @@ module private CondAwareNoretAnalysisHelper =
   let [<Literal>] MaxPathLength = 16
 
   /// Checks if the value that the given holder holds at the end of the given
-  /// vertex is non-zero on every path to it, crossing back at most the given
-  /// number of vertices. A path ends where a vertex computes the value or a
-  /// guard would turn a zero one away. Only the caller of the call that passes
-  /// the value and the parts of an instruction past its conditional jumps let
-  /// a path go further back, as no other code may come to enter the parts,
-  /// while the caller is judged again once it gains a predecessor.
-  let rec isNonZeroOnPaths hdl g caller fuel v holder =
+  /// vertex is what the given condition tells on every path to it, crossing
+  /// back at most the given number of vertices. A path ends where a vertex
+  /// computes the value, or, for a condition on a non-zero value, where a guard
+  /// would turn a zero one away. Only the caller of the call that passes the
+  /// value and the parts of an instruction past its conditional jumps let a
+  /// path go further back, as no other code may come to enter the parts, while
+  /// the caller is judged again once it gains a predecessor.
+  let rec isMetOnPaths cond hdl g caller fuel v holder =
     match tryTraceBack v holder with
     | None ->
-      isNonZeroAtEnd hdl v holder
+      isMetAtEnd cond hdl v holder
     | Some start when fuel > 0 && (v = caller || isWithinInstruction v) ->
       let edges = (g: IDiGraph<LowUIRBasicBlock, _>).GetPredEdges v
       not (Array.isEmpty edges)
-      && edges |> Array.forall (isNonZeroAcross hdl g caller (fuel - 1) start)
+      && edges |> Array.forall (isMetAcross cond hdl g caller (fuel - 1) start)
     | Some _ ->
       false
 
-  and isNonZeroAcross hdl g caller fuel holder (e: Edge<_, _>) =
+  and isMetAcross cond hdl g caller fuel holder (e: Edge<_, _>) =
     let u = e.First
+    let isCut = isCutOnZero hdl u holder
     not u.VData.Internals.IsAbstract
-    && (tryGetOutcome e.Label |> Option.exists (isCutOnZero hdl u holder)
-        || isNonZeroOnPaths hdl g caller fuel u holder)
+    && (cond = OnNonZero && Option.exists isCut (tryGetOutcome e.Label)
+        || isMetOnPaths cond hdl g caller fuel u holder)
 
   /// Checks if every path to the call ending the given caller sets the
-  /// argument at the given location to a non-zero one or passes a guard that a
-  /// zero one would not pass, such as the comparison that decides whether a
-  /// conditional move turns the argument into one.
-  let passesNonZeroOnGuards hdl g caller loc =
+  /// argument at the given location to one that the given condition tells, or
+  /// passes a guard that a zero one would not pass, where the condition tells
+  /// a non-zero one, such as the comparison that decides whether a conditional
+  /// move turns the argument into one.
+  let passesOnPaths hdl g caller loc cond =
     match loc with
     | ArgLocation.Reg rid ->
-      isNonZeroOnPaths hdl g caller MaxPathLength caller (Holder.Reg rid)
+      isMetOnPaths cond hdl g caller MaxPathLength caller (Holder.Reg rid)
     | _ ->
       false
 
@@ -265,18 +352,29 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
     | _ -> Terminator.impossible ()
 
   let tryGetValue (state: LowUIRSparseDataFlow.State<_>) v varKind =
-    let defs = state.PerVertexIncomingDefs[v]
-    match Map.tryFind varKind defs with
+    match state.TryGetIncomingDef(v, varKind) with
     | Some defVp -> state.GetAbsValue defVp |> Some
     | None -> None
 
+  /// Checks if the binary fixes what the given register holds on entry to its
+  /// functions, whoever calls them, as RISC-V does the zero register.
+  let isFixedRegister hdl rid =
+    (RegisterInitialValueProvider.create hdl).TryGetInitialValue rid
+    |> Option.isSome
+
   /// Gets the location of the argument that the given register holds on
   /// entry. A callee preserves none of the registers it takes arguments in,
-  /// whichever convention a compiler picks for a function of its own.
+  /// whichever convention a compiler picks for a function of its own, and it
+  /// takes none in a register whose value no caller chooses.
   let tryGetRegArgLocation (hdl: BinHandle) rid =
     let cc = hdl.Conventions.Calling
-    if cc.IsCalleeSaved rid || hdl.RegisterFactory.IsStackPointer rid then None
-    else Some(ArgLocation.Reg rid)
+    if cc.IsCalleeSaved rid
+       || hdl.RegisterFactory.IsStackPointer rid
+       || isFixedRegister hdl rid
+    then
+      None
+    else
+      Some(ArgLocation.Reg rid)
 
   /// Gets the location of the argument that lies at the given offset from the
   /// stack pointer on entry, if the calling convention passes arguments there.
@@ -346,7 +444,7 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
 
   /// Collects the abstract vertices of the calls to conditionally
   /// non-returning functions, each with the location of the argument that
-  /// decides whether its callee returns.
+  /// decides whether its callee returns, and with the condition on it.
   let collectCondNoRetCallees (ctx: CFGBuildingContext<_, _>) =
     ctx.IntraCallTable.Callees
     |> Seq.fold (fun acc (KeyValue(cs, calleeKind)) ->
@@ -361,31 +459,82 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
     |> List.choose (fun pp ->
       let absV = ctx.Vertices[pp]
       match absV.VData.Internals.AbstractContent.ReturningStatus with
-      | ConditionalNoRet loc -> Some(pp, absV, loc)
+      | ConditionalNoRet(loc, cond) -> Some(pp, absV, loc, cond)
       | _ -> None)
 
   /// Makes a function that finds where the caller takes the argument that it
   /// passes at the call to a conditionally non-returning function which the
-  /// given abstract vertex stands for, if it passes on one of its own. The
-  /// given tryConnect finds that for a call, once at most, so that the data
-  /// flow it needs is computed only for a call that matters.
+  /// given abstract vertex stands for, if it passes on one of its own, along
+  /// with the condition on which the callee, and so the caller, does not
+  /// return. The given tryConnect finds the argument for a call, once at most,
+  /// so that the data flow it needs is computed only for a call that matters.
   let connectArguments ctx tryConnect =
     let callerLocs = Dictionary()
-    for pp, absV, loc in collectCondNoRetCallees ctx do
-      callerLocs[absV] <- lazy tryConnect pp absV loc
+    for pp, absV, loc, cond in collectCondNoRetCallees ctx do
+      callerLocs[absV] <-
+        lazy (tryConnect pp absV loc cond |> Option.map (fun loc -> loc, cond))
     fun absV ->
       match callerLocs.TryGetValue absV with
       | true, callerLoc -> callerLoc.Value
       | false, _ -> None
 
-  let getLazyIRState g (uva: UntouchedValueAnalysis) =
-    lazy ((uva :> IDataFlowComputable<_, _, _>).Compute g |> ignore
-          uva.State)
+  let getLazyIRState g (uva: Lazy<UntouchedValueAnalysis>) =
+    lazy ((uva.Value :> IDataFlowComputable<_, _, _>).Compute g |> ignore
+          uva.Value.State)
 
+  /// Finds the statement before the i-th of the given ones that defines the
+  /// given variable, along with its index and what it defines the variable as.
+  let rec tryFindLocalDef (stmts: (LowUIR.Stmt * ProgramPoint)[]) i var =
+    if i = 0 then
+      None
+    else
+      match fst stmts[i - 1] with
+      | LowUIR.Put(Dst = dst; Src = src) when dst = var -> Some(i - 1, src)
+      | _ -> tryFindLocalDef stmts (i - 1) var
+
+  /// Checks if the block that ends in the call of the given abstract vertex
+  /// makes the argument in the given register.
+  let isMadeByCaller (ctx: CFGBuildingContext<_, _>) absV rid =
+    ctx.CFG.GetPreds absV
+    |> Array.forall (fun caller ->
+      tryFindMakingOf ctx.BinHandle [| caller |] rid |> Option.isSome)
+
+  /// Checks if the given vertex is the first block of the function, which the
+  /// control enters only as the function is called.
+  let isFirstBlock (ctx: CFGBuildingContext<_, _>) v =
+    (v: IVertex<LowUIRBasicBlock>).VData.Internals.BlockAddress
+      = ctx.FunctionAddress
+    && Array.isEmpty (ctx.CFG.GetPreds v)
+
+  /// Finds the argument of the function that its first block hands to the
+  /// callee of the given abstract vertex in the given register, if the block
+  /// ends in the call.
+  let tryFindHandedOnFirst (ctx: CFGBuildingContext<_, _>) absV rid =
+    match ctx.CFG.GetPreds absV with
+    | [| caller |] when isFirstBlock ctx caller ->
+      match tryTraceBack caller (Holder.Reg rid) with
+      | Some(Holder.Reg origin) -> tryGetRegArgLocation ctx.BinHandle origin
+      | _ -> None
+    | _ ->
+      None
+
+  /// Connects arguments as connectArguments does, computing the data flow only
+  /// for a call whose own block does not tell what it passes. A callee that
+  /// does not return on zero is not worth even that: many a function aborts on
+  /// a null pointer, while hardly any of its callers gets a constant one, so
+  /// what matters is a mere wrapper, whose first block tells.
   let connectArgumentsInIRCFG ctx (state: LazyIRState) =
     let hdl = (ctx: CFGBuildingContext<_, _>).BinHandle
-    connectArguments ctx (fun _ absV loc ->
-      tryGetConnectedArgumentFromIRCFG hdl state.Value absV loc)
+    connectArguments ctx (fun _ absV loc cond ->
+      match loc, cond with
+      | ArgLocation.Reg rid, OnZero ->
+        tryFindHandedOnFirst ctx absV rid
+      | _, OnZero ->
+        None
+      | ArgLocation.Reg rid, _ when isMadeByCaller ctx absV rid ->
+        None
+      | _ ->
+        tryGetConnectedArgumentFromIRCFG hdl state.Value absV loc)
 
   let findSSAVertexByAddr (ssa: SSACFG) addr =
     ssa.FindVertexBy(fun v ->
@@ -451,11 +600,12 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
   let connectArgumentsInSSACFG ctx ssaCFG dom =
     let hdl = (ctx: CFGBuildingContext<_, _>).BinHandle
     let state = SSAUntouchedValueAnalysis hdl |> getLazySSAState ssaCFG
-    connectArguments ctx (fun pp _ loc ->
+    connectArguments ctx (fun pp _ loc _ ->
       tryGetConnectedArgumentFromSSACFG ctx ssaCFG dom state.Value pp loc)
 
   /// Finds where the function takes the argument that it passes on at a call
-  /// to a conditionally non-returning function dominating the given vertex.
+  /// to a conditionally non-returning function dominating the given vertex,
+  /// and on which condition that function does not return.
   let tryFindCondNoRetDom (dom: IForwardDominance<_>) tryGetCallerLoc v =
     (* When there are two or more conditionally returning (and dominating)
        abstract vertices, we assume that they will be referring to the same
@@ -467,7 +617,7 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
   /// Leaves to judgeReturn an exit that no such call dominates.
   let getStatusFromDominators dom tryGetCallerLoc judgeReturn exit =
     match tryFindCondNoRetDom dom tryGetCallerLoc exit with
-    | Some callerLoc -> ConditionalNoRet callerLoc
+    | Some(callerLoc, cond) -> ConditionalNoRet(callerLoc, cond)
     | None -> judgeReturn exit
 
   let isTailCall (g: IDiGraph<_, _>) v =
@@ -476,20 +626,43 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
   /// Judges whether the function returns through the given abstract vertex,
   /// which exits the function by calling a conditionally non-returning one
   /// that takes the argument deciding it at the given location. A call exits
-  /// only once it is found to pass a non-zero argument, but a tail call
-  /// returns for the function itself: on the same condition if the function
-  /// passes on one of its own arguments.
-  let judgeConditionalExit ctx tryGetCallerLoc v loc =
+  /// only once it is found to pass an argument that the given condition tells,
+  /// but a tail call returns for the function itself: on the same condition if
+  /// the function passes on one of its own arguments.
+  let judgeConditionalExit ctx tryGetCallerLoc v loc cond =
     let g = (ctx: CFGBuildingContext<_, _>).CFG
     if isTailCall g v then
       match tryGetCallerLoc v with
-      | Some callerLoc ->
-        ConditionalNoRet callerLoc
+      | Some(callerLoc, cond) ->
+        ConditionalNoRet(callerLoc, cond)
       | None ->
         let caller = g.GetPreds v |> Seq.exactlyOne
-        if hasNonZero ctx.BinHandle [| caller |] loc then NoRet else NotNoRet
+        if passes ctx.BinHandle [| caller |] loc cond then NoRet else NotNoRet
     else
       NoRet
+
+  /// Gets the returning status of the callee that the given abstract vertex
+  /// stands for. The recovery reads a table of functions only as far as its
+  /// entries lead to functions that it knows, so a jump through such a table
+  /// may well call another function, which returns, whatever this one does.
+  let getCalleeStatus (ctx: CFGBuildingContext<_, _>) v =
+    let blk = (v: IVertex<LowUIRBasicBlock>).VData.Internals
+    let isCalledFrom (jmptbl: JmpTableInfo) =
+      blk.PPoint.CallSite = Some(LeafCallSite jmptbl.InsAddr)
+    let isThroughTable =
+      ctx.JumpTables.Values
+      |> Seq.exists (fun tbl -> tbl.IsFunctionPointerTable && isCalledFrom tbl)
+    if isThroughTable then NotNoRet
+    else blk.AbstractContent.ReturningStatus
+
+  /// Checks if the given abstract vertex stands for the callee of a call that
+  /// never returns to the function, although the callee may return, as the
+  /// code after the call lies past the frame of the call.
+  let leavesFrame (ctx: CFGBuildingContext<_, _>) v =
+    ctx.CFG.GetPreds v
+    |> Array.exists (fun (caller: IVertex<LowUIRBasicBlock>) ->
+      let ins = caller.VData.Internals.LastInstruction
+      ReturnAddress.leavesFrame ctx.BinHandle ins)
 
   /// Judges whether the function returns through the given exit vertex,
   /// leaving to judgeReturn an exit through which it returns unless a call to
@@ -507,9 +680,11 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
       else
         UnknownNoRet
     else
-      match vData.AbstractContent.ReturningStatus with
-      | ConditionalNoRet loc ->
-        judgeConditionalExit ctx tryGetCallerLoc v loc
+      match getCalleeStatus ctx v with
+      | ConditionalNoRet(loc, cond) ->
+        judgeConditionalExit ctx tryGetCallerLoc v loc cond
+      | NotNoRet when leavesFrame ctx v ->
+        NoRet
       | NotNoRet ->
         getStatusFromDominators dom tryGetCallerLoc judgeReturn v
       | status ->
@@ -538,16 +713,6 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
         Some(stmts, c)
       | _ ->
         None
-
-  /// Finds the statement before the i-th of the given ones that defines the
-  /// given variable, along with its index and what it defines the variable as.
-  let rec tryFindLocalDef (stmts: (LowUIR.Stmt * ProgramPoint)[]) i var =
-    if i = 0 then
-      None
-    else
-      match fst stmts[i - 1] with
-      | LowUIR.Put(Dst = dst; Src = src) when dst = var -> Some(i - 1, src)
-      | _ -> tryFindLocalDef stmts (i - 1) var
 
   /// Checks if the given expression, which the i-th of the given statements
   /// reads, is zero, following the definitions in the block. What the block
@@ -593,18 +758,22 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
   /// is non-zero exactly when the read is zero. Only those tests that tell
   /// zero from any other value count, and the definitions in the block are
   /// followed. The given function tells whether what the block reads as it
-  /// comes in is zero.
-  let rec tryFindZeroTest isKnownZero stmts i e =
-    let find = tryFindZeroTest isKnownZero stmts i
+  /// comes in is zero. A read of memory outside the frame of the function does
+  /// not count, as no argument lies there.
+  let rec tryFindZeroTest hdl isKnownZero stmts i e =
+    let find = tryFindZeroTest hdl isKnownZero stmts i
     let isZero = isZeroAt isKnownZero stmts i
     let negate = Option.map (fun (read, pp, onZero) -> read, pp, not onZero)
     match e with
     | LowUIR.Var _ | LowUIR.TempVar _ ->
       match tryFindLocalDef stmts i e with
-      | Some(j, src) -> tryFindZeroTest isKnownZero stmts j src
+      | Some(j, src) -> tryFindZeroTest hdl isKnownZero stmts j src
       | None -> Some(e, snd stmts[i], false)
-    | LowUIR.Load _ ->
-      Some(e, snd stmts[i], false)
+    | LowUIR.Load(Addr = addr) ->
+      if mayLieInFrame hdl (tryFindLocalDef stmts) i addr then
+        Some(e, snd stmts[i], false)
+      else
+        None
     | ComparisonWithZero isZero RelOpType.EQ e ->
       find e |> negate
     | ComparisonWithZero isZero RelOpType.NEQ e ->
@@ -645,6 +814,29 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
     | _ ->
       None
 
+  /// Checks if the callee that the given vertex stands for, if it does so,
+  /// leaves the given register undefined, such as one that it returns in.
+  let isLeftByCallee reg (v: IVertex<LowUIRBasicBlock>) =
+    let blk = v.VData.Internals
+    blk.IsAbstract
+    && blk.AbstractContent.Rundown |> Array.exists (fun stmt ->
+      match stmt with
+      | LowUIR.Put(Dst = dst; Src = LowUIR.Undefined _) -> dst = reg
+      | _ -> false)
+
+  /// Checks if the given condition, which ends the given vertex, tests what
+  /// the call right before the vertex leaves in a register against zero, which
+  /// is no argument.
+  let testsCallResult (ctx: CFGBuildingContext<_, _>) v (stmts, cond) =
+    let isKnownZero _ _ = false
+    let i = Array.length stmts - 1
+    match tryFindZeroTest ctx.BinHandle isKnownZero stmts i cond with
+    | Some(LowUIR.Var _ as reg, _, _) ->
+      let preds = ctx.CFG.GetPreds v
+      not (Array.isEmpty preds) && Array.forall (isLeftByCallee reg) preds
+    | _ ->
+      false
+
   /// Gets the location of the argument that the given read at the given
   /// program point gets untouched since the entry.
   let tryGetUntouchedArgument hdl state pp read =
@@ -661,8 +853,8 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
   /// at the start of its block, where no statement defines anything.
   let tryFindOuterDef (state: LowUIRSparseDataFlow.State<_>) pp read =
     let vp = { ProgramPoint = pp; VarKind = VarKind.ofIRExpr read }
-    match state.UseDefMap.TryGetValue vp with
-    | true, defVp ->
+    match state.TryFindReachingDef vp with
+    | Some defVp ->
       match state.StmtOfBBLs.TryGetValue defVp.ProgramPoint with
       | true, (LowUIR.Put(Src = src), v) ->
         let stmts = state.GetStmtInfos v
@@ -670,7 +862,7 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
         Some(stmts, i, src)
       | _ ->
         None
-    | false, _ ->
+    | None ->
       None
 
   /// Checks if the data flow of the given state finds the given expression
@@ -692,55 +884,85 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
     | None, (LowUIR.Var _ | LowUIR.TempVar _) ->
       tryFindOuterDef state pp read
       |> Option.bind (fun (stmts, i, src) ->
-        tryFindZeroTest (isKnownZero state) stmts i src)
+        tryFindZeroTest hdl (isKnownZero state) stmts i src)
       |> Option.bind (fun (read, pp, onDefZero) ->
         tryTraceZeroTest hdl state (read, pp, onZero <> onDefZero))
     | None, _ ->
       None
 
-  /// Finds the argument that the given guard finds zero whenever it lets a
-  /// path through. The data flow, which tells what the guard compares with
-  /// zero and whether that is one, is computed only once the guard may compare
-  /// something with zero.
-  let tryGetZeroOnGuard hdl (state: LazyIRState) ((stmts, cond), outcome) =
+  /// Finds the argument that the given guard tests against zero, along with
+  /// the condition on it that the guard lets no path through on. The data flow,
+  /// which tells what the guard compares with zero and whether that is one, is
+  /// computed only once the guard may compare something with zero.
+  let tryGetConditionOnGuard hdl (state: LazyIRState) ((stmts, cond), outcome) =
     let isZero pp e = isKnownZero state.Value pp e
-    match tryFindZeroTest isZero stmts (Array.length stmts - 1) cond with
-    | Some test ->
-      match tryTraceZeroTest hdl state.Value test with
-      | Some(loc, onZero) when onZero = outcome -> Some loc
-      | _ -> None
-    | None ->
-      None
+    tryFindZeroTest hdl isZero stmts (Array.length stmts - 1) cond
+    |> Option.bind (tryTraceZeroTest hdl state.Value)
+    |> Option.map (fun (loc, onZero) ->
+      if onZero = outcome then loc, OnNonZero else loc, OnZero)
 
-  /// Finds the argument that the guards on the edges into the given vertex
-  /// all find zero, as where a compiler joins the ways that each find a status
-  /// zero into one return.
-  let tryFindZeroOnEveryEdge hdl tryGetCondition state g v =
-    let locs =
+  /// Gets the condition that ends the given vertex, as tryGetCondition does,
+  /// unless it tests what a call leaves, which is no argument.
+  let tryGetOwnCondition ctx (uva: Lazy<UntouchedValueAnalysis>) v =
+    tryGetCondition uva.Value.State v
+    |> Option.filter (testsCallResult ctx v >> not)
+
+  /// Checks if the given guard may test an argument against zero, as far as
+  /// the block that it ends tells, whether what the block reads as it comes in
+  /// is zero or not.
+  let mayTestArgument hdl ((stmts, cond), _) =
+    let i = Array.length stmts - 1
+    [ false; true ]
+    |> List.exists (fun isZero ->
+      tryFindZeroTest hdl (fun _ _ -> isZero) stmts i cond |> Option.isSome)
+
+  /// Checks if a guard that every path to the given vertex passes, or each of
+  /// those on the edges into the vertex, may test an argument against zero.
+  let mayHangOnArgument ctx uva dom v =
+    let g = (ctx: CFGBuildingContext<_, _>).CFG
+    let mayTest = mayTestArgument ctx.BinHandle
+    let tryGetCond = tryGetOwnCondition ctx uva
+    Guard.collectDominating tryGetCond g dom v |> List.exists mayTest
+    || Guard.collect tryGetCond g v
+       |> List.forall (snd >> Option.exists mayTest)
+
+  /// Finds the argument and the condition on it that the guards on the edges
+  /// into the given vertex all let no path through on, as where a compiler
+  /// joins the ways that each find a status zero into one return.
+  let tryFindConditionOnEveryEdge hdl tryGetCondition state g v =
+    let conds =
       Guard.collect tryGetCondition g v
-      |> List.map (snd >> Option.bind (tryGetZeroOnGuard hdl state))
-    match locs with
-    | Some loc :: rest when List.forall ((=) (Some loc)) rest -> Some loc
+      |> List.map (snd >> Option.bind (tryGetConditionOnGuard hdl state))
+    match conds with
+    | Some cond :: rest when List.forall ((=) (Some cond)) rest -> Some cond
     | _ -> None
 
-  /// Finds the argument that a guard on every path to the given vertex finds
-  /// zero, reading the statements that the given analysis lifts and the data
-  /// flow that it computes into the given state.
-  let tryFindZeroArgument ctx (uva: UntouchedValueAnalysis) state dom v =
+  /// Finds the argument and the condition on it on which no path gets to the
+  /// given vertex, as a guard on every path tells, reading the statements that
+  /// the given analysis lifts and the data flow that it computes into the given
+  /// state. A condition on a non-zero argument comes first, as a function that
+  /// exits on a status may well abort on a null pointer, too, while its callers
+  /// pass a constant for the status.
+  let tryFindCondition ctx uva state dom v =
     let g = (ctx: CFGBuildingContext<_, _>).CFG
-    let tryGetCond = tryGetCondition uva.State
-    Guard.collectDominating tryGetCond g dom v
-    |> List.tryPick (tryGetZeroOnGuard ctx.BinHandle state)
-    |> Option.orElseWith (fun () ->
-      tryFindZeroOnEveryEdge ctx.BinHandle tryGetCond state g v)
+    let tryGetCond = tryGetOwnCondition ctx uva
+    let conds =
+      Guard.collectDominating tryGetCond g dom v
+      |> Seq.choose (tryGetConditionOnGuard ctx.BinHandle state)
+      |> Seq.cache
+    let onEveryEdge =
+      lazy tryFindConditionOnEveryEdge ctx.BinHandle tryGetCond state g v
+    Seq.tryFind (snd >> (=) OnNonZero) conds
+    |> Option.orElseWith (fun () -> onEveryEdge.Value)
+    |> Option.orElseWith (fun () -> Seq.tryHead conds)
 
   /// Judges whether the function returns through the given exit, which no
-  /// call to a conditionally non-returning function dominates: if the exit is
-  /// reached only when an argument is zero, the function never returns while
-  /// the argument is non-zero.
+  /// call to a conditionally non-returning function dominates: if no path gets
+  /// to the exit on a condition on an argument, the function never returns on
+  /// that condition.
   let judgeReturn ctx uva state dom v =
-    match tryFindZeroArgument ctx uva state dom v with
-    | Some loc -> ConditionalNoRet loc
+    match tryFindCondition ctx uva state dom v with
+    | Some(loc, cond) -> ConditionalNoRet(loc, cond)
     | None -> NotNoRet
 
   let analyze (ctx: CFGBuildingContext<_, _>) uva state tryGetCallerLoc =
@@ -753,13 +975,17 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
     let judge = judgeExit ctx dom tryGetCallerLoc deferReturn
     let exits = LowUIRCFG.findOwnExits ctx.CFG |> List.ofArray
     let status = meetExits judge UnknownNoRet exits
-    (* A return that only a zero argument reaches keeps the function from
-       returning on a non-zero one only if another exit never returns, so the
-       data flow that tells it waits until one does. *)
+    (* A return that only some argument reaches keeps the function from
+       returning on any other only if another exit never returns, and only if
+       every other return hangs on an argument, too, so the data flow that
+       tells it waits until both seem so. *)
     let judgeReturn =
       match status with
-      | NoRet | ConditionalNoRet _ -> judgeReturn ctx uva state dom
-      | _ -> fun _ -> NotNoRet
+      | NoRet | ConditionalNoRet _
+        when Seq.forall (mayHangOnArgument ctx uva dom) returns ->
+        judgeReturn ctx uva state dom
+      | _ ->
+        fun _ -> NotNoRet
     meetExits judgeReturn status (List.ofSeq returns)
 
   (* Non-returning function identification for IR-based CFG. *)
@@ -767,7 +993,7 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
     member _.Unwrap env =
       let ctx = env.Context
       fun () ->
-        let uva = ctx.UVA
+        let uva = lazy ctx.UVA
         let state = getLazyIRState ctx.CFG uva
         let tryGetCallerLoc = connectArgumentsInIRCFG ctx state
         match analyze ctx uva state tryGetCallerLoc with
@@ -783,8 +1009,12 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
     member _.Unwrap env =
       let ctx = env.Context
       fun (r: SSACFGWithDominance) ->
-        let uva = UntouchedValueAnalysis(ctx.BinHandle, ctx.CFG.Vertices)
-        uva.State.TracksCallClobbers <- ctx.ForgetsWrittenSlots
+        let uva =
+          lazy
+            let vs, entry = ctx.CFG.Vertices, ctx.FunctionAddress
+            let a = UntouchedValueAnalysis(ctx.BinHandle, vs, entry)
+            a.State.TracksCallClobbers <- ctx.ForgetsWrittenSlots
+            a
         let state = getLazyIRState ctx.CFG uva
         let tryGetCallerLoc = connectArgumentsInSSACFG ctx r.Graph r.Dominance
         match analyze ctx uva state tryGetCallerLoc with
@@ -798,18 +1028,14 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
 /// Provides the checks of CondAwareNoretAnalysis on the arguments that a call
 /// passes, which the CFG recovery also makes on its own.
 module CondAwareNoretAnalysis =
-  /// Locally analyzes the given basic block and checks if the argument at the
-  /// given location, which the call ending the block passes, is non-zero.
-  let hasNonZero hdl caller loc =
-    CondAwareNoretAnalysisHelper.hasNonZero hdl [| caller |] loc
-
-  /// Checks if the call ending the given caller in the given CFG passes a
-  /// non-zero argument at the given location, however the control reaches it.
-  /// A caller that sets no argument of its own leaves it to its predecessors,
-  /// as when a compiler merges the calls of several paths into one, or to a
-  /// guard that a zero argument would not pass, so the answer holds only while
-  /// no other predecessor joins them.
-  let passesNonZero hdl g caller loc =
-    CondAwareNoretAnalysisHelper.hasNonZero hdl [| caller |] loc
-    || CondAwareNoretAnalysisHelper.hasNonZeroFromPreds hdl g caller loc
-    || CondAwareNoretAnalysisHelper.passesNonZeroOnGuards hdl g caller loc
+  /// Checks if the call ending the given caller in the given CFG passes an
+  /// argument at the given location that the given condition tells, on which
+  /// its callee does not return, however the control reaches it. A caller that
+  /// sets no argument of its own leaves it to its predecessors, as when a
+  /// compiler merges the calls of several paths into one, or to a guard that
+  /// no other argument would pass, so the answer holds only while no other
+  /// predecessor joins them.
+  let neverReturns hdl g caller loc cond =
+    CondAwareNoretAnalysisHelper.passes hdl [| caller |] loc cond
+    || CondAwareNoretAnalysisHelper.passesFromPreds hdl g caller loc cond
+    || CondAwareNoretAnalysisHelper.passesOnPaths hdl g caller loc cond

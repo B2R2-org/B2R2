@@ -118,6 +118,3 @@ type internal M68KCFGRecoveryRules<'FnCtx, 'GlCtx>() =
     isPast jmptbl.AdmittedEntryCount
     || leadsToOddAddress ctx jmptbl idx
     || isInBuiltBlock ctx (jmptbl.TableAddress + uint64 idx * size)
-
-  override this.FindFunctionsMissingTailCalls builders =
-    findFunctionsMissingTailCalls this false builders

@@ -6,6 +6,7 @@
 
   <ItemGroup>
     <Compile Include="ChainTests.fs" />
+    <Compile Include="StateTests.fs" />
   </ItemGroup>
 
   <ItemGroup>

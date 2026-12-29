@@ -89,6 +89,7 @@
     <Compile Include="ELF\DWForm.fs" />
     <Compile Include="ELF\ARMExceptionData.fs" />
     <Compile Include="ELF\ExceptionData.fs" />
+    <Compile Include="ELF\SplitOffParts.fs" />
     <Compile Include="ELF\DIE.fs" />
     <Compile Include="ELF\DebugInformation.fs" />
     <Compile Include="ELF\Helper.fs" />

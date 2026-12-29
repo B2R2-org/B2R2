@@ -661,18 +661,18 @@ let private divWord (ins: Instruction) bld isSigned =
     let r = tmpVar bld 64<rt>
     s := widen (readLoc bld Sz.Word src)
     d := widen dn
-    _if bld "DivZero" (s == AST.num0 64<rt>)
-      (block { AST.sideEffect (Exception DivideError) })
+    _when bld "DivZero" (s == AST.num0 64<rt>)
       (block {
-        if isSigned then sdivInto bld q r d s else udivInto bld q r d s
-        cf bld := AST.b0
-        _if bld "DivOverflow" (divOverflow isSigned 16 q)
-          (block { vf bld := AST.b1 })
-          (block {
-            vf bld := AST.b0
-            setNZ bld 16<rt> (AST.xtlo 16<rt> q)
-            dn := AST.concat (AST.xtlo 16<rt> r) (AST.xtlo 16<rt> q)
-          })
+        AST.sideEffect (Exception DivideError)
+      })
+    if isSigned then sdivInto bld q r d s else udivInto bld q r d s
+    cf bld := AST.b0
+    _if bld "DivOverflow" (divOverflow isSigned 16 q)
+      (block { vf bld := AST.b1 })
+      (block {
+        vf bld := AST.b0
+        setNZ bld 16<rt> (AST.xtlo 16<rt> q)
+        dn := AST.concat (AST.xtlo 16<rt> r) (AST.xtlo 16<rt> q)
       })
   }
 
@@ -694,19 +694,19 @@ let private divLong (ins: Instruction) bld isSigned isWide =
     let r = tmpVar bld 64<rt>
     s := widen (readLoc bld Sz.Long src)
     d := (if isWide then AST.concat dr dq else widen dq)
-    _if bld "DivZero" (s == AST.num0 64<rt>)
-      (block { AST.sideEffect (Exception DivideError) })
+    _when bld "DivZero" (s == AST.num0 64<rt>)
       (block {
-        if isSigned then sdivInto bld q r d s else udivInto bld q r d s
-        cf bld := AST.b0
-        _if bld "DivOverflow" (divOverflow isSigned 32 q)
-          (block { vf bld := AST.b1 })
-          (block {
-            vf bld := AST.b0
-            setNZ bld 32<rt> (AST.xtlo 32<rt> q)
-            dr := AST.xtlo 32<rt> r
-            dq := AST.xtlo 32<rt> q
-          })
+        AST.sideEffect (Exception DivideError)
+      })
+    if isSigned then sdivInto bld q r d s else udivInto bld q r d s
+    cf bld := AST.b0
+    _if bld "DivOverflow" (divOverflow isSigned 32 q)
+      (block { vf bld := AST.b1 })
+      (block {
+        vf bld := AST.b0
+        setNZ bld 32<rt> (AST.xtlo 32<rt> q)
+        dr := AST.xtlo 32<rt> r
+        dq := AST.xtlo 32<rt> q
       })
   }
 
@@ -979,14 +979,12 @@ let dbcc (ins: Instruction) bld =
     let dn = regOf bld o1
     let counter = AST.xtlo 16<rt> dn
     let fall = fallThrough ins
-    _if bld "DbccTaken" (condExpr bld ins.Opcode)
-      (block { AST.interjmp fall InterJmpKind.Base })
+    _when bld "DbccTaken" (condExpr bld ins.Opcode)
       (block {
-        counter := counter .- AST.num1 16<rt>
-        AST.intercjmp (counter != AST.not (AST.num0 16<rt>))
-                      (branchTarget ins)
-                      fall
+        AST.interjmp fall InterJmpKind.Base
       })
+    counter := counter .- AST.num1 16<rt>
+    AST.intercjmp (counter != AST.not (AST.num0 16<rt>)) (branchTarget ins) fall
     return NoEndMark
   }
 

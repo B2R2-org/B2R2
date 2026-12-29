@@ -6,20 +6,27 @@
 
   <ItemGroup>
     <Compile Include="CFGDebug.fs" />
+    <Compile Include="ParallelArray.fs" />
     <Compile Include="JmpTableInfo.fs" />
     <Compile Include="CFGAction.fs" />
     <Compile Include="CFGActionQueue.fs" />
     <Compile Include="CFGResult.fs" />
     <Compile Include="CFGRecoveryFailure.fs" />
+    <Compile Include="CompactBlockIndex.fs" />
+    <Compile Include="LeaderSet.fs" />
     <Compile Include="BBLFactory.fs" />
     <Compile Include="IResettable.fs" />
     <Compile Include="IContextProvidable.fs" />
     <Compile Include="ILinkage.fs" />
+    <Compile Include="PackableMap.fs" />
     <Compile Include="IntraCallTable.fs" />
     <Compile Include="CFGEvaluator.fs" />
     <Compile Include="ClobberedRegisters.fs" />
     <Compile Include="IJumpTableChannel.fs" />
     <Compile Include="AddressReference.fs" />
+    <Compile Include="RecoveryNotes.fs" />
+    <Compile Include="DataReads.fs" />
+    <Compile Include="GapSearch.fs" />
     <Compile Include="CFGBuildingContext.fs" />
     <Compile Include="Function.fs" />
     <Compile Include="IFunctionIdentifiable.fs" />
@@ -35,9 +42,13 @@
     <Compile Include="CFGBuilderTable.fs" />
     <Compile Include="FunctionDependenceMap.fs" />
     <Compile Include="FunctionCollection.fs" />
+    <Compile Include="FragmentPromotion.fs" />
+    <Compile Include="FragmentWatch.fs" />
     <Compile Include="TaskWorkerCommand.fs" />
     <Compile Include="TaskWorkerCommandStream.fs" />
     <Compile Include="JumpTableCoordinator.fs" />
+    <Compile Include="BuilderChanges.fs" />
+    <Compile Include="RevisionWatchers.fs" />
     <Compile Include="TaskScheduler.fs" />
     <Compile Include="TaskManager.fs" />
     <Compile Include="Strategies\DummyContext.fs" />
@@ -48,6 +59,7 @@
     <Compile Include="Strategies\SSALifter.fs" />
     <Compile Include="Strategies\Guard.fs" />
     <Compile Include="Strategies\ExitEvaluation.fs" />
+    <Compile Include="Strategies\ReturnAddress.fs" />
     <Compile Include="Strategies\CondAwareNoretAnalysis.fs" />
     <Compile Include="Strategies\CalleeClobberAnalysis.fs" />
     <Compile Include="Strategies\PointerWriteAnalysis.fs" />
@@ -57,7 +69,6 @@
     <Compile Include="Strategies\JmpTableAnalysis.fs" />
     <Compile Include="Strategies\SRetAnalysis.fs" />
     <Compile Include="Strategies\SyscallAnalysis.fs" />
-    <Compile Include="Strategies\ReturnAddress.fs" />
     <Compile Include="Strategies\FunctionSummarizer.fs" />
     <Compile Include="Strategies\EVMGlobalContext.fs" />
     <Compile Include="Strategies\EVMFunctionSummarizer.fs" />
@@ -84,6 +95,8 @@
     <Compile Include="Strategies\PythonFunctionIdentification.fs" />
     <Compile Include="Strategies\ICFGRecovery.fs" />
     <Compile Include="Strategies\ICFGRecoveryRules.fs" />
+    <Compile Include="Strategies\EntryValueTracker.fs" />
+    <Compile Include="Strategies\TailCallEvidence.fs" />
     <Compile Include="Strategies\CFGRecoveryCommon.fs" />
     <Compile Include="Strategies\CFGRecoveryRules.fs" />
     <Compile Include="Strategies\IntelCFGRecoveryRules.fs" />

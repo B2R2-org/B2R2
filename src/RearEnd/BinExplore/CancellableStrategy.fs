@@ -74,3 +74,14 @@ type internal CancellableStrategy<'FnCtx, 'GlCtx>(inner, token) =
         revising.FindFunctionsToRebuild builders
       | _ ->
         [||]
+
+  interface ICFGSelectiveRevisingStrategy<'FnCtx, 'GlCtx> with
+    member _.TryFindRevisionInputs builder =
+      check ()
+      match inner with
+      | :? ICFGSelectiveRevisingStrategy<'FnCtx, 'GlCtx> as selective ->
+        selective.TryFindRevisionInputs builder
+      | :? ICFGRevisingStrategy<'FnCtx, 'GlCtx> ->
+        None
+      | _ ->
+        Some [||]

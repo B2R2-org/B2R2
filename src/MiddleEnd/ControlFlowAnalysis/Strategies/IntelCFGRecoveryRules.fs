@@ -48,6 +48,22 @@ module private IntelCFGRecoveryRules =
     | _ ->
       false
 
+  /// Checks if the jump at jmpAddr starts the function and jumps to the
+  /// instruction right past it on no condition. No function starts with a jump
+  /// that does nothing, so the function only calls the code there as its tail,
+  /// as MSVC lays out a function that only jumps to the next one.
+  let jumpsPastEntry (ctx: CFGBuildingContext<_, _>) jmpAddr target =
+    if jmpAddr <> ctx.FunctionAddress then
+      false
+    else
+      match ctx.BBLFactory.PeekInstruction jmpAddr with
+      | Ok ins ->
+        not ins.IsCondBranch
+        && target = jmpAddr + uint64 ins.Length
+        && ins.DirectBranchTarget() = (true, target)
+      | Error _ ->
+        false
+
   /// Checks if the code from the given address up to the target is int3
   /// alone, which MSVC pads code with, if any.
   let rec padsUpTo (ctx: CFGBuildingContext<_, _>) addr target =
@@ -65,7 +81,7 @@ module private IntelCFGRecoveryRules =
   /// int3. A compiler takes the short form for a jump within its function
   /// that goes as near as that, as it knows how far the jump goes, so only the
   /// linker makes a near jump reach the code right past it: a function that
-  /// the jump calls as its tail, as adler32 of zlib does adler32_z.
+  /// the jump calls as its tail, as coff_find_nearest_line of BFD does.
   let jumpsNearPastPadding (ctx: CFGBuildingContext<_, _>) jmpAddr target =
     if ctx.BinHandle.File.Format <> FileFormat.PEBinary then
       false
@@ -79,12 +95,6 @@ module private IntelCFGRecoveryRules =
       | Error _ ->
         false
 
-  /// Checks if the given address lies outside the function of the given
-  /// context: below its entry, or at or past the entry of the next function.
-  let liesOutside (ctx: CFGBuildingContext<_, _>) addr =
-    let fnAddr = ctx.FunctionAddress
-    addr < fnAddr || not (isWithinFunction ctx fnAddr addr)
-
   /// Checks if the code right before the given address is int3, which MSVC
   /// pads code with, or a ret, so that no code runs on into the address.
   let followsFlowEnd (ctx: CFGBuildingContext<_, _>) addr =
@@ -95,56 +105,21 @@ module private IntelCFGRecoveryRules =
     | Error _ ->
       false
 
-  /// Checks if a jump to the given target may call a function there as its
-  /// tail in a PE image: the target lies outside the function, right past
-  /// int3 or a ret, and the code there starts cleanly, as IntelCode tells.
-  let mayCallAsTail (ctx: CFGBuildingContext<_, _>) target =
-    ctx.BinHandle.File.Format = FileFormat.PEBinary
-    && liesOutside ctx target
-    && followsFlowEnd ctx target
-    && IntelCode.startsCleanly ctx.BinHandle ctx.ScanningUnit target
-
   /// Checks if the conditional jump at jmpAddr may call a function at the
   /// given target as its tail in a PE image: the target lies below the entry
-  /// of the function, the jump runs where no frame of the function table
-  /// covers it, so that RSP holds the return address of the function, as the
-  /// x64 ABI makes it in leaf code, and the target may start a function, as
-  /// mayCallAsTail tells. Only a target below the entry counts, as telling
-  /// whether one past the entry lies out of the function would ask the
-  /// manager for the next function at every conditional jump.
+  /// of the function, right past int3 or a ret, as followsFlowEnd tells, where
+  /// the code starts cleanly, as IntelCode tells, and the jump runs where no
+  /// frame of the function table covers it, so that RSP holds the return
+  /// address of the function, as the x64 ABI makes it in leaf code.
   let mayCallAsCondTail (ctx: CFGBuildingContext<_, _>) jmpAddr target =
     match ctx.BinHandle.File with
     | :? PEBinFile as pe ->
       target < ctx.FunctionAddress
       && pe.KeepsEntryStackPointer jmpAddr
-      && mayCallAsTail ctx target
+      && followsFlowEnd ctx target
+      && IntelCode.startsCleanly ctx.BinHandle ctx.ScanningUnit target
     | _ ->
       false
-
-  /// Checks if the block of the function of the given context that ends with
-  /// the instruction at the given address leaves the stack pointer where the
-  /// function entered, as ExitEvaluation tells.
-  let keepsEntryStackPointerAt (ctx: CFGBuildingContext<_, _>) insAddr =
-    ctx.CFG.Vertices
-    |> Array.tryFind (fun v ->
-      let bbl = v.VData.Internals
-      not bbl.IsAbstract && bbl.LastInstruction.Address = insAddr)
-    |> Option.exists (ExitEvaluation.keepsEntryStackPointer ctx)
-
-  /// Checks if the conditional jump at jmpAddr of an x86 PE image, which keeps
-  /// no function table to tell how deep in its frame the jump runs, leaves for
-  /// the entry of another function below the entry of its own with the stack
-  /// pointer where its function entered, as evaluating the paths to the jump
-  /// tells, so that the jump calls the other as its tail, as
-  /// get_openbsd_elfcore_note_type of readelf does get_note_type. Only a
-  /// target below the entry counts, as no bound keeps the code there out of
-  /// the function otherwise, while the next function bounds it above.
-  let leavesForEntryBelow (ctx: CFGBuildingContext<_, _>) jmpAddr target =
-    ctx.BinHandle.File.Format = FileFormat.PEBinary
-    && ctx.BinHandle.ISA.IsX86
-    && target < ctx.FunctionAddress
-    && isFuncEntryPoint ctx target
-    && keepsEntryStackPointerAt ctx jmpAddr
 
   /// Checks if the call that ends the given block reads the PC, as 32-bit x86
   /// code does by calling the instruction right after the call, which pops the
@@ -214,15 +189,15 @@ module private IntelCFGRecoveryRules =
     | _ -> false
 
   /// Checks if the code of the function of the given context reads memory at
-  /// the given address by a displacement, as MSVC code reads the bytes that
-  /// pick the entry of a jump table, which it keeps right past the table.
-  let readsAsData (ctx: CFGBuildingContext<_, _>) addr =
+  /// the given address, where a gap starts, by a displacement, as MSVC code
+  /// reads the bytes that pick the entry of a jump table, which it keeps right
+  /// past the table.
+  let readsAsData (ctx: CFGBuildingContext<_, _>) gapAddr =
     let baseAddr = ctx.BinHandle.File.BaseAddress
-    ctx.CFG.Vertices
-    |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
-    |> Array.collect (fun v -> v.VData.Internals.Instructions)
-    |> Array.exists (fun ins ->
-      IntelCode.addrsByDisplacement baseAddr ins |> Array.contains addr)
+    let addReads (addrs: HashSet<Addr>) (bbl: LowUIRBasicBlock) =
+      for ins in bbl.Internals.Instructions do
+        addrs.UnionWith(IntelCode.addrsByDisplacement baseAddr ins)
+    (ctx.CollectDataReads addReads).Contains gapAddr
 
   /// Checks if the gap at the given address starts with int3, which MSVC pads
   /// code with, or with data that the function of the given context reads.
@@ -230,6 +205,33 @@ module private IntelCFGRecoveryRules =
     match ctx.BBLFactory.PeekInstruction gapAddr with
     | Ok ins when (ins :?> Instruction).Opcode = Opcode.INT3 -> true
     | _ -> readsAsData ctx gapAddr
+
+  /// Checks if the function of the given context has readied a frame and freed
+  /// it by the jump at jmpAddr, which ends one of its blocks.
+  let hasFreedFrameBy (ctx: CFGBuildingContext<_, _>) jmpAddr =
+    let endsInJump (v: IVertex<LowUIRBasicBlock>) =
+      let bbl = v.VData.Internals
+      not bbl.IsAbstract && bbl.LastInstruction.Address = jmpAddr
+    ctx.CFG.Vertices
+    |> Array.tryFind endsInJump
+    |> Option.exists (TailCallEvidence.hasFreedFrame ctx)
+
+  /// Checks if the jump at jmpAddr leaves the function of the given context
+  /// for another one at the given target within its range, which readies a
+  /// frame of its own, as TailCallEvidence tells, and keeps the calling
+  /// convention, as IntelCode tells, once the function has freed its frame: a
+  /// compiler readies the frame of a function once at most on a way through it.
+  /// So heap_redo of PostgreSQL jumps to heap_xlog_update, which nothing else
+  /// leads to. A jump from code that has readied no frame tells nothing, as a
+  /// function may do some work before it readies its own. Nor does any jump of
+  /// a binary whose frames cover its code, as they tell where its functions
+  /// start.
+  let leavesForAnotherFrame (ctx: CFGBuildingContext<_, _>) jmpAddr target =
+    target <> ctx.FunctionAddress
+    && not (FrameCoverage.coversCode ctx.BinHandle)
+    && TailCallEvidence.looksLikeFunction ctx target
+    && IntelCode.startsCleanly ctx.BinHandle ctx.ScanningUnit target
+    && hasFreedFrameBy ctx jmpAddr
 
 /// Represents the rules of the CFG recovery for Intel: the rules of every
 /// architecture, except that a call that 32-bit code makes only to read the PC
@@ -241,47 +243,42 @@ module private IntelCFGRecoveryRules =
 /// that starts with int3 or with data that its function reads holds no code,
 /// that an entry of a jump table of a PE image that holds nothing is empty,
 /// that a jump from code that a frame of a PE image covers to code that none
-/// covers calls the code there as its tail, that a near jump of a PE image
-/// past nothing but int3 may call a function there as its tail, as may a jump
-/// out of its function in a PE image to code right past int3 or a ret, or a
-/// conditional jump of leaf code of a PE image to such code, that a
-/// conditional jump of an x86 PE image to the entry of a function below its
-/// own calls it as its tail where the paths to the jump keep the stack
-/// pointer as the function entered, and that a function that jumps to where
-/// a function comes to light only later is built again to call it as its
-/// tail.
+/// covers calls the code there as its tail, as the x64 ABI makes a frame cover
+/// all the code of a function that has one, that a function that starts
+/// with a jump right past itself, a near jump of a PE image past nothing but
+/// int3, or a jump past the frame of its function to code that readies another
+/// one, unless the frames of the binary cover its code, leaves for the code
+/// there, though it lies within the range of its function, and that a
+/// conditional jump of leaf code of a PE image to code below its function,
+/// right past int3 or a ret, may call a function there as its tail.
 type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
   override _.JudgeTailCall(ctx, jmpAddr, target) =
     match base.JudgeTailCall(ctx, jmpAddr, target) with
-    | NotTailCall when leavesFrameForLeafCode ctx jmpAddr target ->
+    | NotTailCall | EntersFragment
+      when leavesFrameForLeafCode ctx jmpAddr target ->
       TailCall
-    | NotTailCall when jumpsNearPastPadding ctx jmpAddr target ->
-      TentativeTailCall
-    | NotTailCall when mayCallAsTail ctx target ->
-      TentativeTailCall
+    | EntersFragment when not (isWithinRange ctx target) ->
+      EntersFragment
+    | NotTailCall | EntersFragment
+      when jumpsPastEntry ctx jmpAddr target
+           || jumpsNearPastPadding ctx jmpAddr target
+           || leavesForAnotherFrame ctx jmpAddr target ->
+      LeavesWithinRange
     | judgment ->
       judgment
 
-  /// Refutes the guess as the rules of every architecture do, but for the
-  /// conditional jumps that may call the function there as their tail, as
-  /// mayCallAsCondTail tells, which a guess rests on rather than refutes.
-  override _.RefutesTailCall(ctx, callee) =
-    let mayCallIt jmpAddr = mayCallAsCondTail ctx jmpAddr callee
-    reachesOtherwiseBut mayCallIt ctx callee
-
-  /// Takes a conditional jump also for one that calls a function as its tail
-  /// where the paths to it tell its frame torn down, as leavesForEntryBelow
-  /// tells, or on the guess that a function starts at its target, as
-  /// mayCallAsCondTail tells, which the guessed function bears out once built,
-  /// as write_reloc of BFD jumps to bfd_putb24 on a condition and to
+  /// Judges a conditional jump as every architecture does, but for one that
+  /// may call a function as its tail in a PE image, as mayCallAsCondTail
+  /// tells, as write_reloc of BFD jumps to bfd_putb24 on a condition and to
   /// bfd_putl24 otherwise.
-  override _.IsCondTailCall(ctx, jmpAddr, target) =
-    base.IsCondTailCall(ctx, jmpAddr, target)
-    || leavesForEntryBelow ctx jmpAddr target
-    || (mayCallAsCondTail ctx jmpAddr target
-        && ctx.ManagerChannel.GuessTailCallee target)
+  override _.JudgeCondTailCall(ctx, jmpAddr, target) =
+    match base.JudgeCondTailCall(ctx, jmpAddr, target) with
+    | EntersFragment when mayCallAsCondTail ctx jmpAddr target ->
+      CallsOnCondition
+    | judgment ->
+      judgment
 
   override _.JudgeCallee(ctx, bbl, callee) =
     if isGetPCThunk ctx bbl callee then StaysWithin
@@ -317,15 +314,15 @@ type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
   override _.RefutesGap(ctx, gapAddr) = startsWithPaddingOrData ctx gapAddr
 
+  /// Takes a nop, or int3, which MSVC pads code with, for padding, as well as
+  /// ud2, which follows the int3 of a crash that never goes on, as Chrome
+  /// lays them one after another at the end of a function.
+  override _.IsPadding ins =
+    IntelCode.isPadding ins || (ins :?> Instruction).Opcode = Opcode.UD2
+
   /// Takes an entry that holds nothing, so that it leads to the base of its
   /// table, for an empty one in a PE image, as MSVC leaves the entries of the
   /// cases that a switch never takes empty when it checks no range.
   override _.IsEmptyJumpTableEntry(ctx, jmptbl, target) =
     ctx.BinHandle.File.Format = FileFormat.PEBinary
     && target = jmptbl.JumpBase
-
-  /// Builds again also the functions that jump to code that the rules take
-  /// for a function on a guess now, as one that a jump calls as its tail
-  /// past a function that came to light after the jump was built.
-  override this.FindFunctionsMissingTailCalls builders =
-    findFunctionsMissingTailCalls this true builders

@@ -131,6 +131,62 @@ type MIPSBinaryBrewTests() =
           "00000000" (* nop *) ]
     CollectionAssert.AreEqual([| 0x0UL; 0x8UL |], blocksOf fns[0x0UL])
 
+  (* Code learns its own address from a call to the code right past it, which
+     leaves the address in ra, as startup code does to set gp. The code there
+     is a part of the function rather than another one. *)
+  [<TestMethod>]
+  member _.``A call to the code right past it may read the PC``() =
+    let fns =
+      recoverCode
+        [ "03e04025" (* move t0, ra *)
+          "04110001" (* bal 0xc *)
+          "00000000" (* nop *)
+          "3c1c0001" (* lui gp, 1 *)
+          "279c8000" (* addiu gp, gp, -0x8000 *)
+          "039fe021" (* addu gp, gp, ra *)
+          "0100f825" (* move ra, t0 *)
+          "03e00008" (* jr ra *)
+          "00000000" (* nop *) ]
+    CollectionAssert.AreEqual([| 0x0UL |], Seq.toArray fns.Addresses)
+    CollectionAssert.AreEqual([| 0x0UL; 0xcUL |], blocksOf fns[0x0UL])
+
+  (* Clang jumps farther than a branch reaches by an offset from the PC, which
+     it reads by such a call: the function goes on at 0x14 + 0x18. *)
+  [<TestMethod>]
+  member _.``A jump by an offset from the PC stays in its function``() =
+    let fns =
+      recoverCode
+        [ "27bdfff8" (* addiu sp, sp, -8 *)
+          "afbf0000" (* sw ra, 0(sp) *)
+          "3c010000" (* lui at, 0 *)
+          "04110001" (* bal 0x14 *)
+          "24210018" (* addiu at, at, 0x18 *)
+          "03e10821" (* addu at, ra, at *)
+          "8fbf0000" (* lw ra, 0(sp) *)
+          "00200008" (* jr at *)
+          "27bd0008" (* addiu sp, sp, 8 *)
+          "0000000d" (* break *)
+          "0000000d" (* break *)
+          "03e00008" (* jr ra *)
+          "00000000" (* nop *) ]
+    CollectionAssert.AreEqual([| 0x0UL |], Seq.toArray fns.Addresses)
+    CollectionAssert.AreEqual([| 0x0UL; 0x14UL; 0x2cUL |], blocksOf fns[0x0UL])
+
+  (* A function that never returns may lie right past a call to it, too, where
+     it saves ra rather than computes with it. *)
+  [<TestMethod>]
+  member _.``A call to a function right past it is a call``() =
+    let fns =
+      recoverCode
+        [ "27bdffe8" (* addiu sp, sp, -0x18 *)
+          "04110001" (* bal 0xc *)
+          "24040001" (* addiu a0, zero, 1 *)
+          "27bdffe8" (* addiu sp, sp, -0x18 *)
+          "afbf0014" (* sw ra, 0x14(sp) *)
+          "1000ffff" (* b 0x14 *)
+          "00000000" (* nop *) ]
+    CollectionAssert.AreEqual([| 0x0UL; 0xcUL |], Seq.toArray fns.Addresses)
+
   (* A table may run up to other data whose address the code computes on its
      own: here the code past the first case returns the address of the word
      right past the table, which holds an address in main. No range check
@@ -566,7 +622,7 @@ type MIPSBinaryBrewTests() =
           "1000ffff" (* b 0x40 *)
           "00000000" (* nop *) ]
     let a0 = MIPS.Register.toRegID MIPS.Register.R4
-    let expected = ConditionalNoRet(ArgLocation.Reg a0)
+    let expected = ConditionalNoRet(ArgLocation.Reg a0, OnNonZero)
     Assert.AreEqual<NonReturningStatus>(expected, fns[0x0UL].NoRet)
 
   (* MIPS sets a register to a constant by adding it to the zero register, so

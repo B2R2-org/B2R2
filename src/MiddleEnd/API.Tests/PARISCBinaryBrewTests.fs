@@ -207,3 +207,49 @@ type PARISCBinaryBrewTests() =
     let fns = recoverCode code
     let entries = fns[0UL].JumpTables |> Array.map _.NumEntries
     CollectionAssert.AreEqual([| 2 |], entries)
+
+  (* As _bfd_elf_section_offset of binutils jumps to _bfd_stab_section_offset
+     beyond the reach of a branch, f jumps to g by way of a stub that the
+     linker lays past g, which only builds the address of g in GR1 and
+     branches there. The stub starts no function, though f goes there with
+     its frame torn down: f calls g through it as its tail. *)
+  [<TestMethod>]
+  member _.``A long branch stub starts no function``() =
+    let code =
+      [ "e8400018" (* 0x00: b,l 0x14,rp *)
+        "08000240" (* nop *)
+        "e8400018" (* b,l 0x1c,rp *)
+        "08000240" (* nop *)
+        "e840c002" (* bv,n r0(rp) *)
+        "e8000010" (* 0x14: f: b 0x24 *)
+        "08000240" (* nop *)
+        "e840c000" (* 0x1c: g: bv r0(rp) *)
+        "341c0000" (* ldi 0,ret0 *)
+        "20200000" (* 0x24: ldil L%0,r1 *)
+        "e020203a" (* be,n 0x1c(sr4,r1) *) ]
+    let fns = recoverCode code
+    let entries = Seq.toArray fns.Addresses
+    CollectionAssert.AreEqual([| 0x0UL; 0x14UL; 0x1cUL |], entries)
+
+  (* The stub of position-independent code learns where it lies first, by a
+     branch that links GR1 to the instruction past its delay slot, which adds
+     to GR1, so that the stub runs as two blocks, one after the other. It
+     builds the address of g all the same, and starts no function. *)
+  [<TestMethod>]
+  member _.``A long branch stub of PIC starts no function``() =
+    let code =
+      [ "e8400018" (* 0x00: b,l 0x14,rp *)
+        "08000240" (* nop *)
+        "e8400018" (* b,l 0x1c,rp *)
+        "08000240" (* nop *)
+        "e840c002" (* bv,n r0(rp) *)
+        "e8000010" (* 0x14: f: b 0x24 *)
+        "08000240" (* nop *)
+        "e840c000" (* 0x1c: g: bv r0(rp) *)
+        "341c0000" (* ldi 0,ret0 *)
+        "e8200000" (* 0x24: b,l 0x2c,r1 *)
+        "28200000" (* addil L%0,r1,r1 *)
+        "e03f3fe7" (* 0x2c: be,n -0x10(sr4,r1) *) ]
+    let fns = recoverCode code
+    let entries = Seq.toArray fns.Addresses
+    CollectionAssert.AreEqual([| 0x0UL; 0x14UL; 0x1cUL |], entries)

@@ -732,7 +732,7 @@ type SPARCBinaryBrewTests() =
           "81e80000" (* 0x1c: restore *)
           "91d02005" (* 0x20: ta 5 *) ]
     let o0 = SPARC.Register.toRegID SPARC.Register.O0
-    let expected = ConditionalNoRet(ArgLocation.Reg o0)
+    let expected = ConditionalNoRet(ArgLocation.Reg o0, OnNonZero)
     Assert.AreEqual<NonReturningStatus>(expected, fns[0x0UL].NoRet)
 
   (* Both ways to the return find the status zero first, one with BNE and the
@@ -763,7 +763,7 @@ type SPARCBinaryBrewTests() =
           "01000000" (* 0x48: nop *)
           "91d02005" (* 0x4c: ta 5 *) ]
     let o0 = SPARC.Register.toRegID SPARC.Register.O0
-    let expected = ConditionalNoRet(ArgLocation.Reg o0)
+    let expected = ConditionalNoRet(ArgLocation.Reg o0, OnNonZero)
     Assert.AreEqual<NonReturningStatus>(expected, fns[0x0UL].NoRet)
 
   (* GNU as pads a long way to an alignment with BA,a over the nops that fill

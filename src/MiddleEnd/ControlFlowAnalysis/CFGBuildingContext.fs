@@ -31,74 +31,187 @@ open B2R2.MiddleEnd.BinGraph
 open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.MiddleEnd.DataFlow
 
+/// Represents how the code of a function goes on into a fragment: by a jump
+/// that names its entry, directly or as the rules resolve it, by a
+/// conditional jump that names it, by running on into its entry, as code
+/// without a branch and the false way of a conditional jump do, or by an
+/// entry of a jump table.
+type internal FragmentWayKind =
+  /// A jump that always goes to the entry of the fragment.
+  | Jump = 0
+  /// A conditional jump that goes to the entry of the fragment if it jumps.
+  | CondJump = 1
+  /// Code that runs on into the entry of the fragment.
+  | RunOn = 2
+  /// An entry of a jump table that leads to the entry of the fragment.
+  | TableCase = 3
+  /// A conditional jump that goes to the entry of the fragment if it jumps,
+  /// which the rules of the architecture tell may call a function there as
+  /// its tail on the condition.
+  | CondTailCall = 4
+
+/// Represents the ways that the code of a function, or of a fragment, goes on
+/// into fragments, as it leaves its range for code where no function is known
+/// to start, which the recovery builds on its own, while the code goes there
+/// as it would to a tail.
+type internal FragmentWays() =
+  let ways = HashSet<struct (Addr * Addr * FragmentWayKind)>()
+
+  let keepingEntryStack = HashSet<Addr>()
+
+  let leavingWithinRange = HashSet<Addr>()
+
+  let shownFunctions = HashSet<Addr>()
+
+  /// The ways, each as the address of the instruction that goes there, the
+  /// entry of the fragment, and how the instruction goes there.
+  member _.Ways with get() = ways
+
+  /// Checks if a way goes on into the fragment at the given entry.
+  member _.LeadTo(entry: Addr) =
+    ways |> Seq.exists (fun struct (_, target, _) -> target = entry)
+
+  /// Notes that the instruction at the given address leaves the stack pointer
+  /// where the code was entered, as the data flow of the code tells once it is
+  /// built through: a function goes there with its frame torn down.
+  member _.NoteKeepingEntryStack(src: Addr) =
+    keepingEntryStack.Add src |> ignore
+
+  /// Checks if the instruction at the given address has been noted to leave
+  /// the stack pointer where the code was entered.
+  member _.KeepsEntryStack(src: Addr) = keepingEntryStack.Contains src
+
+  /// Notes that the jump at the given address leaves the code for a target
+  /// within its range, as the rules of the architecture tell that a function
+  /// starts there.
+  member _.NoteLeavingWithinRange(src: Addr) =
+    leavingWithinRange.Add src |> ignore
+
+  /// Checks if the jump at the given address has been noted to leave the code
+  /// for a target within its range.
+  member _.LeavesWithinRange(src: Addr) = leavingWithinRange.Contains src
+
+  /// Checks if a jump noted to leave the code for a target within its range
+  /// goes to the fragment at the given entry.
+  member _.LeaveWithinRangeFor(entry: Addr) =
+    ways
+    |> Seq.exists (fun struct (src, target, _) ->
+      target = entry && leavingWithinRange.Contains src)
+
+  /// Notes that a jump to the fragment at the given entry shows that a
+  /// function starts there, as TailCallEvidence tells.
+  member _.NoteShowingFunction(entry: Addr) =
+    shownFunctions.Add entry |> ignore
+
+  /// Checks if a jump to the fragment at the given entry has been noted to
+  /// show that a function starts there.
+  member _.ShowFunctionAt(entry: Addr) = shownFunctions.Contains entry
+
+/// Represents the jumps of a function that call no function as their tail, each
+/// as its address and where a function would start that it goes to, along with
+/// how many vertices, edges, and blocks left out the function had as the
+/// recovery found them, by which the recovery tells whether they still hold:
+/// finding them takes walking the whole CFG, while most functions stay the
+/// same from round to round.
+[<AllowNullLiteral>]
+type internal UncalledJumps(vertexCount, edgeCount, pastCount, jumps) =
+  /// Gets the jumps.
+  member _.Jumps with get(): struct (Addr * Addr)[] = jumps
+
+  /// Tells whether a function with the given numbers of vertices, edges, and
+  /// blocks left out still has the jumps.
+  member _.HoldFor(vertices: int, edges: int, past: int) =
+    vertices = vertexCount && edges = edgeCount && past = pastCount
+
+[<AutoOpen>]
+module private CFGBuildingContext =
+  let unknownPointerWrites = lazy UnknownPointerWrites
+
+  let noCallActions = Dictionary<Addr, List<CFGAction>>()
+
 /// Represents the context for building a control flow graph of a function. This
 /// exists per function, and it can include a user-defined context, too. A
 /// strategy sees only what it may use to analyze the function; the rest is the
 /// bookkeeping of the CFG recovery itself, which stays internal.
 type CFGBuildingContext<'FnCtx, 'GlCtx>
-  internal(hdl, exnInfo, entryPoint, name, bblFactory, userCtx, prioritizer) =
+  internal(hdl,
+           exnInfo,
+           entryPoint,
+           name: string | null,
+           bblFactory,
+           userCtx,
+           prioritizer) =
 
-  let vertices = Dictionary<ProgramPoint, IVertex<LowUIRBasicBlock>>()
+  (* What a function that is done leaves null here, it makes again once it is
+     asked for, as the recovery of a big binary holds the context of every
+     function at once, while it seldom comes back to one. *)
+  let mutable vertices: Dictionary<_, IVertex<LowUIRBasicBlock>> | null = null
 
   let mutable cfg = LowUIRCFG.create Mutable
 
-  let cp =
-    let provider = RegisterInitialValueProvider.createForFunction hdl entryPoint
-    ConstantPropagation((hdl: BinHandle), cfg.Vertices, provider, entryPoint)
+  (* An inactive analysis has no facts to invalidate. Seed each one from
+     the current graph on first access, including after a release. Keep
+     existing instances for strategies holding references to them. *)
+  let mutable cp: ConstantPropagation option = None
+  let mutable uva: UntouchedValueAnalysis option = None
+  let mutable cpActive = false
+  let mutable uvaActive = false
+  let mutable tracksCalls = true
 
-  let uva = UntouchedValueAnalysis(hdl, cfg.Vertices)
+  let activate (state: LowUIRSparseDataFlow.State<_>) =
+    for v in cfg.Vertices do state.MarkVertexAsPending v
 
   let mutable noretStatus = UnknownNoRet
 
-  let jmptblRecoveryStatus = Stack<Addr * int>()
+  let mutable jumpTableEntries: (Addr * int) list = []
 
   let mutable gapToAnalyze: Addr option = None
 
-  let gapAnalysisVertices = HashSet<ProgramPoint>()
+  let mutable notes: RecoveryNotes | null = null
 
-  let gapBlacklist = HashSet<Addr>()
+  let mutable fragmentWays: FragmentWays | null = null
 
-  let callsBeforeLiterals = HashSet<Addr>()
+  let mutable breaksCallingConvention = false
 
-  let guessedTailCallees = HashSet<Addr>()
+  let mutable isTrampoline = false
 
-  let linkReturns = HashSet<Addr>()
+  let mutable fragmentStops: Addr[] = [||]
 
-  let jumpReturns = Dictionary<Addr, Addr>()
+  let mutable isFragmentUnit = false
 
-  let blocksPastBoundary = List<AddrRange>()
+  let mutable isPresumed = false
 
-  let branchesPastBoundary = HashSet<Addr>()
+  let mutable fragments: AddrRange[] = [||]
 
-  let entriesPastBoundary = HashSet<Addr * int>()
-
-  let sharedCode = List<AddrRange>()
-
-  let mutable isGuessedEntry = false
+  let mutable nextFunctionAtStart: Addr option = None
 
   let mutable knowsAllEntries = false
 
-  let jumpTables = Dictionary<Addr, JmpTableInfo>()
-
   let intraCallTable = IntraCallTable()
 
-  let callers = HashSet<Addr>()
+  let mutable callers: HashSet<Addr> | null = null
 
-  let visitedPPoints = HashSet<ProgramPoint>()
+  let mutable actionQueue: CFGActionQueue | null = null
 
-  let actionQueue = CFGActionQueue prioritizer
+  let mutable pendingCallActions: Dictionary<Addr, List<CFGAction>> | null =
+    null
 
-  let pendingCallActions = Dictionary<Addr, List<CFGAction>>()
+  let callerVertices =
+    PackableMap<CallSite, IVertex<LowUIRBasicBlock>, List<IVertex<_>>>()
 
-  let callerVertices = Dictionary<CallSite, List<IVertex<LowUIRBasicBlock>>>()
+  let mutable uncalledJumps: UncalledJumps | null = null
+
+  let mutable dataReads: DataReads | null = null
+
+  let mutable gapSearch: GapSearch | null = null
 
   let mutable unwindingBytes = 0
 
   let mutable exitDefs: (BinIR.LowUIR.Expr * BinIR.LowUIR.Expr)[] = [||]
 
-  let clobberedRegs = HashSet(ClobberedRegisters.ofCallingConvention hdl)
+  let mutable clobberedRegs = ClobberedRegisters.ofCallingConvention hdl
 
-  let mutable pointerWrites = lazy UnknownPointerWrites
+  let mutable pointerWrites = unknownPointerWrites
 
   let mutable tracksPointerWrites = false
 
@@ -112,14 +225,48 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
 
   let mutable entryMode = ARM32Mode.ARM
 
-  let scanningUnit = lazy (hdl: BinHandle).NewLiftingUnit()
+  let mutable scanningUnit: LiftingUnit | null = null
 
-  /// Gets the addresses that the given block takes up: those of its
-  /// instructions, and the delay slot of the last one, which runs with it.
-  let coveredRange (v: IVertex<LowUIRBasicBlock>) =
-    let range = v.VData.Internals.Range
-    let last = v.VData.Internals.LastInstruction
-    AddrRange.create range.Min (last.Address + uint64 last.Extent - 1UL)
+  (* Whether the context has let go of everything that the recovery can make
+     again since anything made it. *)
+  let mutable isReleased = false
+
+  (* Whether the context has let go of what its builder does not need while it
+     waits, since the builder last went on. *)
+  let mutable isReleasedToWait = false
+
+  let indexVertices () =
+    let index = Dictionary<ProgramPoint, IVertex<LowUIRBasicBlock>>()
+    for v in cfg.Vertices do index[v.VData.Internals.PPoint] <- v
+    vertices <- index
+    index
+
+  let notesSoFar () =
+    match notes with
+    | null -> RecoveryNotes.Nothing
+    | notes -> notes
+
+  let releaseRecoveryState () =
+    cp |> Option.iter (fun a -> a.State.Release())
+    uva |> Option.iter (fun a -> a.State.Release())
+    cpActive <- false
+    uvaActive <- false
+    (bblFactory: BBLFactory).Pack cfg
+    vertices <- null
+    scanningUnit <- null
+    dataReads <- null
+    gapSearch <- null
+    match actionQueue with
+    | null -> ()
+    | queue -> if queue.IsEmpty() then actionQueue <- null else ()
+    match pendingCallActions with
+    | null -> ()
+    | pending -> if pending.Count = 0 then pendingCallActions <- null else ()
+    intraCallTable.Pack()
+    callerVertices.Pack()
+    for v in cfg.Vertices do v.VData.ReleaseStatements()
+    LowUIRCFG.trimExcess cfg
+    isReleased <- true
 
   /// The address of the function that is being built.
   member _.FunctionAddress with get(): Addr = entryPoint
@@ -133,13 +280,29 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
      and internal set v = entryMode <- v
 
   /// Function name.
-  member _.FunctionName with get(): string = name
+  member _.FunctionName
+    with get(): string =
+      match name with
+      | null -> Addr.toFuncName entryPoint
+      | name -> name
+
+  /// Gets the name that the binary gives the function, or null if it gives
+  /// none, as for nearly every function of a stripped binary.
+  member internal _.KnownName with get() = name
 
   /// The lifting unit with which the function reads code on its own, apart
   /// from the instructions that all functions share. A read there may start
   /// anywhere, so it must leave no state, such as that of an IT block, that a
   /// shared read would pick up.
-  member internal _.ScanningUnit with get() = scanningUnit.Value
+  member internal _.ScanningUnit
+    with get() =
+      match scanningUnit with
+      | null ->
+        let lu = (hdl: BinHandle).NewLiftingUnit()
+        scanningUnit <- lu
+        lu
+      | lu ->
+        lu
 
   /// The binary handle.
   member _.BinHandle with get() = hdl
@@ -148,18 +311,50 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   member _.ExnInfo with get(): ExceptionInfo = exnInfo
 
   /// Mapping from a program point to a vertex in the LowUIRCFG.
-  member _.Vertices with get() = vertices
+  member _.Vertices
+    with get() =
+      match vertices with
+      | null -> indexVertices ()
+      | index -> index
 
   /// The control flow graph in LowUIR.
   member _.CFG with get() = cfg and internal set v = cfg <- v
 
   /// Constant propagation analyzer that is used to incrementally update
   /// the dataflow state of the CFG as we recover it.
-  member _.CP with get() = cp
+  member _.CP
+    with get() =
+      isReleased <- false
+      match cp with
+      | Some analysis ->
+        if not cpActive then activate analysis.State else ()
+        cpActive <- true
+        analysis
+      | None ->
+        let provider =
+          RegisterInitialValueProvider.createForFunction hdl entryPoint
+        let analysis =
+          ConstantPropagation(hdl, cfg.Vertices, provider, entryPoint)
+        analysis.State.TracksCallClobbers <- tracksCalls
+        cp <- Some analysis
+        cpActive <- true
+        analysis
 
-  /// Untouched value analysis that the non-returning analysis uses to
-  /// incrementally update the dataflow state of the CFG as we recover it.
-  member internal _.UVA with get() = uva
+  /// Untouched value analysis used by the non-returning analysis.
+  member internal _.UVA
+    with get() =
+      isReleased <- false
+      match uva with
+      | Some analysis ->
+        if not uvaActive then activate analysis.State else ()
+        uvaActive <- true
+        analysis
+      | None ->
+        let analysis = UntouchedValueAnalysis(hdl, cfg.Vertices, entryPoint)
+        analysis.State.TracksCallClobbers <- tracksCalls
+        uva <- Some analysis
+        uvaActive <- true
+        analysis
 
   /// The basic block factory.
   member _.BBLFactory with get(): BBLFactory = bblFactory
@@ -169,8 +364,9 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     with get() = noretStatus
      and set v = noretStatus <- v
 
-  /// Which jump table entry is currently being recovered? (table addr, index)
-  member internal _.JumpTableRecoveryStatus with get() = jmptblRecoveryStatus
+  /// Gets the jump table entries that are currently being recovered, each as
+  /// the address of its table and its index, from the innermost one.
+  member internal _.JumpTableRecoveryStatus with get() = jumpTableEntries
 
   /// Gap to be processed.
   member internal _.GapToAnalyze
@@ -184,62 +380,140 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   /// compiler when generating the binary although our non-returning analysis
   /// is more conservative (and precise), so we regard this gap as
   /// non-reachable.
-  member _.GapAnalysisVertices with get() = gapAnalysisVertices
+  member _.GapAnalysisVertices
+    with get(): IReadOnlySet<ProgramPoint> = (notesSoFar ()).GapAnalysisVertices
+
+  /// Gets the notes on this function to add to, which the context makes for the
+  /// first one, as most functions never have any. The properties next to this
+  /// one tell what each of them is about.
+  member internal _.NotesToUpdate
+    with get() =
+      match notes with
+      | null ->
+        let made = RecoveryNotes()
+        notes <- made
+        made
+      | notes ->
+        notes
 
   /// Gap addresses, which have been identified as data. By adding these
   /// addresses to this blacklist, we prevent performing gap analysis on
   /// these addresses again.
-  member internal _.GapBlacklist with get() = gapBlacklist
+  member internal _.GapBlacklist
+    with get(): IReadOnlySet<Addr> = (notesSoFar ()).GapBlacklist
 
   /// Addresses of the indirect calls right before a literal that the function
   /// loads, which never return. Finding one rebuilds the function, which
   /// keeps them, as the load that tells may again come after the call.
-  member internal _.CallsBeforeLiterals with get() = callsBeforeLiterals
-
-  /// Addresses of the functions that this function calls as its tail, which
-  /// are functions only on the guess that the jumps there call them. Once
-  /// built, this function refutes a guess if it reaches the code there
-  /// otherwise.
-  member internal _.GuessedTailCallees with get() = guessedTailCallees
+  member internal _.CallsBeforeLiterals
+    with get(): IReadOnlySet<Addr> = (notesSoFar ()).CallsBeforeLiterals
 
   /// Addresses of the indirect jumps that return to the caller, as they go
   /// back to the address that the caller left in its link register, which no
   /// instruction tells by itself on an architecture such as S390.
-  member internal _.LinkReturns with get() = linkReturns
+  member internal _.LinkReturns
+    with get(): IReadOnlySet<Addr> = (notesSoFar ()).LinkReturns
 
   /// Maps each indirect jump that calls a function to the address that the
   /// call returns to, which the code leaves in the link register itself
   /// before it jumps, rather than the jump that its instruction would leave.
-  member internal _.JumpReturns with get() = jumpReturns
+  member internal _.JumpReturns
+    with get(): IReadOnlyDictionary<Addr, Addr> = (notesSoFar ()).JumpReturns
 
   /// Ranges of the blocks that the function reaches but leaves out, as they
   /// run past where the next function starts.
-  member internal _.BlocksPastBoundary with get() = blocksPastBoundary
+  member internal _.BlocksPastBoundary
+    with get(): IReadOnlyList<AddrRange> = (notesSoFar ()).BlocksPastBoundary
+
+  /// The ways that the function goes on into fragments, or null while it goes
+  /// on into none, as most functions never do.
+  member internal _.FragmentWays with get() = fragmentWays
+
+  /// Whether the code that this context builds, as a fragment, breaks the
+  /// calling convention as no function does, as the data flow tells once the
+  /// fragment is built through: it reads what a register that the callers of
+  /// a function keep held on entry other than to save it, which is what the
+  /// code that goes on into it left there, or it returns with such a register
+  /// holding a constant that it put there. No function starts at the entry of
+  /// such a fragment.
+  member internal _.BreaksCallingConvention
+    with get() = breaksCallingConvention
+     and set v = breaksCallingConvention <- v
+
+  /// Whether the code that this context builds, as a fragment, is a
+  /// trampoline, as its statements tell once the fragment is built through:
+  /// one block that builds no more than the target of the indirect jump that
+  /// ends it, as a stub that a linker lays between a jump and a function out
+  /// of its reach does, or the thunk of an import. A jump to it calls the
+  /// function where the trampoline goes as its tail, so no function starts
+  /// at the entry of the trampoline.
+  member internal _.IsTrampoline
+    with get() = isTrampoline
+     and set v = isTrampoline <- v
+
+  /// Where the other fragments start within the range of the fragment that
+  /// this context builds, as the fragment started to be built from scratch:
+  /// the fragment goes on into each where it reaches its entry, rather than
+  /// takes in its code.
+  member internal _.FragmentStops
+    with get() = fragmentStops
+     and set v = fragmentStops <- v
+
+  /// Whether the code that this context builds is a fragment, which the
+  /// recovery builds on its own as functions leave their ranges for it, and
+  /// joins to them in the end, rather than a function. Starting over keeps it,
+  /// as the table of builders decides it.
+  member internal _.IsFragmentUnit
+    with get() = isFragmentUnit
+     and set v = isFragmentUnit <- v
+
+  /// Whether the function that this context builds is a presumed one, which a
+  /// jump shows to be a function, though nothing has proved it yet, so that
+  /// the promotion of fragments reads of it what it reads of a fragment.
+  /// Starting over keeps it, as the table of builders decides it.
+  member internal _.IsPresumed
+    with get() = isPresumed
+     and set v = isPresumed <- v
 
   /// Addresses of the indirect branches that the function reached past where
   /// the next function starts, as it took in their code before that function
   /// was known. Finding one builds the function again without the code, which
   /// keeps them, as code may yet run into a branch there.
-  member internal _.BranchesPastBoundary with get() = branchesPastBoundary
+  member internal _.BranchesPastBoundary
+    with get(): IReadOnlySet<Addr> = (notesSoFar ()).BranchesPastBoundary
 
   /// Entries of jump tables, as the address of the table and the index, that
   /// sent the jump past where the next function starts, as the function took
   /// in the code there before that function was known. Finding one builds the
   /// function again without the code, which keeps them, so that it does so
   /// once for each entry.
-  member internal _.EntriesPastBoundary with get() = entriesPastBoundary
+  member internal _.EntriesPastBoundary
+    with get(): IReadOnlySet<Addr * int> = (notesSoFar ()).EntriesPastBoundary
 
-  /// Ranges of the blocks of other functions whose code the function shares,
-  /// as it jumps into the middle of their code past where the next function
-  /// starts, as hand-written code does. The function takes the code there in
-  /// as its own from then on, building again, which keeps them.
-  member internal _.SharedCode with get() = sharedCode
+  /// Entries of the functions that a block of the function ran on into, as the
+  /// function scanned the block before those functions were known. Finding
+  /// one builds the function again with the block cut there, which keeps
+  /// them, as a scan from within the function parses past each anew once the
+  /// function starts over.
+  member internal _.EntriesCutAt
+    with get(): IReadOnlySet<Addr> = (notesSoFar ()).EntriesCutAt
 
-  /// Whether the function starts only on the guess that a jump calls it as
-  /// its tail, which its own code may refute once built.
-  member internal _.IsGuessedEntry
-    with get() = isGuessedEntry
-     and set v = isGuessedEntry <- v
+  /// The ranges of the code of the function that lies apart from the piece
+  /// that starts at its entry, as it was last built through: the pieces of
+  /// its code within its range past a hole, code that it does not reach, which
+  /// may hold another function, and the code out of its range that it jumps
+  /// to where no function starts. Empty while the function is yet to be
+  /// built through.
+  member internal _.Fragments
+    with get() = fragments
+     and set v = fragments <- v
+
+  /// Where the next function started, if any did, as the function started to
+  /// be built from scratch, which bounds the blocks that it built since, while
+  /// a function that comes to light in between bounds them closer.
+  member internal _.NextFunctionAtStart
+    with get() = nextFunctionAtStart
+     and set v = nextFunctionAtStart <- v
 
   /// Whether the recovery knows every function up front, as a symbol table
   /// that names every function tells them, so that no code starts a function
@@ -251,30 +525,55 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   /// Jump tables associated with this function, keyed by table address.
   /// Recovery records a table once per entry it expands, so keying on the
   /// address keeps one slot per table.
-  member _.JumpTables with get() = jumpTables
+  member _.JumpTables
+    with get(): IReadOnlyDictionary<Addr, JmpTableInfo> =
+      (notesSoFar ()).JumpTables
 
   /// Table for maintaining intra-function call information of this function.
   member _.IntraCallTable with get() = intraCallTable
 
   /// Set of callers of this function.
-  member _.Callers with get() = callers
-
-  /// The set of visited BBL program points. This is to prevent visiting the
-  /// same basic block multiple times when constructing the CFG.
-  member internal _.VisitedPPoints with get() = visitedPPoints
+  member _.Callers
+    with get() =
+      match callers with
+      | null ->
+        let made = HashSet<Addr>()
+        callers <- made
+        made
+      | callers ->
+        callers
 
   /// The action queue for the CFG building process.
-  member internal _.ActionQueue with get() = actionQueue
+  member internal _.ActionQueue
+    with get() =
+      match actionQueue with
+      | null ->
+        let queue = CFGActionQueue prioritizer
+        actionQueue <- queue
+        queue
+      | queue ->
+        queue
 
   /// Pending call-edge connection actions (e.g., MakeCall, MakeTlCall, etc)
   /// for each callee address. This is to remember the actions that are
   /// waiting for the callee to be built.
-  member internal _.PendingCallActions with get() = pendingCallActions
+  member internal _.PendingCallActions
+    with get(): IReadOnlyDictionary<Addr, List<CFGAction>> =
+      match pendingCallActions with
+      | null -> noCallActions
+      | actions -> actions
 
   /// From a call site to the vertices that end with its call. A call ends one
   /// vertex, unless it switches instruction sets, which leaves one vertex for
   /// each instruction set that it may go to.
-  member internal _.CallerVertices with get() = callerVertices
+  member internal _.CallerVertices with get() = callerVertices.Table
+
+  /// Gets or sets the jumps of the function that call no function as their
+  /// tail, as the recovery last found them, or null if it has not looked for
+  /// them.
+  member internal _.UncalledJumps
+    with get() = uncalledJumps
+     and set v = uncalledJumps <- v
 
   /// The number of unwinding bytes of the stack when this function returns.
   member _.UnwindingBytes
@@ -292,7 +591,9 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   /// with every register that the calling convention lets a callee modify,
   /// which is the safe assumption, and the analysis at the end of the
   /// recovery narrows it down.
-  member _.ClobberedRegs with get() = clobberedRegs
+  member _.ClobberedRegs
+    with get() = clobberedRegs
+     and internal set v = clobberedRegs <- v
 
   /// What this function writes through the pointers it gets. It starts with
   /// anything, which is the safe assumption, and the analysis at the end of
@@ -303,10 +604,11 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   /// stack slots that its callee may write through the pointers that it gets,
   /// as the summary of the callee tells. The rules of the architecture decide.
   member internal _.ForgetsWrittenSlots
-    with get() = cp.State.TracksCallClobbers
+    with get() = tracksCalls
      and set v =
-       cp.State.TracksCallClobbers <- v
-       uva.State.TracksCallClobbers <- v
+       tracksCalls <- v
+       cp |> Option.iter (fun a -> a.State.TracksCallClobbers <- v)
+       uva |> Option.iter (fun a -> a.State.TracksCallClobbers <- v)
 
   /// Tells whether the recovery summarizes what this function writes through
   /// the pointers that it gets, for the callers that forget the stack slots
@@ -325,7 +627,7 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     (* The closure takes copies, so that it holds on to no part of this
        context, such as its constant propagation, once the recovery ends. *)
     let hdl, entryPoint, cfg = hdl, entryPoint, cfg
-    let tracks = cp.State.TracksCallClobbers
+    let tracks = tracksCalls
     lazy (AddressReference.collect hdl entryPoint tracks cfg)
 
   /// Tells whether the load of a jump table entry in this function may fold a
@@ -369,7 +671,111 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   /// address that the caller left in its link register.
   member internal _.Returns(blk: ILowUIRBasicBlock) =
     let ins = blk.LastInstruction
-    ins.IsRET || linkReturns.Contains ins.Address
+    ins.IsRET || (notesSoFar ()).LinkReturns.Contains ins.Address
+
+  /// Checks if the given block runs on into the code at the given address: it
+  /// ends right before the address, with no jump that goes nowhere else, as
+  /// code that jumps there goes to what starts at the address on purpose.
+  member internal _.RunsOnInto(blk: LowUIRBasicBlock, addr) =
+    not blk.Internals.IsAbstract
+    && blk.Internals.Range.Max + 1UL = addr
+    && (match blk.Exit with
+        | RunsOn | JumpsOnCondition -> true
+        | JumpsTo _ | JumpsSomewhere | Leaves -> false)
+
+  /// Returns the addresses of the data that the code of the function reads, as
+  /// the given function adds what a block reads to a set, which has to be the
+  /// same one every time, as DataReads remembers what each block reads.
+  member internal _.CollectDataReads(addReads) =
+    let reads =
+      match dataReads with
+      | null ->
+        let made = DataReads addReads
+        for v in cfg.Vertices do
+          if v.VData.Internals.IsAbstract then () else made.Add v.VData
+        dataReads <- made
+        made
+      | reads ->
+        reads
+    reads.Addresses
+
+  /// Notes that the CFG has taken in the given vertex of a block, for what
+  /// follows the code of the function as it grows.
+  member internal _.NoteBlock(v: IVertex<LowUIRBasicBlock>) =
+    match dataReads with
+    | null -> ()
+    | reads -> reads.Add v.VData
+    match gapSearch with
+    | null -> ()
+    | search -> search.Add v
+
+  /// Notes that the CFG drops the given vertex of a block.
+  member internal _.NoteBlockRemoval(v: IVertex<LowUIRBasicBlock>) =
+    match dataReads with
+    | null -> ()
+    | reads -> reads.Remove v.VData
+    match gapSearch with
+    | null -> ()
+    | search -> search.Remove v
+
+  /// Has the given action on a call wait for the callee at the given address,
+  /// telling whether it is the first one to wait for it.
+  member internal _.PostponeCallAction(calleeAddr, action) =
+    let pending =
+      match pendingCallActions with
+      | null ->
+        let made = Dictionary<Addr, List<CFGAction>>()
+        pendingCallActions <- made
+        made
+      | pending ->
+        pending
+    match pending.TryGetValue calleeAddr with
+    | true, actions ->
+      actions.Add action
+      false
+    | false, _ ->
+      pending[calleeAddr] <- List [ action ]
+      true
+
+  /// Takes the actions that wait for the callee at the given address, which
+  /// wait no more, if any do.
+  member internal _.TakePendingCallActions(calleeAddr: Addr) =
+    let mutable actions = Unchecked.defaultof<List<CFGAction>>
+    match pendingCallActions with
+    | null -> None
+    | pending when pending.Remove(calleeAddr, &actions) -> Some actions
+    | _ -> None
+
+  /// Returns the ways that the function goes on into fragments, making them
+  /// for the first one to be noted.
+  member internal _.GetOrCreateFragmentWays() =
+    match fragmentWays with
+    | null ->
+      let ways = FragmentWays()
+      fragmentWays <- ways
+      ways
+    | ways ->
+      ways
+
+  /// Checks if the function goes on into the fragment at the given entry.
+  member internal _.EntersFragmentAt entry =
+    match fragmentWays with
+    | null -> false
+    | ways -> ways.LeadTo entry
+
+  /// Checks if a jump leaves the function for the fragment at the given entry,
+  /// though it lies within the range of the function.
+  member internal _.LeavesWithinRangeFor entry =
+    match fragmentWays with
+    | null -> false
+    | ways -> ways.LeaveWithinRangeFor entry
+
+  /// Checks if a jump of the function shows that a function starts where the
+  /// fragment at the given entry does.
+  member internal _.ShowsFunctionAt entry =
+    match fragmentWays with
+    | null -> false
+    | ways -> ways.ShowFunctionAt entry
 
   /// Sets how to find what this function writes through the pointers it gets,
   /// which runs only once its callers need to know, as a function often ends
@@ -377,48 +783,135 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   member internal _.SetPointerWrites v = pointerWrites <- v
 
   /// Takes a snapshot of what the callers of this function need to know about
-  /// it, which stays valid even after this context changes.
+  /// it, which stays valid even after this context changes. Of a fragment,
+  /// the functions that enter it need to know only whether it returns, as
+  /// they jump there for good.
   member internal this.ToCalleeInfo() =
-    { Status = this.NonReturningStatus
-      Unwinding = this.UnwindingBytes
-      Clobbered = Set.ofSeq this.ClobberedRegs
-      ExitDefs = this.ExitDefs
-      IsExternal = false
-      PointerWrites = this.PointerWrites }
+    if isFragmentUnit then
+      { CalleeInfo.Unknown with Status = this.NonReturningStatus }
+    else
+      { Status = this.NonReturningStatus
+        Unwinding = this.UnwindingBytes
+        Clobbered = this.ClobberedRegs
+        ExitDefs = this.ExitDefs
+        IsExternal = false
+        PointerWrites = this.PointerWrites }
+
+  member internal _.MarkAnalysisPending v =
+    if cpActive then cp.Value.State.MarkVertexAsPending v else ()
+    if uvaActive then uva.Value.State.MarkVertexAsPending v else ()
+
+  member internal this.MarkAnalysisRemoval v =
+    if cpActive then cp.Value.State.MarkVertexAsRemoval v else ()
+    if uvaActive then uva.Value.State.MarkVertexAsRemoval v else ()
+    if cpActive || uvaActive then
+      for succ in cfg.GetSuccs v do this.MarkAnalysisPending succ
+    else
+      ()
 
   /// Resets the context to its initial state.
   member internal this.Reset() =
-    this.Vertices.Clear()
+    vertices <- null
     this.CFG <- LowUIRCFG.create this.CFG.ImplementationType
-    this.CP.State.Reset()
-    this.UVA.State.Reset()
+    bblFactory.Reset()
+    cp |> Option.iter (fun a -> a.State.Reset())
+    uva |> Option.iter (fun a -> a.State.Reset())
+    cpActive <- false
+    uvaActive <- false
     (* N.B. We should keep the value of `NonReturningStatus` (i.e., leave the
        below line commented out) because we should be able to compare the
        difference before/after rebuilding the CFG. *)
     (* this.NonReturningStatus <- UnknownNoRet *)
     (* N.B. For the same reason, `ClobberedRegs` is not reset either. *)
-    this.JumpTableRecoveryStatus.Clear()
-    this.JumpTables.Clear()
+    jumpTableEntries <- []
     this.GapToAnalyze <- None
-    this.GapAnalysisVertices.Clear()
+    match notes with
+    | null -> ()
+    | notes -> notes.Reset()
     this.IntraCallTable.Reset()
-    this.Callers.Clear()
-    this.VisitedPPoints.Clear()
-    this.ActionQueue.Clear()
-    this.PendingCallActions.Clear()
-    this.CallerVertices.Clear()
-    this.GuessedTailCallees.Clear()
-    this.LinkReturns.Clear()
-    this.JumpReturns.Clear()
-    this.BlocksPastBoundary.Clear()
+    callers <- null
+    actionQueue <- null
+    pendingCallActions <- null
+    callerVertices.Clear()
+    uncalledJumps <- null
+    dataReads <- null
+    gapSearch <- null
+    fragmentWays <- null
+    this.BreaksCallingConvention <- false
+    this.IsTrampoline <- false
+    this.FragmentStops <- [||]
+    this.Fragments <- [||]
     this.UnwindingBytes <- 0
     this.ExitDefs <- [||]
+
+  /// Releases what the recovery of this function needs only while it is in
+  /// progress, the statements of its BBLs, the instructions that its scans
+  /// parsed, the states of its analyses, and its indices, which come back once
+  /// they are asked for, and packs what it has to keep. A recovery of a big
+  /// binary otherwise holds those of every function at once. This has little
+  /// left to do if the context has done so before its builder reported.
+  member internal _.ReleaseRecoveryState() =
+    if isReleased then () else releaseRecoveryState ()
+    bblFactory.PackRest((notesSoFar ()).JumpTables.Count > 0)
+
+  /// Releases what a builder that waits for a callee does not need until it
+  /// goes on, the statements of its BBLs and the instructions that its scans
+  /// parsed, unless it has done so already.
+  member internal _.ReleaseWhileWaiting() =
+    if isReleasedToWait then () else bblFactory.ReleaseWhileWaiting()
+
+  /// Notes that the recovery of the entry of the table at the given address
+  /// starts.
+  member internal _.EnterJumpTableEntry(tblAddr, idx) =
+    jumpTableEntries <- (tblAddr, idx) :: jumpTableEntries
+
+  /// Notes that the recovery of the innermost jump table entry ends.
+  member internal _.LeaveJumpTableEntry() =
+    jumpTableEntries <- List.tail jumpTableEntries
+
+  /// Records the given jump table of the function, in place of the one that it
+  /// had at the same address, if any.
+  member internal this.SetJumpTable(jmptbl: JmpTableInfo) =
+    let notes = this.NotesToUpdate
+    notes.JumpTables[jmptbl.TableAddress] <- jmptbl
+    notes.HasHadJumpTable <- true
+
+  /// Releases what nothing needs until the manager has handled the given result
+  /// of building the function, as long as it comes back the same should the
+  /// function go on from there. The worker that built it does this before it
+  /// reports the result, as the manager may take long to get to it, while a
+  /// function holds many times as much while it is built as once it is done. A
+  /// function that has ever had a jump table reports right away, with all that
+  /// it holds: the manager may find a gap in it to go on with, and has it start
+  /// over if a callee that it waits for is done before it reports, which the
+  /// time that the release takes would make all the more likely.
+  member internal _.ReleaseBefore(result) =
+    match result with
+    | Wait | MoveOn | MoveOnButReloadCallers _
+      when (notesSoFar ()).HasHadJumpTable ->
+      ()
+    | Wait ->
+      bblFactory.ReleaseWhileWaiting()
+      isReleasedToWait <- true
+    | MoveOn | MoveOnButReloadCallers _ ->
+      if tracksPointerWrites then pointerWrites.Force() |> ignore else ()
+      releaseRecoveryState ()
+    | StopAndReload | FailStop _ ->
+      releaseRecoveryState ()
+
+  /// Takes back what the building of the function changes as it goes on, as a
+  /// worker is about to build it.
+  member internal _.PrepareToBuild() =
+    isReleased <- false
+    isReleasedToWait <- false
+    bblFactory.Unpack()
 
   /// Scans basic blocks starting from the given entry points. By discovering
   /// new basic blocks, existing blocks can be divided into multiple blocks, in
   /// which case this will return a sequence of divided edges created by
   /// discovering new basic blocks.
   member internal this.ScanBBLs entryPoints =
+    isReleased <- false
     this.BBLFactory.ScanBBLs entryPoints
 
   member private _.UpdateDictionary(dict: Dictionary<_, _>, k, v, delta) =
@@ -501,79 +994,47 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
       | None ->
         None
 
-  member private this.AddOrIgnore(acc, gapStart, gapEnd) =
-    match this.ScanBBLs [ gapStart ] with
-    | Ok _dividedEdges ->
-      let bbl = this.BBLFactory.Find <| ProgramPoint(gapStart, 0)
-      if bbl.Internals.Range.Max > gapEnd then acc
-      else (AddrRange.create gapStart gapEnd) :: acc
-    | Error _ ->
-      acc
-
-  [<TailCall>]
-  member private this.FindGap(acc, fnEnd, gapAddr, ranges) =
-    match ranges with
-    | [] ->
-      if gapAddr < fnEnd then this.AddOrIgnore(acc, gapAddr, fnEnd) else acc
-    | (range: AddrRange) :: tl ->
-      if gapAddr < range.Min then
-        let acc = this.AddOrIgnore(acc, gapAddr, range.Min - 1UL)
-        this.FindGap(acc, fnEnd, range.Max + 1UL, tl)
-      elif gapAddr >= range.Min && gapAddr <= range.Max then
-        this.FindGap(acc, fnEnd, range.Max + 1UL, tl)
-      else
-        acc
-
-  /// Gets the addresses that the jump tables of the function take up from its
-  /// entry up to the given end, within the section that it starts in, where
-  /// no block does: data that its code reads rather than a gap, as a compiler
-  /// may keep a table among the code, as MSVC does.
-  member private this.FindTableRanges(blocks: AddrRange list, fnEnd) =
-    let lastAddr =
-      match BinFile.BinFileOps.tryFindSectionByAddr hdl.File entryPoint with
-      | Ok sec -> min fnEnd (sec.Address + sec.Size - 1UL)
-      | Error _ -> fnEnd
-    this.JumpTables.Values
-    |> Seq.filter (fun t ->
-      t.NumEntries > 0
-      && this.FunctionAddress <= t.TableAddress
-      && t.TableAddress <= lastAddr)
-    |> Seq.map (fun t ->
-      let size = uint64 (t.NumEntries * t.EntrySize)
-      AddrRange.create t.TableAddress (t.TableAddress + size - 1UL))
-    |> Seq.filter (fun table ->
-      blocks
-      |> List.forall (fun blk -> blk.Max < table.Min || table.Max < blk.Min))
-    |> Seq.toList
-
-  /// Finds a gap between the current function and the next function: code
-  /// that neither a block nor a jump table of the function takes up. This
-  /// function finds every gap between the current function and the next
-  /// function. If there are multiple gaps, this returns all of them.
+  /// Finds the gaps of the function, as GapSearch does, up to where the next
+  /// function starts, if any does. The context keeps the search, as gap
+  /// analysis goes from one gap to the next.
   member internal this.AnalyzeGap(nextFnAddrOpt) =
     match nextFnAddrOpt with
     | Some nextFnAddr ->
-      let endAddr = nextFnAddr - 1UL
-      let blocks =
-        this.CFG.Vertices
-        |> Array.fold (fun acc v ->
-          if v.VData.Internals.IsAbstract then acc
-          else coveredRange v :: acc) []
-      blocks @ this.FindTableRanges(blocks, endAddr)
-      |> List.sortBy (fun r -> r.Min)
-      |> fun ranges -> this.FindGap([], endAddr, this.FunctionAddress, ranges)
-      |> List.rev
+      let search =
+        match gapSearch with
+        | null -> GapSearch(hdl, entryPoint, bblFactory)
+        | search -> search
+      let scan addr = Result.isOk (this.ScanBBLs [ addr ])
+      gapSearch <- search
+      search.FindGaps(cfg, this.JumpTables, nextFnAddr, scan)
     | None ->
-      []
+      [||]
+
+  /// Finds where the first gap of the function starts that is worth analyzing,
+  /// if any, among those that AnalyzeGap finds up to the given end. Only a
+  /// function with a jump table has one, as its table may reach code that
+  /// nothing else leads to.
+  member internal this.TryFindGap(gapEnd) =
+    if this.JumpTables.Count = 0 then
+      None
+    else
+      let isWorthy (gap: AddrRange) = not (this.GapBlacklist.Contains gap.Min)
+      match this.AnalyzeGap gapEnd |> Array.tryFind isWorthy with
+      | Some gap ->
+        Some gap.Min
+      | None ->
+        gapSearch <- null
+        None
 
   /// Finds the block that the gap at the given address starts right past, if
-  /// a block rather than a jump table does: the one that takes up the address
-  /// before the gap, delay slot and all, as AnalyzeGap counts it.
-  member internal this.TryFindBlockBeforeGap(gapAddr) =
-    this.CFG.Vertices
-    |> Array.tryFind (fun v ->
-      not v.VData.Internals.IsAbstract
-      && (coveredRange v).IsIncluding(gapAddr - 1UL))
+  /// a block rather than a jump table does, as GapSearch counts what a block
+  /// takes up.
+  member internal _.TryFindBlockBeforeGap(gapAddr) =
+    let search =
+      match gapSearch with
+      | null -> GapSearch(hdl, entryPoint, bblFactory)
+      | search -> search
+    search.TryFindBlockBefore(cfg, gapAddr)
 
 /// Represents a call edge from its callsite address to the callee's address.
 /// This is to uniquely identify call edges for abstracted vertices. We create
@@ -622,33 +1083,29 @@ and IManagerAccessible<'FnCtx, 'GlCtx> =
      * callee: Addr
     -> CalleeStatus
 
-  /// Takes the code at the given address for a function on the guess that a
-  /// jump calls it as its tail, telling whether it may: once a guess there has
-  /// been refuted, a jump there stays within its function.
-  abstract GuessTailCallee:
-       callee: Addr
-    -> bool
-
-  /// Checks if the code at the given address may be taken for a function on
-  /// the guess that a jump calls it as its tail, as GuessTailCallee tells,
-  /// without taking it so.
-  abstract MayGuessTailCallee:
-       callee: Addr
-    -> bool
-
   /// Updates the dependency between two functions, of which the caller calls
-  /// the callee as its tail, and returns the current status of the callee,
-  /// telling whether the callee is a function only on a guess.
+  /// the callee as its tail, and returns the current status of the callee.
   abstract AddTailCallDependency:
        caller: Addr
      * callee: Addr
-    -> TailCalleeStatus
+    -> CalleeStatus
 
-  /// Refutes the guess that the code at the given address is a function, as a
-  /// function that calls it as its tail reaches it otherwise.
-  abstract RefuteTailCallee:
-       callee: Addr
-    -> unit
+  /// Updates the dependency of the caller on the fragment at the given entry,
+  /// which the caller enters as it leaves its range for code where no
+  /// function is known to start, building the fragment on its own if nothing
+  /// is built there yet, and returns the current status of what is built
+  /// there. The fragment is presumed a function if a jump of the caller shows
+  /// that one starts there.
+  abstract AddFragmentDependency:
+       caller: Addr
+     * entry: Addr
+     * showsFunction: bool
+    -> CalleeStatus
+
+  /// Proves that a function starts where the fragment at the given address
+  /// starts, as the fragment calls its own entry, which makes it a function
+  /// that builds again as one.
+  abstract ProveEntry: addr: Addr -> unit
 
   /// Gets the status of the function located at `addr`, which tells whether it
   /// has been built, and if so, what its callers need to know about it.
@@ -656,15 +1113,35 @@ and IManagerAccessible<'FnCtx, 'GlCtx> =
        addr: Addr
     -> CalleeStatus
 
+  /// Checks if a function starts at the given address, as a builder builds
+  /// one there: a builder of a fragment builds no function, and one that
+  /// failed starts none.
+  abstract IsFunctionEntry: addr: Addr -> bool
+
+  /// Checks if a function is known to start at the given address, rather than
+  /// presumed to as a jump there shows.
+  abstract IsKnownFunctionEntry: addr: Addr -> bool
+
+  /// Returns where the fragments start, but those that have retired, within
+  /// the range of the builder at the given address, past the address, in
+  /// order.
+  abstract GetFragmentEntriesWithin: addr: Addr -> Addr[]
+
   /// Gets the status of an external function, creating its builder if needed.
   abstract GetExternalCalleeStatus:
        reference: ExternalFunctionReference
      * name: string
     -> CalleeStatus
 
-  /// Gets the next function address of the given function address. If there's
+  /// Gets where the closest function past the given address starts, which is
+  /// the next function of a function that starts at the address. If there's
   /// no next function, this returns None.
   abstract GetNextFunctionAddress: addr: Addr -> Addr option
+
+  /// Gets where the closest function below the given address starts, which is
+  /// the function that code at the address lies amid, as far as the recovery
+  /// knows. If there's no function below, this returns None.
+  abstract GetPreviousFunctionAddress: addr: Addr -> Addr option
 
   /// Gets the current user-defined global state of the TaskManager.
   abstract GetGlobalContext: accessor: ('GlCtx -> 'Res) -> 'Res
@@ -682,14 +1159,3 @@ and CalleeStatus =
   | Building
   /// The function failed to be built, or it is not a function at all.
   | Failed
-
-/// Represents what the manager knows about a function that another function
-/// calls as its tail, which may be a function only on the guess that a jump
-/// there calls one.
-and TailCalleeStatus =
-  /// The callee is a function, which more than a guess shows.
-  | KnownTailCallee of CalleeStatus
-  /// The callee is a function only on the guess that the jumps there call it
-  /// as their tail, which the building of a function that jumps there may
-  /// refute.
-  | GuessedTailCallee of CalleeStatus

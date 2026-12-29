@@ -42,6 +42,9 @@ type UniqueQueue<'T>() =
   /// queue.
   member _.Enqueue(x: 'T) = if set.Add x |> not then () else queue.Enqueue x
 
+  /// Returns the oldest element without removing it from the queue.
+  member _.Peek() = queue.Peek()
+
   /// Dequeues the oldest element. Raises an exception when the queue is empty.
   member _.Dequeue() =
     let x = queue.Dequeue()

@@ -272,28 +272,147 @@ module internal M68KCode =
     | OpMem(Disp(disp, Register.A7)) -> disp >= 4s && disp <= 16s
     | _ -> false
 
-  /// Tells whether the instruction reads an argument of its function.
+  /// Tells whether the instruction reads an argument of its function. A LEA or
+  /// a PEA takes the address of its operand and reads nothing, as `lea
+  /// (16,sp),sp` does, which pops what code pushed for a call that returns.
   let private readsArgument (ins: Instruction) =
-    match ins.Operands with
-    | OneOperand a -> isArgument a
-    | TwoOperands(a, b) -> isArgument a || isArgument b
+    match ins.Opcode, ins.Operands with
+    | (Opcode.LEA | Opcode.PEA), _ -> false
+    | _, OneOperand a -> isArgument a
+    | _, TwoOperands(a, b) -> isArgument a || isArgument b
     | _ -> false
+
+  /// Tells whether the instruction starts a function on its own, where code
+  /// right above may run on into a label there: it sets up a frame or reads
+  /// an argument.
+  let private startsOnItsOwn ins = setsUpFrame ins || readsArgument ins
 
   /// Tells whether a function starts at the address, right below the given
   /// instruction with which a recovered function ends, or a nop that pads it.
   /// A return, a trap or a nop ends the code above, while a jump may jump over
-  /// a label of its own, so the code past a jump has to set up a frame or read
-  /// an argument first. The code past a call or a table jump starts nothing,
-  /// as the call may return and the table lies right past its jump.
+  /// a label of its own, so the code past a jump has to start a function on
+  /// its own. The code past a call or a table jump starts nothing, as the call
+  /// may return and the table lies right past its jump.
   let startsPastCode (lu: LiftingUnit) (above: Instruction) (addr: Addr) =
     match lu.TryParseInstruction(addr) with
     | Ok ins ->
-      let ins = ins :?> Instruction
       let i = above :> IInstruction
       if isTableJump above then false
       elif i.IsRET || i.IsExit || i.IsNop then true
-      elif endsFlow above then setsUpFrame ins || readsArgument ins
+      elif endsFlow above then startsOnItsOwn (ins :?> Instruction)
       else false
+    | Error _ ->
+      false
+
+  /// The most instructions that the reading of whether code frees stack that
+  /// it has not taken goes through.
+  let [<Literal>] private MaxFreeingLength = 8
+
+  /// Returns how far pushing or popping an operand of the given size moves the
+  /// stack pointer, if the size tells, as m68k keeps the pointer even.
+  let private trySlotSize (size: OperandSize) =
+    match size with
+    | OperandSize.Byte | OperandSize.Word -> Some 2L
+    | OperandSize.Long -> Some 4L
+    | _ -> None
+
+  /// Tells whether the operand pushes onto the stack or pops off it.
+  let private isStackSlot opr =
+    match opr with
+    | OpMem(PreDec Register.A7) | OpMem(PostInc Register.A7) -> true
+    | _ -> false
+
+  /// Returns how far the operand moves the stack pointer up, given the size
+  /// of a slot: down by a slot where it pushes, and up where it pops.
+  let private moveOf slot opr =
+    match opr with
+    | OpMem(PreDec Register.A7) -> -slot
+    | OpMem(PostInc Register.A7) -> slot
+    | _ -> 0L
+
+  /// Returns how far the instruction moves the stack pointer up by pushing or
+  /// popping its operands, if it tells: it writes the stack pointer no other
+  /// way, and the size of what it pushes or pops is known.
+  let private tryMoveByOperands (ins: Instruction) =
+    match ins.Operands, trySlotSize ins.Size with
+    | TwoOperands(_, OpReg Register.A7), _ ->
+      None
+    | OneOperand opr, Some slot ->
+      Some(moveOf slot opr)
+    | TwoOperands(src, dst), Some slot ->
+      Some(moveOf slot src + moveOf slot dst)
+    | OneOperand opr, None when isStackSlot opr ->
+      None
+    | TwoOperands(src, dst), None when isStackSlot src || isStackSlot dst ->
+      None
+    | _ ->
+      Some 0L
+
+  /// Returns how far the instruction moves the stack pointer up, down being
+  /// negative, if the instruction alone tells: it takes room or frees it by a
+  /// constant, links a frame, saves or restores registers, or pushes or pops
+  /// its operands.
+  let private tryStackMove (ins: Instruction) =
+    let sp = Register.A7
+    let slot = trySlotSize ins.Size
+    match ins.Opcode, ins.Operands with
+    | (Opcode.ADDQ | Opcode.ADDA), TwoOperands(OpImm n, OpReg r) when r = sp ->
+      Some n
+    | (Opcode.SUBQ | Opcode.SUBA), TwoOperands(OpImm n, OpReg r) when r = sp ->
+      Some -n
+    | Opcode.LEA, TwoOperands(OpMem(Disp(d, r)), OpReg dst) when r = sp ->
+      if dst = sp then Some(int64 d) else Some 0L
+    | Opcode.PEA, _ ->
+      Some -4L
+    | Opcode.LINK, TwoOperands(_, OpImm d) ->
+      Some(d - 4L)
+    | Opcode.UNLK, _ ->
+      None
+    | Opcode.MOVEM, TwoOperands(OpRegList regs, OpMem(PreDec r)) when r = sp ->
+      slot |> Option.map (fun s -> -s * int64 regs.Length)
+    | Opcode.MOVEM, TwoOperands(OpMem(PostInc r), OpRegList regs) when r = sp ->
+      slot |> Option.map (fun s -> s * int64 regs.Length)
+    | _ ->
+      tryMoveByOperands ins
+
+  /// Tells whether the code from the address frees stack that it has not
+  /// taken before it branches, within the given number of instructions, given
+  /// how far it has moved the stack pointer up so far: it moves the pointer up
+  /// past where it was. A call leaves the stack pointer as it finds it, as the
+  /// caller pops what it pushes, while code that moves the pointer in a way
+  /// that the instruction alone does not tell, or that does not decode, frees
+  /// nothing as far as it shows.
+  let rec private freesUntaken (lu: LiftingUnit) addr moved count =
+    if count = 0 then
+      false
+    else
+      match lu.TryParseInstruction(addr: Addr) with
+      | Ok ins when ins.IsCall ->
+        freesUntaken lu (addr + uint64 ins.Length) moved (count - 1)
+      | Ok ins when ins.IsBranch || ins.IsInterrupt || ins.IsExit ->
+        false
+      | Ok ins ->
+        match tryStackMove (ins :?> Instruction) with
+        | Some move when moved + move > 0L ->
+          true
+        | Some move ->
+          freesUntaken lu (addr + uint64 ins.Length) (moved + move) (count - 1)
+        | None ->
+          false
+      | Error _ ->
+        false
+
+  /// Tells whether the code at the address would show a function starting
+  /// there, were the code right above it to end the flow, as a call does that
+  /// never returns: it starts a function on its own, as the code past a jump
+  /// has to, and frees no stack that it has not taken, as code past a call
+  /// that returns does to pop the arguments of the call, which no function
+  /// does before it returns.
+  let showsEntryPastFlowEnd (lu: LiftingUnit) (addr: Addr) =
+    match lu.TryParseInstruction(addr) with
+    | Ok ins ->
+      startsOnItsOwn (ins :?> Instruction)
+      && not (freesUntaken lu addr 0L MaxFreeingLength)
     | Error _ ->
       false
 

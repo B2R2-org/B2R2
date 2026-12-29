@@ -26,6 +26,7 @@ namespace B2R2.MiddleEnd.Tests
 
 open Microsoft.VisualStudio.TestTools.UnitTesting
 open B2R2
+open B2R2.ABI
 open B2R2.FrontEnd
 open B2R2.MiddleEnd
 open B2R2.MiddleEnd.ControlFlowAnalysis
@@ -157,6 +158,32 @@ type M68KBinaryBrewTests() =
         String.replicate 8 "4e71" (* 0x50: nop *)
         "4e75" (* 0x60: rts *) ]
     CollectionAssert.AreEqual([| 2 |], countEntries code)
+
+  (* As _bfd_dwarf1_find_nearest_line of binutils calls the function right
+     past parse_die, which jumps through a table, as its tail, g jumps to t,
+     right past the code of the entry function, which jumps through a table.
+     The code of t is no gap of the entry function, which nothing of it
+     reaches, as g has jumped there, so g calls t as its tail. *)
+  [<TestMethod>]
+  member _.``A gap past a table where a fragment starts is none``() =
+    let code =
+      [ "61000026" (* bsr.w g *)
+        "0c8000000001" (* cmpi.l #1,d0 *)
+        "62000016" (* bhi.w 0x22 *)
+        "303b0a06" (* move.w (6,pc,d0.l*2),d0 *)
+        "4efb0002" (* jmp (2,pc,d0.w) *)
+        "0004" (* 0x16: .word 0x1a - 0x16 *)
+        "0008" (* .word 0x1e - 0x16 *)
+        "7000" (* 0x1a: moveq #0,d0 *)
+        "4e75" (* rts *)
+        "7001" (* 0x1e: moveq #1,d0 *)
+        "4e75" (* rts *)
+        "4e75" (* 0x22: rts *)
+        "7002" (* 0x24: t: moveq #2,d0 *)
+        "4e75" (* rts *)
+        "6000fffa" (* 0x28: g: bra.w t *) ]
+    let entries = Seq.toArray (recoverCode code).Addresses
+    CollectionAssert.AreEqual([| 0x0UL; 0x24UL; 0x28UL |], entries)
 
   (* A switch over every value of an enum has no range check, and the code of
      its first case follows the table, whose first word reads as an entry
@@ -429,11 +456,55 @@ type M68KBinaryBrewTests() =
         "4e75" (* rts *) ]
     CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x12UL)
 
-  (* x clears d3 first this time, as code in the middle of a function does
-     right past a jump, so nothing tells x from such code. *)
+  (* x, which f calls as its tail past g, saves a3 by MOVE, which sets the
+     condition codes by the value that it stores, as bfd_section_init of
+     binutils does, before it loads a3 with its argument. Saving a register
+     is no read of what the caller left in it, so x keeps the calling
+     convention and is a function. *)
   [<TestMethod>]
   [<Timeout(10000)>]
-  member _.``Code that clears a register first shows no function start``() =
+  member _.``A function may save a register by a move that sets flags``() =
+    let code =
+      [ "61000008" (* main: bsr.w f *)
+        "6100000a" (* bsr.w g *)
+        "4e75" (* rts *)
+        "60000006" (* 0xa: f: bra.w x *)
+        "4e71" (* nop *)
+        "4e75" (* 0x10: g: rts *)
+        "2f0b" (* 0x12: x: move.l %a3,-(%sp) *)
+        "266f0008" (* movea.l (8,%sp),%a3 *)
+        "2013" (* move.l (%a3),%d0 *)
+        "265f" (* movea.l (%sp)+,%a3 *)
+        "4e75" (* rts *) ]
+    CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x12UL)
+
+  (* x clears a3, which it saved, by subtracting it from itself, as GCC
+     clears an address register, which reads nothing of what the caller left
+     in it, so x keeps the calling convention and is a function. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A function may clear a saved register by subtracting it``() =
+    let code =
+      [ "61000008" (* main: bsr.w f *)
+        "6100000a" (* bsr.w g *)
+        "4e75" (* rts *)
+        "60000006" (* 0xa: f: bra.w x *)
+        "4e71" (* nop *)
+        "4e75" (* 0x10: g: rts *)
+        "2f0b" (* 0x12: x: move.l %a3,-(%sp) *)
+        "97cb" (* suba.l %a3,%a3 *)
+        "200b" (* move.l %a3,%d0 *)
+        "265f" (* movea.l (%sp)+,%a3 *)
+        "4e75" (* rts *) ]
+    CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x12UL)
+
+  (* x clears d3 first this time, as code in the middle of a function does
+     right past a jump, so x itself shows no function start, and nothing else
+     tells that one starts there. The jump of f to x goes past g, so f builds
+     x as a fragment of its own, whichever of f and g comes to light first. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``Code past a function that a jump leaves for is a fragment``() =
     let code =
       [ "61000008" (* main: bsr.w f *)
         "6100000a" (* bsr.w g *)
@@ -443,8 +514,10 @@ type M68KBinaryBrewTests() =
         "4e75" (* 0x10: g: rts *)
         "4283" (* 0x12: x: clr.l d3 *)
         "4e75" (* rts *) ]
-    let entries = Seq.toArray (recoverCode code).Addresses
-    CollectionAssert.DoesNotContain(entries, 0x12UL)
+    let fns = recoverCode code
+    let kinds = edgeKindsFrom fns[0xaUL] 0xaUL
+    CollectionAssert.DoesNotContain(Seq.toArray fns.Addresses, 0x12UL)
+    CollectionAssert.AreEqual([| InterJmpEdge |], kinds)
 
   (* x lies right past the return of f, and nothing refers to it, as a
      function that a linker keeps though nothing uses it. *)
@@ -495,6 +568,59 @@ type M68KBinaryBrewTests() =
         "60fe" (* 0xc: g: bra.s g *) ]
     let entries = Seq.toArray (recoverCode code).Addresses
     CollectionAssert.DoesNotContain(entries, 0x8UL)
+
+  (* f ends with a call to g, which never returns, and x, which nothing calls,
+     lies right past the call, as GCC lays nothing past a call that it knows
+     never returns, and x reads an argument first. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A function starts past a call that never returns``() =
+    let code =
+      [ "6104" (* main: bsr.s f *)
+        "4e75" (* rts *)
+        "4e71" (* nop *)
+        "6106" (* 0x6: f: bsr.s g *)
+        "202f0004" (* 0x8: x: move.l (4,sp),d0 *)
+        "4e75" (* rts *)
+        "60fe" (* 0xe: g: bra.s g *) ]
+    CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0x8UL)
+
+  (* f ends with a call to g, which never returns, past which f pops what it
+     pushed for the call, as code past a call that returns does, which reads
+     no argument. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``Code past a call that pops its arguments starts no function``() =
+    let code =
+      [ "6104" (* main: bsr.s f *)
+        "4e75" (* rts *)
+        "4e71" (* nop *)
+        "48780001" (* 0x6: f: pea (1).w *)
+        "6106" (* bsr.s g *)
+        "4fef0004" (* 0xc: lea (4,sp),sp *)
+        "4e75" (* rts *)
+        "60fe" (* 0x12: g: bra.s g *) ]
+    let entries = Seq.toArray (recoverCode code).Addresses
+    CollectionAssert.DoesNotContain(entries, 0xcUL)
+
+  (* f ends with a call to g, which never returns, past which f reloads what
+     it spilled above the arguments of the call and then pops them, freeing
+     stack that the code past the call has not taken, as no function does. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``Code past a call that frees its caller's stack starts none``() =
+    let code =
+      [ "6104" (* main: bsr.s f *)
+        "4e75" (* rts *)
+        "4e71" (* nop *)
+        "48780001" (* 0x6: f: pea (1).w *)
+        "6108" (* bsr.s g *)
+        "202f0004" (* 0xc: move.l (4,sp),d0 *)
+        "588f" (* addq.l #4,sp *)
+        "4e75" (* rts *)
+        "60fe" (* 0x14: g: bra.s g *) ]
+    let entries = Seq.toArray (recoverCode code).Addresses
+    CollectionAssert.DoesNotContain(entries, 0xcUL)
 
   (* f ends with a call to g, which never returns, past which a nop pads the
      code up to no long word, so that it stands for a label of f, and the code
@@ -551,3 +677,42 @@ type M68KBinaryBrewTests() =
         "4e75" (* rts *)
         "60fe" (* 0x10: g: bra.s g *) ]
     CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0xcUL)
+
+  (* Linux loads executables of m68k at 0x80000000, where the evaluation of a
+     block would put its stack, too. pass hands its argument on to check, which
+     never returns on zero, and what the image holds right past its start is
+     zero, but that is no argument of pass, so pass returns. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``The image of a binary holds no argument of its functions``() =
+    let code =
+      [ "600e" (* 0x00: bra.s 0x10 *)
+        String.replicate 14 "00"
+        "48780001" (* 0x10: pea (1).w *)
+        "6106" (* bsr.s 0x1c (pass) *)
+        "588f" (* addq.l #4,sp *)
+        "4e75" (* rts *)
+        "4e71" (* nop *)
+        "4e560000" (* 0x1c: pass: link a6,#0 *)
+        "2f2e0008" (* move.l (8,a6),-(sp) *)
+        "6108" (* bsr.s 0x2e (check) *)
+        "588f" (* addq.l #4,sp *)
+        "4e5e" (* unlk a6 *)
+        "4e75" (* rts *)
+        "4e71" (* nop *)
+        "4aaf0004" (* 0x2e: check: tst.l (4,sp) *)
+        "6702" (* beq.s 0x36 *)
+        "4e75" (* rts *)
+        "6102" (* 0x36: bsr.s 0x3a (die) *)
+        "4e71" (* nop *)
+        "60fe" (* 0x3a: die: bra.s die *) ]
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let isa = ISA Architecture.M68K
+    let hdl = BinHandle.LoadRawImage(bytes, isa, 0x80000000UL, OS.Linux)
+    let fns = BinaryBrew(hdl).Functions
+    let loc = ArgLocation.Stack { FirstOffset = 4; SlotSize = 4 }
+    let expected = [ NoRet; ConditionalNoRet(loc, OnZero); NotNoRet ]
+    let actual =
+      [ 0x8000003aUL; 0x8000002eUL; 0x8000001cUL ]
+      |> List.map (fun addr -> fns[addr].NoRet)
+    Assert.AreEqual<NonReturningStatus list>(expected, actual)

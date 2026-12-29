@@ -42,6 +42,13 @@ module LowUIRCFG =
   /// Creates an empty CFG of the given implementation type.
   let create t: LowUIRCFG = GraphFactory.create t
 
+  /// Gives back the room that the given CFG has taken to grow, once it is done
+  /// growing.
+  let internal trimExcess (g: LowUIRCFG) =
+    match g with
+    | :? CompactDiGraph<LowUIRBasicBlock, CFGEdgeKind> as g -> g.TrimExcess()
+    | _ -> ()
+
   /// Collects the vertices that the given CFG reaches from the given ones
   /// through the edges whose kinds the given predicate admits.
   let private collectReached (g: LowUIRCFG) admits starts =
@@ -56,17 +63,26 @@ module LowUIRCFG =
         ()
     reached
 
+  /// Checks if the given CFG has an edge to code that the runtime calls, which
+  /// hardly any has.
+  let private hasCallbackEdge (g: LowUIRCFG) =
+    match g with
+    | :? CompactDiGraph<LowUIRBasicBlock, CFGEdgeKind> as g ->
+      g.ExistsLabel CFGEdgeKind.isRuntimeCallback
+    | _ ->
+      g.Edges |> Array.exists (fun e -> CFGEdgeKind.isRuntimeCallback e.Label)
+
   /// Collects the vertices of the given CFG that only an edge to code that
   /// the runtime calls leads to, as CFGEdgeKind.isRuntimeCallback tells,
   /// rather than the code that the function runs from its roots.
   let private collectCallbackCode (g: LowUIRCFG) =
-    let callees =
-      g.Edges
-      |> Array.filter (fun e -> CFGEdgeKind.isRuntimeCallback e.Label)
-      |> Array.map (fun e -> e.Second)
-    if Array.isEmpty callees then
+    if not (hasCallbackEdge g) then
       HashSet()
     else
+      let callees =
+        g.Edges
+        |> Array.filter (fun e -> CFGEdgeKind.isRuntimeCallback e.Label)
+        |> Array.map (fun e -> e.Second)
       let isOwnFlow = CFGEdgeKind.isRuntimeCallback >> not
       let called = collectReached g (fun _ -> true) callees
       called.ExceptWith(collectReached g isOwnFlow g.Roots)

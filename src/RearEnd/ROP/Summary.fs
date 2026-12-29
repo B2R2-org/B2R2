@@ -57,8 +57,6 @@ module Summary =
   let private regs =
     [| "EIP"; "ESP"; "EBP"; "EAX"; "EBX"; "ECX"; "EDX"; "ESI"; "EDI" |]
 
-  let private syscallResult = AST.undef 32<rt> "EAX0" |> Value
-
   let getInput (state: State) e =
     let rec getInput e =
       match e with
@@ -196,7 +194,7 @@ module Summary =
     | None -> None
 
   let private returnsAtOnce (sum: Summary) =
-    sum.OutRegs.Count = 3
+    sum.OutRegs.Count = 2
     && getRegStackOff "EIP" sum.OutRegs = Some 0
     && getEspSlot sum = Some 1
 
@@ -211,8 +209,7 @@ module Summary =
       | [ before ] ->
         isUntouched before
         && sum.OutMems.IsEmpty
-        && Map.tryFind "EAX" sum.OutRegs = Some syscallResult
-        && (sum.OutRegs.Count = 1 || returnsAtOnce sum)
+        && (sum.OutRegs.IsEmpty || returnsAtOnce sum)
       | _ ->
         false
 

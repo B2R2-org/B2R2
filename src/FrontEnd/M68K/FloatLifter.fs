@@ -1319,14 +1319,12 @@ let fdbcc (ins: Instruction) bld =
     let struct (o1, _) = getTwoOprs ins
     let counter = AST.xtlo 16<rt> (regOf bld o1)
     let fall = fallThrough ins
-    _if bld "FdbccTaken" (fpCondExpr bld ins.Opcode)
-      (block { AST.interjmp fall InterJmpKind.Base })
+    _when bld "FdbccTaken" (fpCondExpr bld ins.Opcode)
       (block {
-        counter := counter .- AST.num1 16<rt>
-        AST.intercjmp (counter != AST.not (AST.num0 16<rt>))
-                      (branchTarget ins)
-                      fall
+        AST.interjmp fall InterJmpKind.Base
       })
+    counter := counter .- AST.num1 16<rt>
+    AST.intercjmp (counter != AST.not (AST.num0 16<rt>)) (branchTarget ins) fall
     return NoEndMark
   }
 

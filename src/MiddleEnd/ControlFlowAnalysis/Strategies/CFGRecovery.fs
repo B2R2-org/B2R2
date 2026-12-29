@@ -47,7 +47,8 @@ module private CFGRecovery =
       dbglog ctx.ThreadID (nameof InitiateCFG) $"{fnAddr:x}"
 #endif
       let pp = ProgramPoint(fnAddr, 0)
-      match scanBBLs ctx [ fnAddr ] with
+      noteNextAtStart ctx
+      match scanFromEntry ctx with
       | Ok _ ->
         buildCFG ctx cfgRec rules syscallAnalysis useTCHeuristic queue [| pp |]
       | Error e ->
@@ -70,8 +71,7 @@ module private CFGRecovery =
       dbglog ctx.ThreadID (nameof MakeTlCall)
       <| $"{ctx.FunctionAddress:x} to {calleeAddr:x}"
 #endif
-      if isGivenUpGuess ctx calleeAddr then StopAndReload
-      else connectCallEdge ctx cfgRec rules callSite calleeAddr calleeInfo true
+      connectCallEdge ctx cfgRec rules callSite calleeAddr calleeInfo true
     | MakeIndCall(callsiteAddr) ->
 #if CFGDEBUG
       dbglog ctx.ThreadID (nameof MakeIndCall)
@@ -109,8 +109,7 @@ module private CFGRecovery =
 #if CFGDEBUG
         dbglog ctx.ThreadID (nameof WaitForCallee) "-> failstop"
 #endif
-        if isGivenUpGuess ctx calleeAddr then StopAndReload
-        else FailStop ErrorCase.FailedToRecoverCFG
+        FailStop ErrorCase.FailedToRecoverCFG
       else
 #if CFGDEBUG
         dbglog ctx.ThreadID (nameof WaitForCallee) "-> wait"
@@ -123,7 +122,7 @@ module private CFGRecovery =
       <| $"{jmptbl.InsAddr:x}[{idx}] -> {dstAddr:x} @ {fnAddr:x}"
 #endif
       assert (if not jmptbl.IsSingleEntry then true else idx = 0)
-      ctx.JumpTableRecoveryStatus.Push(jmptbl.TableAddress, idx)
+      ctx.EnterJumpTableEntry(jmptbl.TableAddress, idx)
       recoverJumpTableEntry ctx cfgRec rules idx jmptbl dstAddr
     | EndTblRec(jmptbl, idx) ->
 #if CFGDEBUG
@@ -131,8 +130,8 @@ module private CFGRecovery =
       <| $"{jmptbl.InsAddr:x}[{idx}] @ {ctx.FunctionAddress:x}"
 #endif
       jmptbl.NumEntries <- idx + 1
-      ctx.JumpTables[jmptbl.TableAddress] <- jmptbl
-      ctx.JumpTableRecoveryStatus.Pop() |> ignore
+      ctx.SetJumpTable jmptbl
+      ctx.LeaveJumpTableEntry()
       sendJmpTblRecoverySuccess ctx rules queue jmptbl idx
     | UpdateCallEdges(calleeAddr, calleeInfo) ->
 #if CFGDEBUG
@@ -144,12 +143,12 @@ module private CFGRecovery =
       updateCallEdges ctx cfgRec calleeAddr calleeInfo
     | ResumeAnalysis(_) ->
       Terminator.impossible ()
-    | StartGapAnalysis(addr) when rules.RefutesGap(ctx, addr) ->
-      (* Nothing is built for a gap of data, so none of it needs rolling back,
-         as a failed gap analysis does. *)
+    | StartGapAnalysis(addr) when holdsNoCode ctx rules addr ->
+      (* Nothing is built for a gap without code, so none of it needs rolling
+         back, as a failed gap analysis does. *)
       assert (ctx.GapToAnalyze.IsNone)
       ctx.GapToAnalyze <- Some(addr)
-      ctx.GapBlacklist.Add addr |> ignore
+      ctx.NotesToUpdate.GapBlacklist.Add addr |> ignore
       MoveOn
     | StartGapAnalysis(addr) ->
       assert (ctx.GapToAnalyze.IsNone)
@@ -166,6 +165,7 @@ module private CFGRecovery =
     | EndGapAnalysis ->
       assert (ctx.GapToAnalyze.IsSome)
       ctx.GapToAnalyze <- None
+      startNextGapAnalysis ctx queue
       MoveOn
 
 /// Represents a base strategy for building a CFG.
@@ -290,21 +290,29 @@ type CFGRecovery<'FnCtx, 'GlCtx
 
   interface ICFGRevisingStrategy<'FnCtx, 'GlCtx> with
     (* Without the heuristic, no jump calls a function, so building a function
-       again would follow the same jumps within it. *)
+       again would follow the same jumps within it, up to where the next
+       function starts. *)
     member _.FindFunctionsToRebuild builders =
       let tryContextOf (builder: IFunctionBuilder) =
         match builder with
         | :? ICFGBuildable<'FnCtx, 'GlCtx> as built -> Some built.Context
         | _ -> None
+      let pastNewNext = findFunctionsPastNewNext<'FnCtx, 'GlCtx> builders
       match Array.tryPick tryContextOf builders with
       | Some ctx when options.UseTailcallHeuristic ->
         let rules = rulesOf ctx
-        Array.append
-          (rules.FindFunctionsMissingTailCalls builders)
-          (rules.FindFunctionsSharingCode builders)
+        Array.concat
+          [ rules.FindFunctionsMissingTailCalls builders; pastNewNext ]
         |> Array.distinct
       | _ ->
-        [||]
+        pastNewNext
+
+  interface ICFGSelectiveRevisingStrategy<'FnCtx, 'GlCtx> with
+    member _.TryFindRevisionInputs builder =
+      if options.UseTailcallHeuristic then
+        (rulesOf builder.Context).TryFindRevisionInputs builder.Context
+      else
+        Some [||]
 
   /// Creates the strategy with the default options.
   new() = CFGRecovery(CFGRecoveryOptions.Default)

@@ -100,13 +100,6 @@ module private ARM32CFGRecoveryRules =
     elif blockLoadsLiteralAt ctx.CFG nextAddr caller then Some(NoRet, 0)
     else None
 
-  /// Checks if the given address lies past every block that the function has
-  /// built so far.
-  let liesPastBuiltCode (ctx: CFGBuildingContext<_, _>) addr =
-    ctx.CFG.Vertices
-    |> Array.forall (fun v ->
-      v.VData.Internals.IsAbstract || v.VData.Internals.Range.Max < addr)
-
   /// Returns the address of the literal that the given instruction loads
   /// whenever it runs. A literal mostly holds a small number, whose top bits
   /// read as the condition EQ, so a load that runs on a condition may be a
@@ -144,6 +137,34 @@ module private ARM32CFGRecoveryRules =
     let rec scan insAddr =
       loads insAddr || (insAddr >= lowest + step && scan (insAddr - step))
     addr >= lowest + step && scan (addr - step)
+
+  /// Checks if code within the reach of a load below the given address loads
+  /// the literal there whenever it runs, as isLoadedLiteral tells for the code
+  /// of the function, wherever the code lies, even where the recovery has yet
+  /// to build it, as in a pool amid a large switch whose cases it has yet to
+  /// reach.
+  let isLiteral (ctx: CFGBuildingContext<_, _>) addr =
+    let step = if ctx.EntryMode = ARM32Mode.Thumb then 2UL else 4UL
+    let lowest = addr - min addr ARM32Code.LiteralReach
+    let loads insAddr =
+      match (scanningUnitOf ctx).TryParseInstruction(insAddr: Addr) with
+      | Ok ins -> alwaysLoadsLiteralAt addr (ins :?> ARM32.Instruction)
+      | Error _ -> false
+    let rec scan insAddr =
+      loads insAddr || (insAddr >= lowest + step && scan (insAddr - step))
+    addr >= lowest + step && scan (addr - step)
+
+  /// Takes the jump at jmpAddr for no jump, if it enters a fragment, as the
+  /// given judgment tells, and it decodes from a literal that the function
+  /// loads, or goes to a literal that code loads: a literal is data, whatever
+  /// it decodes as.
+  let refuteByLiteral ctx jmpAddr target judgment =
+    match judgment with
+    | EntersFragment
+      when isLoadedLiteral ctx jmpAddr || isLiteral ctx target ->
+      Unfollowed
+    | _ ->
+      judgment
 
   /// The most instructions that the code at an address runs before it saves a
   /// preserved register, for it to look like the start of a function.
@@ -239,6 +260,103 @@ module private ARM32CFGRecoveryRules =
     ctx.EntryMode = ARM32Mode.ARM
     && ARM32Code.isLoadedNearby (fun a -> lu.TryParseInstruction(a: Addr)) addr
 
+  /// Checks if a literal lies right above the given address: one that the
+  /// function loads, wherever it has built code, or one that ARM code nearby
+  /// loads, as isLiteralNearby tells, which tells nothing in Thumb.
+  let followsLiteral ctx (addr: Addr) =
+    addr >= 4UL
+    && (loadsBuiltLiteral ctx (addr - 4UL) || isLiteralNearby ctx (addr - 4UL))
+
+  /// Returns the address that the given instruction takes of what lies at a
+  /// fixed distance from it, if it takes one, as an ADR does, which code in the
+  /// ARM instruction set writes as an addition to the PC or a subtraction.
+  let tryFindTakenAddress (ins: ARM32.Instruction) =
+    let pc = (ins :> IInstruction).Address + 8UL
+    match ins.Opcode, ins.Operands with
+    | ARM32.Opcode.ADR, _ ->
+      match (ins :> IInstruction).MemoryDereferences() with
+      | true, [| addr |] -> Some addr
+      | _ -> None
+    | ARM32.Opcode.ADD,
+      ARM32.ThreeOperands(_, ARM32.OprReg ARM32.Register.PC, ARM32.OprImm n) ->
+      Some(pc + uint64 n)
+    | ARM32.Opcode.SUB,
+      ARM32.ThreeOperands(_, ARM32.OprReg ARM32.Register.PC, ARM32.OprImm n) ->
+      Some(pc - uint64 n)
+    | _ ->
+      None
+
+  /// Adds to the given set where the code of the given block reads data that
+  /// lies among the code: the literals that it loads, on whatever condition,
+  /// and what it takes the address of, as it does of constants that a vector
+  /// load reads.
+  let addDataReads (addrs: HashSet<Addr>) (bbl: LowUIRBasicBlock) =
+    for ins in bbl.Internals.Instructions do
+      let arm = ins :?> ARM32.Instruction
+      tryFindLoadedLiteral arm |> Option.iter (addrs.Add >> ignore)
+      tryFindTakenAddress arm |> Option.iter (addrs.Add >> ignore)
+
+  /// Skips what pads data up to its alignment from the given address on: nops,
+  /// and the halfword of zeros that aligns a word in Thumb.
+  let rec skipPadding ctx (addr: Addr) =
+    match (scanningUnitOf ctx).TryParseInstruction addr with
+    | Ok ins when ins.IsNop -> skipPadding ctx (addr + uint64 ins.Length)
+    | _ when addr % 4UL = 2UL && isZeroPadAt ctx addr -> addr + 2UL
+    | _ -> addr
+
+  /// Checks if what lies at the given address, past any padding, is data that
+  /// the function reads, as addDataReads tells of the code that it has built,
+  /// or a literal that code yet to be built loads, as isLoadedLiteral tells.
+  let startsWithData (ctx: CFGBuildingContext<_, _>) addr =
+    let addr = skipPadding ctx addr
+    ctx.CollectDataReads(addDataReads).Contains addr || isLoadedLiteral ctx addr
+
+  /// Checks if the code of the function runs from its entry to the jump at
+  /// jmpAddr with no branch or return on the way, so that the jump is its only
+  /// way out.
+  let runsStraightToJump (ctx: CFGBuildingContext<_, _>) jmpAddr =
+    let lu = scanningUnitOf ctx
+    let rec runsFrom (addr: Addr) count =
+      if addr = jmpAddr then
+        true
+      elif addr > jmpAddr || count = MaxPrologueLength then
+        false
+      else
+        match lu.TryParseInstruction addr with
+        | Ok ins when not ins.IsBranch || ins.IsCall ->
+          runsFrom (addr + uint64 ins.Length) (count + 1)
+        | _ ->
+          false
+    runsFrom ctx.FunctionAddress 0
+
+  /// Checks if the code at the target is the rest of the function that jumps
+  /// there over its literal pool: a literal lies right above it, as
+  /// followsLiteral tells, and the function has another way out before the
+  /// jump. A function lays its literal pool past its code, so the code past a
+  /// pool that it jumps over is its own, where Clang saves registers late,
+  /// past an early return. A function whose only way out is the jump has no
+  /// code of its own to jump to.
+  let skipsOwnPool ctx jmpAddr target =
+    followsLiteral ctx target && not (runsStraightToJump ctx jmpAddr)
+
+  /// Checks if the jump at jmpAddr leaves its function for the target within
+  /// its range, as code of 32-bit ARM tells that a function starts there: the
+  /// function starts with a jump right past itself, as jumpsPastEntry tells,
+  /// or the jump branches there on no condition to code that saves a
+  /// preserved register first, as looksLikeEntry tells, as no code within a
+  /// function saves what its caller keeps, unless the function skips its own
+  /// literal pool to get there, as skipsOwnPool tells. A jump that the
+  /// function loads as a literal is no jump, and code that ARM code nearby
+  /// loads as a literal is no code.
+  let leavesWithinRange (ctx: CFGBuildingContext<_, _>) jmpAddr target =
+    target <> ctx.FunctionAddress
+    && (jumpsPastEntry ctx jmpAddr target
+        || (branchesTo ctx jmpAddr target
+            && looksLikeEntry ctx target
+            && not (skipsOwnPool ctx jmpAddr target)))
+    && not (loadsBuiltLiteral ctx jmpAddr)
+    && not (isLiteralNearby ctx target)
+
   /// Checks if the code right above the address ends there rather than runs on
   /// into it: an instruction that leaves for good, a nop that pads, or a
   /// literal that ARM code nearby loads.
@@ -256,29 +374,6 @@ module private ARM32CFGRecoveryRules =
     match ctx.ManagerChannel.GetNextFunctionAddress ctx.FunctionAddress with
     | Some nextFnAddr -> target > nextFnAddr && endsRightAbove ctx target
     | None -> false
-
-  /// Checks if the jump at jmpAddr may call a function at target as its tail:
-  /// it branches there, and the code there looks like the start of one, or
-  /// starts past the next function. A jump that the function loads as a
-  /// literal is no jump, and code that ARM code nearby loads as a literal is
-  /// no code.
-  let mayCallAsTail ctx jmpAddr target =
-    branchesTo ctx jmpAddr target
-    && (looksLikeEntry ctx target || startsPastNextFunction ctx target)
-    && not (loadsBuiltLiteral ctx jmpAddr)
-    && not (isLiteralNearby ctx target)
-
-  /// Checks if the function loads, wherever it has built code, the literal
-  /// that ends right at the given address.
-  let followsLoadedLiteral ctx addr =
-    addr >= 4UL && loadsBuiltLiteral ctx (addr - 4UL)
-
-  /// Checks if the function has built code below where it starts.
-  let hasCodeBelowEntry (ctx: CFGBuildingContext<_, _>) =
-    ctx.CFG.Vertices
-    |> Array.exists (fun v ->
-      let bbl = v.VData.Internals
-      not bbl.IsAbstract && bbl.Range.Min < ctx.FunctionAddress)
 
   /// Checks if the indirect call at the given call site is taken to return.
   let isTakenToReturn (ctx: CFGBuildingContext<_, _>) callsite =
@@ -319,11 +414,12 @@ module private ARM32CFGRecoveryRules =
 /// Represents the rules of the CFG recovery for 32-bit ARM. Besides the rules
 /// of every architecture, a call that switches Thumb code to ARM enters a PLT
 /// entry past the Thumb stub that starts it, while a call right before a
-/// literal that the code loads never returns, and a jump table entry to such a
-/// literal is a hole, as a compiler lays a literal pool only where control
-/// never comes. Functions come to light as calls reach them, so a function may
-/// turn out to start in code that another one has taken for its own or left
-/// out, which is then built again.
+/// literal that the code loads never returns, a jump table entry to such a
+/// literal is a hole, and a gap that starts with one holds no code, as a
+/// compiler lays a literal pool only where control never comes. Functions come
+/// to light as calls reach them, so a function may turn out to start in code
+/// that another one has taken for its own or left out, which is then built
+/// again, and code past a function that nothing leads to is no gap of it.
 type internal ARM32CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
@@ -340,36 +436,44 @@ type internal ARM32CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   override _.IsJumpTableHole(ctx, target) =
     liesPastBuiltCode ctx target && isLoadedLiteral ctx target
 
-  /// Judges a jump to the entry of another function a tail call. Code of
-  /// 32-bit ARM keeps each function in one piece, so no jump enters a part that
-  /// the current function splits off. A jump with which a function starts to
-  /// the instruction right past it, or a jump to code that looks like the start
-  /// of a function or starts past the next function, where none starts yet,
-  /// may call one there.
+  /// Judges a jump by the range of the function, as every architecture does,
+  /// but for one within the range that leaves the function all the same, as
+  /// leavesWithinRange tells, and for one that leaves the function to where
+  /// no function is known, if it decodes from a literal that the function
+  /// loads, or goes to a literal that code loads: a literal is data whatever
+  /// it decodes as, so the jump is none, which the recovery follows nowhere.
   override _.JudgeTailCall(ctx, jmpAddr, target) =
-    if target = ctx.FunctionAddress then NotTailCall
-    elif isFuncEntryPoint ctx target then TailCall
-    elif jumpsPastEntry ctx jmpAddr target then TentativeTailCall
-    elif mayCallAsTail ctx jmpAddr target then TentativeTailCall
-    else NotTailCall
+    let judgment =
+      match base.JudgeTailCall(ctx, jmpAddr, target) with
+      | NotTailCall when leavesWithinRange ctx jmpAddr target ->
+        LeavesWithinRange
+      | judgment ->
+        judgment
+    refuteByLiteral ctx jmpAddr target judgment
 
-  /// Refutes the guess also if the function loads the literal right before the
-  /// callee: code amid a function may jump over its literal pool to where it
-  /// saves registers late.
-  override _.RefutesTailCall(ctx, callee) =
-    base.RefutesTailCall(ctx, callee) || followsLoadedLiteral ctx callee
+  /// Judges a conditional jump as JudgeTailCall judges a jump.
+  override _.JudgeCondTailCall(ctx, jmpAddr, target) =
+    base.JudgeCondTailCall(ctx, jmpAddr, target)
+    |> refuteByLiteral ctx jmpAddr target
 
-  /// Refutes the guess if the function has code below where it starts, as
-  /// code of 32-bit ARM starts each function at its lowest address.
-  override _.RefutesEntry ctx = hasCodeBelowEntry ctx
+  /// Leaves alone the code past the last block of the function as well as data:
+  /// the functions of 32-bit ARM code come to light one after another, each in
+  /// one piece, so code there that nothing leads to may be a function that is
+  /// yet to be found, which the function would otherwise take in.
+  override _.RefutesGap(ctx, gapAddr) =
+    liesPastBuiltCode ctx gapAddr || startsWithData ctx gapAddr
+
+  /// Finds the literals that the function loads, which lie amid its code.
+  override _.FindReadData ctx =
+    ctx.CFG.Vertices
+    |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
+    |> Array.collect (fun v -> v.VData.Internals.Instructions)
+    |> Array.choose ARM32Code.tryLiteralRangeOf
 
   override _.RequiresRebuild ctx =
     match findCallsBeforeLoadedLiterals ctx with
     | [||] ->
       false
     | calls ->
-      ctx.CallsBeforeLiterals.UnionWith calls
+      ctx.NotesToUpdate.CallsBeforeLiterals.UnionWith calls
       true
-
-  override this.FindFunctionsMissingTailCalls builders =
-    findFunctionsMissingTailCalls this false builders

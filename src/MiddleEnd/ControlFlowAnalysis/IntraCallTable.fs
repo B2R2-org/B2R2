@@ -35,12 +35,13 @@ type IntraCallTable() =
 
   /// Mapping from a callee address to its callsite address (i.e., the address
   /// of the call instruction).
-  let callsites = Dictionary<Addr, HashSet<CallSite>>()
+  let callsites = PackableMap<Addr, CallSite, HashSet<CallSite>>()
 
-  /// The frame distances of callees in this function. This is a mapping from a
-  /// callsite address to the distance from the stack base address of this
-  /// function to the stack base address of the callee.
-  let frameDistances = Dictionary<CallSite, int>()
+  /// The frame distances of callees in this function, or null if none is
+  /// known. This is a mapping from a callsite address to the distance from the
+  /// stack base address of this function to the stack base address of the
+  /// callee.
+  let mutable frameDistances: Dictionary<CallSite, int> | null = null
 
   /// Returns the callees of this function. This is a mapping from a callsite
   /// (call instruction) address to its callee kind.
@@ -49,9 +50,18 @@ type IntraCallTable() =
   /// Adds information about a regular function call.
   member _.AddRegularCall(callsite, calleeAddr) =
     callees[callsite] <- RegularCallee calleeAddr
-    match callsites.TryGetValue calleeAddr with
+    let table = callsites.Table
+    match table.TryGetValue calleeAddr with
     | true, callsites -> callsites.Add callsite |> ignore
-    | false, _ -> callsites[calleeAddr] <- HashSet [ callsite ]
+    | false, _ -> table[calleeAddr] <- HashSet [ callsite ]
+
+  /// Returns the call site of the table that equals the given one, so that
+  /// whoever keeps it holds no other object for the same call, or the given one
+  /// if the table has none.
+  member internal _.ShareCallSite callsite =
+    match callees.IndexOfKey callsite with
+    | -1 -> callsite
+    | idx -> callees.Keys[idx]
 
   /// Adds information about a syscall.
   member _.AddSystemCall(callsiteAddr, isExit) =
@@ -65,24 +75,38 @@ type IntraCallTable() =
   member _.TryGetCallee(callsite: CallSite) = callees.TryGetValue callsite
 
   /// Gets a set of callsite addresses of a callee.
-  member _.GetCallsites(calleeAddr: Addr) = callsites[calleeAddr]
+  member _.GetCallsites(calleeAddr: Addr) = callsites.Table[calleeAddr]
 
   /// Tries to get a set of callsite addresses of a callee.
-  member _.TryGetCallsites(calleeAddr: Addr) = callsites.TryGetValue calleeAddr
+  member _.TryGetCallsites(calleeAddr: Addr) =
+    callsites.Table.TryGetValue calleeAddr
 
   /// Updates call frame distance information for the given callsite address.
   member _.UpdateFrameDistance(callsite: CallSite, distance) =
-    frameDistances[callsite] <- distance
+    match frameDistances with
+    | null ->
+      let distances = Dictionary()
+      distances[callsite] <- distance
+      frameDistances <- distances
+    | distances ->
+      distances[callsite] <- distance
 
   /// Tries to get a frame distance for the given callsite address.
   member _.TryGetFrameDistance(callsite: CallSite) =
-    frameDistances.TryGetValue callsite
+    match frameDistances with
+    | null -> false, 0
+    | distances -> distances.TryGetValue callsite
+
+  /// Packs the table as the function is done, which any use of it undoes.
+  member internal _.Pack() =
+    callees.TrimExcess()
+    callsites.Pack()
 
   /// Clears the table, forgetting every callee, callsite, and frame distance.
   member _.Reset() =
     callees.Clear()
     callsites.Clear()
-    frameDistances.Clear()
+    frameDistances <- null
 
 /// Represents the kind of a callee.
 and CalleeKind =

@@ -101,6 +101,17 @@ type ELFBinFile(path, bytes: byte[], baseAddrOpt, rfOpt) =
         if (snd fdes[mid]).PCBegin <= addr then lo <- mid else hi <- mid - 1
       if addr < (snd fdes[lo]).PCEnd then Some fdes[lo] else None
 
+  /// Finds the last of the given rows, which are in the order of the addresses
+  /// that they start at, to start at or before the given address.
+  let rec tryFindRow (rows: UnwindingEntry list) addr =
+    match rows with
+    | _ :: (next :: _ as rest) when next.Location <= addr ->
+      tryFindRow rest addr
+    | row :: _ when row.Location <= addr ->
+      Some row
+    | _ ->
+      None
+
   /// Finds the canonical frame address that the given FDE gives the code at
   /// addr. An FDE without rows keeps the initial state of its CIE throughout.
   let findCFA (cie: CIE, fde: FDE) addr =
@@ -108,8 +119,7 @@ type ELFBinFile(path, bytes: byte[], baseAddrOpt, rfOpt) =
     | [] ->
       Some cie.InitialUnwinding.Value.CFA
     | rows ->
-      rows
-      |> List.tryFindBack (fun row -> row.Location <= addr)
+      tryFindRow rows addr
       |> Option.map (fun row -> row.CanonicalFrameAddress)
 
   /// Maps the address that each FDE begins at to the position of the FDE in
@@ -304,6 +314,18 @@ type ELFBinFile(path, bytes: byte[], baseAddrOpt, rfOpt) =
     shdrs.Value
     |> Array.tryFind (fun sec ->
       addr >= sec.SecAddr && addr < sec.SecAddr + sec.SecSize)
+
+  /// The regions of code where the parts lie that a compiler split off
+  /// functions. GCC splits functions of x86 and x64 alone, unless it is told
+  /// to, so the FDEs of other architectures tell of none.
+  let splitOffRegions =
+    lazy
+      match toolBox.ISA with
+      | Intel ->
+        SplitOffParts.findRegions exn.Value.ExceptionFrame (fun addr ->
+          tryFindSectionByAddr addr |> Option.map _.SecNum)
+      | _ ->
+        [||]
 
   let tryFindSectionByOffset (offset: uint32) =
     shdrs.Value
@@ -801,15 +823,19 @@ type ELFBinFile(path, bytes: byte[], baseAddrOpt, rfOpt) =
   /// by where their FDEs lie rather than by how the FDE of the part starts,
   /// which is no different from that of a function when the function runs
   /// without a frame. GCC emits the FDE of the part right after that of the
-  /// function, and GNU ld places the part below the function, as it places
-  /// .text.unlikely ahead of .text, whereas a function that merely comes after
-  /// another lies above it.
+  /// function, and GNU ld gathers the parts below the functions, as
+  /// SplitOffParts tells, whereas a function that merely comes after another
+  /// lies above it, or below it but among the functions, where the linker has
+  /// moved the other one, as it lays the sections of inline functions of C++
+  /// past the rest of the code.
   member _.IsWithinSplitOffPart(addr: Addr, target: Addr) =
     let fdes = sortedFDEs.Value
     match findCoveringFDE fdes addr, findCoveringFDE fdes target with
     | Some(_, fde), Some(_, part) when part.PCBegin < fde.PCBegin ->
       let positions = fdePositions.Value
       positions[part.PCBegin] = positions[fde.PCBegin] + 1
+      && splitOffRegions.Value
+         |> Array.exists (fun region -> region.IsIncluding part.PCBegin)
     | _ ->
       false
 

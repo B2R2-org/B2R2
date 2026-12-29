@@ -54,9 +54,9 @@ type ConstantPropagation(hdl, vs, ?initialValueProvider, ?entryPoint) =
   /// Checks if no definition in the function reaches the given use of the
   /// given variable, which then holds what it held on entry.
   let readsEntryValue (state: LowUIRSparseDataFlow.State<_>) pp vk =
-    match state.UseDefMap.TryGetValue { ProgramPoint = pp; VarKind = vk } with
-    | true, defVp -> defVp.ProgramPoint.IsFake
-    | false, _ -> false
+    match state.TryFindReachingDef { ProgramPoint = pp; VarKind = vk } with
+    | Some defVp -> defVp.ProgramPoint.IsFake
+    | None -> false
 
   /// Loads a value of the given type from the given variable in memory, which
   /// holds what it held on entry: what the binary holds there if it is a

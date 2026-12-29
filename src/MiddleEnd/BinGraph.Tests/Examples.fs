@@ -33,8 +33,7 @@ let private addNodes count (g: IMutableDiGraph<_, _>) =
   [ 1 .. count ]
   |> List.fold (fun vmap i -> Map.add i (g.AddVertex i) vmap) Map.empty
 
-let private prepare count t =
-  let g = makeGraph t
+let private populate count (g: IMutableDiGraph<int, int>) =
   let vmap = addNodes count g
   let mutable cnt = 0
   let addEdge i j =
@@ -42,12 +41,13 @@ let private prepare count t =
     g.AddEdge(vmap[i], vmap[j], cnt)
   g, vmap, addEdge
 
+let private prepare count t = populate count (makeGraph t)
+
 /// Empty graph, which has no vertex at all.
 let emptyDigraph t = makeGraph t
 
-/// Graph example from Wikipedia.
-let digraph1 t =
-  let g, vmap, addEdge = prepare 6 t
+let populateDigraph1 graph =
+  let g, vmap, addEdge = populate 6 graph
   addEdge 1 2
   addEdge 2 3
   addEdge 2 4
@@ -56,6 +56,9 @@ let digraph1 t =
   addEdge 4 5
   addEdge 5 2
   g, vmap
+
+/// Graph example from Wikipedia.
+let digraph1 t = populateDigraph1 (makeGraph t)
 
 /// Graph example from Tiger book.
 let digraph2 t =

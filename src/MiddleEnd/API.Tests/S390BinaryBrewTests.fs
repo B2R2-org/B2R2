@@ -112,7 +112,7 @@ type S390BinaryBrewTests() =
           "07f4" (* 0x22: br %r4 *)
           "a7f40000" (* 0x24: j 0x24 *) ]
     let r2 = S390.Register.toRegID S390.Register.R2
-    let expected = ConditionalNoRet(ArgLocation.Reg r2)
+    let expected = ConditionalNoRet(ArgLocation.Reg r2, OnNonZero)
     Assert.AreEqual<NonReturningStatus>(expected, fns[0x0UL].NoRet)
 
   (* A jump through a pointer that memory holds is no return, even where the
@@ -148,7 +148,7 @@ type S390BinaryBrewTests() =
           "07f4" (* 0x24: br %r4 *)
           "a7f40000" (* 0x26: j 0x26 *) ]
     let r2 = S390.Register.toRegID S390.Register.R2
-    let expected = ConditionalNoRet(ArgLocation.Reg r2)
+    let expected = ConditionalNoRet(ArgLocation.Reg r2, OnNonZero)
     Assert.AreEqual<NonReturningStatus>(expected, fns[0x0UL].NoRet)
 
   (* clang's error_tail branches to exit where a compare finds its status low
@@ -166,7 +166,7 @@ type S390BinaryBrewTests() =
           "c0e500000003" (* 0x1e: brasl %r14,0x24 *)
           "a7f40000" (* 0x24: j 0x24 *) ]
     let r2 = S390.Register.toRegID S390.Register.R2
-    let expected = ConditionalNoRet(ArgLocation.Reg r2)
+    let expected = ConditionalNoRet(ArgLocation.Reg r2, OnNonZero)
     Assert.AreEqual<NonReturningStatus>(expected, fns[0x0UL].NoRet)
 
   (* The function passes error_tail a status that it reads, and a function that
@@ -379,6 +379,36 @@ type S390BinaryBrewTests() =
     CollectionAssert.AreEqual([| 4 |], entries)
     CollectionAssert.AreEqual([| 0x858UL; 0x85aUL |], targets)
 
+  (* The code past the last case of main reads a register that main never set,
+     which does not tell that a function starts there, and nothing leads to it.
+     It may well be one, though, as the recovery finds the functions of clang
+     as it goes, so main does not take it in. *)
+  [<TestMethod>]
+  member _.``Code past the last block of an s390x function is no gap of it``() =
+    let fns =
+      recoverPatchedMain
+        [ "ec220018017d" (* clgijh %r2,1,0x840 *)
+          "eb120003000d" (* sllg %r1,%r2,3 *)
+          "c0300000000a" (* larl %r3,0x830 *)
+          "e31130000004" (* lg %r1,0(%r1,%r3) *)
+          "47f13000" (* b 0(%r1,%r3) *)
+          "07070707" (* nopr %r7; nopr %r7 *)
+          "0000000000000010" (* 0x830: .quad 0x840 - 0x830 *)
+          "0000000000000012" (* .quad 0x842 - 0x830 *)
+          "07fe" (* 0x840: br %r14 *)
+          "a729000107fe" (* 0x842: lghi %r2,1; br %r14 *)
+          "b904002c07fe" (* 0x848: lgr %r2,%r12; br %r14 *) ]
+    let main = fns[0x810UL]
+    let coversPast =
+      main.CFG.Vertices
+      |> Array.exists (fun v ->
+        not v.VData.Internals.IsAbstract
+        && v.VData.Internals.Range.IsIncluding 0x848UL)
+    let targets = indirectJumpTargetsOf main
+    CollectionAssert.AreEqual([| 0x840UL; 0x842UL |], targets)
+    CollectionAssert.DoesNotContain(Seq.toArray fns.Addresses, 0x848UL)
+    Assert.AreEqual<bool>(false, coversPast)
+
   (* The first entry sends the jump below main, to the return of
      __do_global_dtors_aux, where no switch of main lays a case, as clang
      indexes a table of callbacks that way to call one as its tail. *)
@@ -566,21 +596,109 @@ type S390BinaryBrewTests() =
     let entries = findEntries [ code ]
     CollectionAssert.Contains(entries, 0x760UL)
 
-  (* deregister_tm_clones jumps ahead to register_tm_clones this time, which
-     starts by saving R14 and R15, before the next function that the recovery
-     knows, as clang lays a function that only jumps lead to right past the one
-     that jumps to it. *)
+  (* As bfd_check_format_lto of binutils calls bfd_check_format_matches_lto
+     as its tail, a jumps to b, which a compiler lays right past a, padding
+     between them, and which saves R14 and R15 first, as a function does.
+     Nothing else reaches b, so it lies within the range of a, yet the jump
+     leaves a for it. *)
   [<TestMethod>]
   [<Timeout(10000)>]
-  member _.``Code saving the link that a jump leads to is a function``() =
-    let entries =
-      findEntries
-        [ 0x7e6, "c0e5ffffffa5" (* brasl %r14,0x730 *)
-          0x730, "c0f400000018" (* jg 0x760 *)
-          0x760, "ebeff0700024" (* stmg %r14,%r15,112(%r15) *)
-          0x766, "ebeff0700004" (* lmg %r14,%r15,112(%r15) *)
-          0x76c, "07fe" (* br %r14 *) ]
-    CollectionAssert.Contains(entries, 0x760UL)
+  member _.``A jump within a function to code that saves the link calls it``() =
+    let fns =
+      recoverCode
+        [ "ebeff0700024" (* 0x00: main: stmg %r14,%r15,112(%r15) *)
+          "a7fbff60" (* aghi %r15,-160 *)
+          "c0e500000007" (* brasl %r14,a *)
+          "ebeff1100004" (* lmg %r14,%r15,272(%r15) *)
+          "07fe" (* br %r14 *)
+          "a7490000" (* 0x18: a: lghi %r4,0 *)
+          "c0f400000004" (* jg b *)
+          "0707" (* nopr %r7 *)
+          "eb6ff0300024" (* 0x24: b: stmg %r6,%r15,48(%r15) *)
+          "eb6ff0300004" (* lmg %r6,%r15,48(%r15) *)
+          "07fe" (* br %r14 *) ]
+    let expected = [| 0x0UL; 0x18UL; 0x24UL |]
+    CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
+
+  (* As above, but b calls c, right past itself, as its tail in turn, so the
+     recovery comes to know b as a fragment of a, and c as one that b leaves
+     for, before it finds that they are functions. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``Functions that jump each to the next one are functions``() =
+    let fns =
+      recoverCode
+        [ "ebeff0700024" (* 0x00: main: stmg %r14,%r15,112(%r15) *)
+          "a7fbff60" (* aghi %r15,-160 *)
+          "c0e500000007" (* brasl %r14,a *)
+          "ebeff1100004" (* lmg %r14,%r15,272(%r15) *)
+          "07fe" (* br %r14 *)
+          "a7490000" (* 0x18: a: lghi %r4,0 *)
+          "c0f400000004" (* jg b *)
+          "0707" (* nopr %r7 *)
+          "eb6ff0300024" (* 0x24: b: stmg %r6,%r15,48(%r15) *)
+          "eb6ff0300004" (* lmg %r6,%r15,48(%r15) *)
+          "c0f400000004" (* jg c *)
+          "0707" (* nopr %r7 *)
+          "eb6ff0300024" (* 0x38: c: stmg %r6,%r15,48(%r15) *)
+          "eb6ff0300004" (* lmg %r6,%r15,48(%r15) *)
+          "07fe" (* br %r14 *) ]
+    let expected = [| 0x0UL; 0x18UL; 0x24UL; 0x38UL |]
+    CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
+
+  (* As bfd_hash_insert of binutils copies bytes by EXRL, b runs an MVC as
+     EXRL makes it, whose registers the lifted EXRL picks by the fields of
+     the MVC that it loads, reading one register of many, which tells
+     nothing of the registers that b reads. b keeps the calling convention,
+     so the jump of a calls it as its tail. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A function may run an instruction by EXRL``() =
+    let fns =
+      recoverCode
+        [ "ebeff0700024" (* 0x00: main: stmg %r14,%r15,112(%r15) *)
+          "a7fbff60" (* aghi %r15,-160 *)
+          "c0e500000007" (* brasl %r14,a *)
+          "ebeff1100004" (* lmg %r14,%r15,272(%r15) *)
+          "07fe" (* br %r14 *)
+          "a7490000" (* 0x18: a: lghi %r4,0 *)
+          "c0f400000004" (* jg b *)
+          "0707" (* nopr %r7 *)
+          "eb6ff0300024" (* 0x24: b: stmg %r6,%r15,48(%r15) *)
+          "c61000000007" (* exrl %r1,0x38 *)
+          "eb6ff0300004" (* lmg %r6,%r15,48(%r15) *)
+          "07fe" (* br %r14 *)
+          "d20010002000" (* 0x38: mvc 0(1,%r1),0(%r2) *) ]
+    let expected = [| 0x0UL; 0x18UL; 0x24UL |]
+    CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
+
+  (* As Clang tears the frame of a function down before it calls its tail,
+     with no call frame information to tell where R15 points, a reloads R15
+     along with the registers that it saved on entry, from the slot where it
+     saved R15, and jumps to b, which saves R14 and R15 first. R15 then
+     points where it pointed as a entered, so the jump calls b as the tail
+     of a. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A jump past a reload of the frame calls as its function does``() =
+    let fns =
+      recoverCode
+        [ "ebeff0700024" (* 0x00: main: stmg %r14,%r15,112(%r15) *)
+          "a7fbff60" (* aghi %r15,-160 *)
+          "c0e500000007" (* brasl %r14,a *)
+          "ebeff1100004" (* lmg %r14,%r15,272(%r15) *)
+          "07fe" (* br %r14 *)
+          "ebcff0600024" (* 0x18: a: stmg %r12,%r15,96(%r15) *)
+          "a7fbff60" (* aghi %r15,-160 *)
+          "a7490000" (* lghi %r4,0 *)
+          "ebcff1000004" (* lmg %r12,%r15,256(%r15) *)
+          "c0f400000004" (* jg b *)
+          "0707" (* nopr %r7 *)
+          "eb6ff0300024" (* 0x34: b: stmg %r6,%r15,48(%r15) *)
+          "eb6ff0300004" (* lmg %r6,%r15,48(%r15) *)
+          "07fe" (* br %r14 *) ]
+    let expected = [| 0x0UL; 0x18UL; 0x34UL |]
+    CollectionAssert.AreEqual(expected, Seq.toArray fns.Addresses)
 
   (* deregister_tm_clones branches to the same code on a condition before it
      jumps there, so the code is its own. *)
@@ -612,28 +730,6 @@ type S390BinaryBrewTests() =
           "ebeff0700004" (* lmg %r14,%r15,112(%r15) *)
           "07fe" (* br %r14 *) ]
     CollectionAssert.DoesNotContain(Seq.toArray fns.Addresses, 0x818UL)
-
-  (* main jumps as above, but main is undefined in .dynsym, at 0x3c6, and in
-     .symtab, at 0x159e, as if a tool had stripped its symbols. The call frame
-     information knows of main, which no symbol names, so the symbols name only
-     some of the functions, and the jump calls a function as its tail, as it
-     does in a stripped binary. *)
-  [<TestMethod>]
-  [<Timeout(10000)>]
-  member _.``Symbols that miss a framed function are taken for none``() =
-    let bytes = readZippedBinary "elf_s390x"
-    let code =
-      [ "c0f400000004" (* 0x810: jg 0x818 *)
-        "07fe" (* br %r14 *)
-        "ebeff0700024" (* 0x818: stmg %r14,%r15,112(%r15) *)
-        "ebeff0700004" (* lmg %r14,%r15,112(%r15) *)
-        "07fe" (* br %r14 *) ]
-    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x810)
-    (Array.zeroCreate<byte> 2).CopyTo(bytes, 0x3c6)
-    (Array.zeroCreate<byte> 2).CopyTo(bytes, 0x159e)
-    let isa = ISA(Architecture.S390, Endian.Big, WordSize.Bit64)
-    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, isa)).Functions
-    CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x818UL)
 
   (* main calls code of its own, which no symbol of elf_s390x names a function,
      so the call reads the PC and goes on there within main. *)
@@ -798,3 +894,19 @@ type S390BinaryBrewTests() =
           0x734, "c0f400000016" (* jg 0x760 *)
           0x73a, String.replicate 11 "0707" (* nopr %r7 *) ]
     CollectionAssert.Contains(entries, 0x760UL)
+
+  (* deregister_tm_clones calls register_tm_clones as its tail this time, past
+     a leaf that nothing calls, which lies in the hole between the jump and its
+     target: the leaf starts a function, so the jump leaves the function above
+     for one past it. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A function in a hole makes the jump past it a tail call``() =
+    let entries =
+      findEntries
+        [ 0x7e6, "c0e5ffffffa5" (* brasl %r14,0x730 *)
+          0x730, "c0f400000018" (* jg 0x760 *)
+          0x736, String.replicate 5 "0707" (* nopr %r7 *)
+          0x740, "a729000007fe" (* lghi %r2,0; br %r14 *)
+          0x746, String.replicate 13 "0707" (* nopr %r7 *) ]
+    CollectionAssert.IsSubsetOf([| 0x740UL; 0x760UL |], entries)

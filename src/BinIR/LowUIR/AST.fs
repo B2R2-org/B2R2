@@ -33,7 +33,9 @@
 [<RequireQualifiedAccess>]
 module B2R2.BinIR.LowUIR.AST
 
+open System.Collections.Concurrent
 open System.Collections.Generic
+open System.Threading
 open B2R2
 open B2R2.Collections
 open B2R2.BinIR
@@ -422,11 +424,41 @@ module Raw =
     exprs.Intern(&key, Expr.HashExtract(expr, rt, pos))
 #endif
 
+/// Gets the index of the given width among the ones that lifters ask for over
+/// and over, or -1 for any other.
+let private widthIndex rt =
+  match rt with
+  | 1<rt> -> 0
+  | 8<rt> -> 1
+  | 16<rt> -> 2
+  | 32<rt> -> 3
+  | 64<rt> -> 4
+  | _ -> -1
+
+#if ! HASHCONS
+(* Without hash consing, each leaf that lifters write over and over still gets
+   one node, which serves every use site as a node never changes: a small
+   number, a temporary, an undefined expression, and an instruction mark. *)
+
+/// Holds the numbers below 256 of each width that widthIndex knows, which
+/// lifters write as flags, shifts, and offsets.
+let private smallNums =
+  [| for w in [| 1<rt>; 8<rt>; 16<rt>; 32<rt>; 64<rt> |] do
+       let count = if w < 8<rt> then 1 <<< int w else 256
+       Array.init count (fun v -> Num(BitVector(uint64 v, w))) |]
+#endif
+
 /// Construct a number (Num).
 [<CompiledName("Num")>]
 let num bv =
 #if ! HASHCONS
-  Num bv
+  let i = widthIndex (bv: BitVector).Length
+  if i < 0 then
+    Num bv
+  else
+    let v = bv.ToUInt64()
+    let nums = smallNums[i]
+    if v < uint64 nums.Length then nums[int v] else Num bv
 #else
   let key = NumKey(bv)
   exprs.Intern(&key, bv.GetHashCode())
@@ -452,11 +484,29 @@ let pcvar t name =
   exprs.Intern(&key, Expr.HashPCVar t)
 #endif
 
+#if ! HASHCONS
+/// Holds the temporaries of each width that widthIndex knows, by number, each
+/// made once it is first asked for, as each function numbers its temporaries
+/// from one again.
+let private temps = Array.init 5 (fun _ -> Array.zeroCreate<Expr> 4096)
+#endif
+
 /// Construct a temporary variable (TempVar) with the given ID.
 [<CompiledName("TmpVar")>]
 let tmpvar t id =
 #if ! HASHCONS
-  TempVar(t, id)
+  let i = widthIndex t
+  if i < 0 || id < 0 || id >= temps[i].Length then
+    TempVar(t, id)
+  else
+    let slots = temps[i]
+    let e = slots[id]
+    if obj.ReferenceEquals(e, null) then
+      let e = TempVar(t, id)
+      Volatile.Write(&slots[id], e)
+      e
+    else
+      e
 #else
   let key = TempVarKey(t, id)
   exprs.Intern(&key, Expr.HashTempVar(t, id))
@@ -666,11 +716,31 @@ let extract expr rt pos =
   | _ ->
     Raw.extract expr rt pos
 
+#if ! HASHCONS
+/// Holds the undefined expressions by width and reason, as a summary writes
+/// one for every register that a call clobbers.
+let private undefs = ConcurrentDictionary<struct (RegType * string), Expr>()
+
+/// Counts the undefined expressions that undefs holds, which stops growing at
+/// a bound, as a reason can be any text that the IR parser reads.
+let private undefCount = ref 0
+#endif
+
 /// Undefined expression.
 [<CompiledName("Undef")>]
 let undef rt s =
 #if ! HASHCONS
-  Undefined(rt, s)
+  let key = struct (rt, s)
+  match undefs.TryGetValue key with
+  | true, e ->
+    e
+  | false, _ ->
+    let e = Undefined(rt, s)
+    if undefCount.Value < 4096 && undefs.TryAdd(key, e) then
+      Interlocked.Increment undefCount |> ignore
+    else
+      ()
+    e
 #else
   let key = UndefinedKey(rt, s)
   exprs.Intern(&key, Expr.HashUndef(rt, s))
@@ -702,15 +772,6 @@ let private ones =
      num (BitVector.One 16<rt>)
      num (BitVector.One 32<rt>)
      num (BitVector.One 64<rt>) |]
-
-let private widthIndex rt =
-  match rt with
-  | 1<rt> -> 0
-  | 8<rt> -> 1
-  | 16<rt> -> 2
-  | 32<rt> -> 3
-  | 64<rt> -> 4
-  | _ -> -1
 
 /// Construct a (Num 0) of size t.
 [<CompiledName("Num0")>]
@@ -1102,11 +1163,22 @@ let ftanh e = unop UnOpType.FTANH e
 [<CompiledName("FAtanh")>]
 let fatanh e = unop UnOpType.FATANH e
 
+#if ! HASHCONS
+/// Holds the ISMark statements of the lengths below 32, as every instruction
+/// starts with one and the lengths take few values.
+let private ismarks = Array.init 32 (fun n -> ISMark(uint32 n))
+
+/// Holds the IEMark statements of the lengths below 32, as every instruction
+/// that falls through ends with one.
+let private iemarks = Array.init 32 (fun n -> IEMark(uint32 n))
+#endif
+
 /// An ISMark statement.
 [<CompiledName("ISMark")>]
 let ismark nBytes =
 #if ! HASHCONS
-  ISMark nBytes
+  if nBytes < uint32 ismarks.Length then ismarks[int nBytes]
+  else ISMark nBytes
 #else
   let key = ISMarkKey(nBytes)
   stmts.Intern(&key, Stmt.HashISMark nBytes)
@@ -1116,7 +1188,8 @@ let ismark nBytes =
 [<CompiledName("IEMark")>]
 let iemark nBytes =
 #if ! HASHCONS
-  IEMark nBytes
+  if nBytes < uint32 iemarks.Length then iemarks[int nBytes]
+  else IEMark nBytes
 #else
   let key = IEMarkKey(nBytes)
   stmts.Intern(&key, Stmt.HashIEMark nBytes)

@@ -126,6 +126,9 @@ type internal SPARCCFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
   override _.ForgetsWrittenSlots _ = true
 
+  /// Takes a nop, or ILLTRAP, for padding, as SPARCCode tells.
+  override _.IsPadding ins = SPARCCode.isFiller ins
+
   override _.JudgeTailCall(ctx, jmpAddr, target) =
     if target <> ctx.FunctionAddress && passesReturnAddress ctx jmpAddr then
       TailCall
@@ -136,4 +139,5 @@ type internal SPARCCFGRecoveryRules<'FnCtx, 'GlCtx>() =
     if refutesReturn ctx caller then Some(NoRet, 0)
     else base.TryJudgeIndirectReturn(ctx, caller)
 
-  override _.RefutesReturn(ctx, v) = refutesReturn ctx v
+  override _.RefutesReturn(ctx, v) =
+    refutesReturn ctx v || base.RefutesReturn(ctx, v)

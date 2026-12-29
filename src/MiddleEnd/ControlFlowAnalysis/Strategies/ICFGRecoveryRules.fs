@@ -26,24 +26,42 @@
 namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
 open B2R2
+open B2R2.FrontEnd.BinLifter
 open B2R2.MiddleEnd.BinGraph
 open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.MiddleEnd.ControlFlowAnalysis
 
 /// Represents what a jump to a fixed address does with the code there: it
-/// stays within its function, it calls a function there as its tail, or it may
-/// call one there as its tail.
+/// goes on within its function, it calls a function there as its tail, or it
+/// is no jump that the recovery follows.
 type internal TailCallJudgment =
-  /// The jump stays within its function.
+  /// The jump goes on within its function: within its range, or within the
+  /// parts that a compiler split off it.
   | NotTailCall
   /// The jump calls the function there as its tail.
   | TailCall
-  /// The jump may call a function there as its tail, as the code there looks
-  /// like the start of one, though nothing besides proves that one starts
-  /// there. The recovery builds the code there as a function on that guess,
-  /// which it gives up if the building fails or if the function that jumps
-  /// reaches the code there otherwise.
-  | TentativeTailCall
+  /// The jump leaves its function for code where no function is known to
+  /// start, which the recovery builds on its own as a fragment, whatever other
+  /// function holds the code too. The function goes there as it would to a
+  /// tail, knowing only whether the code returns, until the end of the
+  /// recovery joins the fragment to the function or finds that a function
+  /// starts there.
+  | EntersFragment
+  /// The jump leaves its function for code within its range, where no
+  /// function is known to start, as the rules of the architecture tell that
+  /// a function starts there, which the recovery builds on its own as a
+  /// fragment, as EntersFragment does. The promotion of fragments takes the
+  /// jump for one that leaves the range of its function, which ends where
+  /// the fragment starts.
+  | LeavesWithinRange
+  /// The conditional jump leaves its function for code where no function is
+  /// known to start, as the rules of the architecture tell that it may call a
+  /// function there as its tail on the condition, which the recovery builds
+  /// on its own as a fragment, as EntersFragment does. The promotion of
+  /// fragments takes the jump for one that goes there on no condition.
+  | CallsOnCondition
+  /// The jump is data that decodes as one, so the recovery follows it nowhere.
+  | Unfollowed
 
 /// Represents what a call to a fixed address does with the code there: it
 /// enters a function there, it reads the PC and goes on there within its
@@ -85,18 +103,6 @@ type internal ICFGRecoveryRules<'FnCtx, 'GlCtx> =
     * target: Addr
     -> TailCallJudgment
 
-  /// Checks if the function that the given context has built refutes the guess
-  /// that it calls a function at callee as its tail.
-  abstract RefutesTailCall:
-       CFGBuildingContext<'FnCtx, 'GlCtx>
-    * callee: Addr
-    -> bool
-
-  /// Checks if the function that the given context has built, which starts
-  /// only on the guess that a jump calls it as its tail, refutes the guess:
-  /// its own code shows that no function starts there.
-  abstract RefutesEntry: CFGBuildingContext<'FnCtx, 'GlCtx> -> bool
-
   /// Checks if what the function of the given context reads as a call to the
   /// given callee refutes itself: no function starts at the callee, so no
   /// instruction that calls it starts where the call reads.
@@ -105,13 +111,13 @@ type internal ICFGRecoveryRules<'FnCtx, 'GlCtx> =
     * callee: Addr
     -> bool
 
-  /// Checks if the conditional jump at jmpAddr calls the function at target as
-  /// its tail.
-  abstract IsCondTailCall:
+  /// Judges whether the conditional jump at jmpAddr calls a function at target
+  /// as its tail.
+  abstract JudgeCondTailCall:
        CFGBuildingContext<'FnCtx, 'GlCtx>
     * jmpAddr: Addr
     * target: Addr
-    -> bool
+    -> TailCallJudgment
 
   /// Judges what the call that ends the given block does with the code at
   /// callee: it enters a function there, or reads the PC rather than calls a
@@ -225,6 +231,16 @@ type internal ICFGRecoveryRules<'FnCtx, 'GlCtx> =
     * gapAddr: Addr
     -> bool
 
+  /// Checks if the given instruction pads code apart rather than runs, as a
+  /// nop does, which lies between the pieces of the code of a function and
+  /// between functions.
+  abstract IsPadding: IInstruction -> bool
+
+  /// Finds the data amid code that the function of the given context reads,
+  /// such as the literals that it loads, which lies between the pieces of its
+  /// code, or past them, as fill rather than a hole.
+  abstract FindReadData: CFGBuildingContext<'FnCtx, 'GlCtx> -> AddrRange[]
+
   /// Checks if the given jump table ends before its entry at the given index,
   /// which the code of an architecture may tell where neither the entries
   /// nor the data past them do.
@@ -279,7 +295,9 @@ type internal ICFGRecoveryRules<'FnCtx, 'GlCtx> =
   /// light since, which they are to call as their tail.
   abstract FindFunctionsMissingTailCalls: IFunctionBuilder[] -> Addr[]
 
-  /// Finds the functions to build again among the given builders, once all of
-  /// them are done building, as they jump into the middle of the code of
-  /// another, which the building of that one shows to be code they share.
-  abstract FindFunctionsSharingCode: IFunctionBuilder[] -> Addr[]
+  /// Returns the addresses of the builders that finding whether to build the
+  /// function of the given context again, as the two above do, reads besides
+  /// its own and where the next function starts, or None if it reads more,
+  /// which only going through every function at once tells.
+  abstract TryFindRevisionInputs:
+    CFGBuildingContext<'FnCtx, 'GlCtx> -> Addr[] option

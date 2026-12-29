@@ -63,9 +63,7 @@ type BinaryBrew<'FnCtx, 'GlCtx>
     CFGBuilderTable(hdl, exnInfo, irBlkOptimizer, cfgBuilder, knowsAllEntries)
 
   let buildersToFunctions (builders: CFGBuilderTable<_, _>) =
-    builders.Values
-    |> Array.filter (fun builder -> builder.BuilderState = Finished)
-    |> FunctionCollection
+    builders.ToFunctions() |> FunctionCollection
 
   /// The identification as one that also finds functions in what the recovery
   /// builds, if it is one.
@@ -114,8 +112,10 @@ type BinaryBrew<'FnCtx, 'GlCtx>
   /// Exception information.
   member _.ExceptionInfo with get() = exnInfo
 
-  /// Get the instruction at the given address, in the instruction set that
-  /// functions start in unless something says otherwise.
+  /// Gets the instructions in the instruction set that functions start in
+  /// unless something says otherwise. The recovery parses what it reaches
+  /// without them, and their collection starts sweeping the binary once first
+  /// asked for.
   member _.Instructions with get() = builders.Instructions
 
   member _.Builders with get() = builders
