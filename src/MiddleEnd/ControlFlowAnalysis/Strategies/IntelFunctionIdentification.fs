@@ -24,7 +24,6 @@
 
 namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
-open System.Collections.Concurrent
 open System.Collections.Generic
 open System.Runtime.CompilerServices
 open System.Threading
@@ -97,17 +96,8 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// functions in parallel.
   let lu = new ThreadLocal<LiftingUnit>(fun () -> hdl.NewLiftingUnit())
 
-  /// Whether the code at each address starts cleanly, as telling it takes
-  /// lifting, while rounds of identification ask again.
-  let cleanStarts = ConcurrentDictionary<Addr, bool>()
-
   /// Tells whether the code at the address starts cleanly.
-  let startsCleanly addr =
-    match cleanStarts.TryGetValue addr with
-    | true, clean ->
-      clean
-    | false, _ ->
-      cleanStarts.GetOrAdd(addr, IntelCode.startsCleanly hdl lu.Value addr)
+  let startsCleanly addr = IntelCode.startsCleanly hdl lu.Value addr
 
   /// Tells whether the relocation that the given address holds lies in data,
   /// rather than in code, where it is part of an instruction or of a jump

@@ -24,7 +24,9 @@
 
 namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
+open System.Collections.Concurrent
 open System.Collections.Generic
+open System.Runtime.CompilerServices
 open B2R2
 open B2R2.ABI
 open B2R2.BinIR
@@ -603,11 +605,8 @@ module internal IntelCode =
     | Error _ ->
       false
 
-  /// Tells whether the code at the given address may start a function: it is
-  /// no padding, but for the nop that guards a loop from a hot patch and the
-  /// move that clears half a register, and its first block checks out, as
-  /// checkLead tells, and as followsConvention does unless MSVC made it.
-  let startsCleanly hdl (lu: LiftingUnit) addr =
+  /// Checks the code at the given address, as startsCleanly tells.
+  let private checkStart hdl (lu: LiftingUnit) addr =
     match lu.TryParseInstruction(addr: Addr) with
     | Ok ins when not (isPadding ins)
                   || isHotPatchNop hdl ins
@@ -620,6 +619,23 @@ module internal IntelCode =
           || followsConvention hdl lu addr)
     | _ ->
       false
+
+  /// Whether the code at each address of each binary starts cleanly, as far as
+  /// anything has asked: checking it takes lifting, while many functions jump
+  /// to the same code, and each asks again whenever it is built anew.
+  let private cleanStartsByBinary =
+    ConditionalWeakTable<BinHandle, ConcurrentDictionary<Addr, bool>>()
+
+  /// Tells whether the code at the given address may start a function: it is
+  /// no padding, but for the nop that guards a loop from a hot patch and the
+  /// move that clears half a register, and its first block checks out, as
+  /// checkLead tells, and as followsConvention does unless MSVC made it. The
+  /// bytes of the binary alone decide it, so it is checked but once.
+  let startsCleanly hdl lu addr =
+    let cleanStarts = cleanStartsByBinary.GetOrCreateValue hdl
+    match cleanStarts.TryGetValue addr with
+    | true, isClean -> isClean
+    | false, _ -> cleanStarts.GetOrAdd(addr, checkStart hdl lu addr)
 
   /// Checks if the code at the given address jumps back there directly, along
   /// a way that runs through no call, as a loop does.
