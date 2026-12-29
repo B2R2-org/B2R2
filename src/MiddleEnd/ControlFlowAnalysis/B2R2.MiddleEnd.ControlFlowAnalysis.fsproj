@@ -42,6 +42,7 @@
     <Compile Include="CFGBuilderTable.fs" />
     <Compile Include="FunctionDependenceMap.fs" />
     <Compile Include="FunctionCollection.fs" />
+    <Compile Include="FrameEvidence.fs" />
     <Compile Include="FragmentPromotion.fs" />
     <Compile Include="FragmentWatch.fs" />
     <Compile Include="TaskWorkerCommand.fs" />

@@ -32,6 +32,8 @@ open B2R2
 type internal FragmentWay =
   { /// Where the function or the fragment that goes there starts.
     Unit: Addr
+    /// Where the instruction lies that goes there.
+    Source: Addr
     /// How the instruction that goes there goes there.
     Kind: FragmentWayKind
     /// Whether the instruction leaves the stack pointer where the function or
@@ -77,11 +79,14 @@ module private SplitOffRegionBounds =
 /// from its entry on, the fragment goes back into the range of what goes on
 /// into it, it breaks the calling convention, which a function keeps, or it is
 /// a trampoline through which the ways into it call a function, as a stub that
-/// a linker lays between a jump and a function out of its reach is. The stage
-/// judges the presumed functions by the same evidence, which the recovery has
-/// built as functions already: it proves one that the evidence tells to be a
-/// function, and finds the others unfounded. A recovery that knows every
-/// function up front promotes none.
+/// a linker lays between a jump and a function out of its reach is. Nor is it
+/// one where the call frame information tells that it lies amid a function, as
+/// a routine that hand-written code keeps in a function of its own ends the
+/// range of that function short of code that it jumps to. The stage judges the
+/// presumed functions by the same evidence, which the recovery has built as
+/// functions already: it proves one that the evidence tells to be a function,
+/// and finds the others unfounded. A recovery that knows every function up
+/// front promotes none.
 type FragmentPromotion<'FnCtx, 'GlCtx>
   public(builders: CFGBuilderTable<'FnCtx, 'GlCtx>) =
   /// Returns the entry and the context of the given builder, if it has built
@@ -120,6 +125,7 @@ type FragmentPromotion<'FnCtx, 'GlCtx>
         | true, into ->
           into.Add
             { Unit = entry
+              Source = src
               Kind = kind
               KeepsEntryStack = noted.KeepsEntryStack src
               LeavesWithinRange = noted.LeavesWithinRange src }
@@ -481,13 +487,33 @@ type FragmentPromotion<'FnCtx, 'GlCtx>
     splitOffRegion.Value
     |> Option.exists (fun (first, last) -> first <= entry && entry <= last)
 
+  /// Checks if the call frame information tells that the fragment at the given
+  /// entry lies amid a function: a frame that starts elsewhere covers the
+  /// entry, and describes the code there, as the function goes there from
+  /// within the frame, and the code of the fragment ends within it.
+  let liesAmidFrame entry =
+    let ctx = contexts[entry]
+    match FrameEvidence.tryFindFrameAround ctx.BinHandle entry with
+    | Some frame ->
+      ways[entry] |> Seq.exists (fun way -> frame.IsIncluding way.Source)
+      && ctx.CFG.Vertices
+         |> Array.forall (fun v ->
+           let bbl = v.VData.Internals
+           bbl.IsAbstract
+           || frame.Min <= bbl.Range.Min && bbl.Range.Max <= frame.Max)
+    | None ->
+      false
+
   /// Checks if the fragment at the given entry is a function, as the given
   /// check tells which functions or fragments jump as functions do by now:
   /// it lies out of the range of the parts that a compiler split off
-  /// functions, and the evidence of the ways into it and of its code tells a
-  /// function there, as isTailCallTarget tells.
+  /// functions, the evidence of the ways into it and of its code tells a
+  /// function there, as isTailCallTarget tells, and no call frame information
+  /// tells that it lies amid a function, as liesAmidFrame does.
   let isPromotable jumpsAsFunction entry =
-    not (isInSplitOffRegion entry) && isTailCallTarget jumpsAsFunction entry
+    not (isInSplitOffRegion entry)
+    && isTailCallTarget jumpsAsFunction entry
+    && not (liesAmidFrame entry)
 
   /// The fragments to promote, as the least set that isPromotable keeps to, as
   /// findLeastSet finds it.

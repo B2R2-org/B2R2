@@ -2692,6 +2692,52 @@ type BinaryBrewTests() =
     Assert.AreEqual<bool list>([ false; true ], actual)
 
   [<TestMethod>]
+  member _.``A fragment amid the frame of a function is not promoted``() =
+    (* pick jumps over a routine of its own at 0x201302, which it calls from
+       0x201310, as hand-written code of Mbed TLS does: jmp 0x201310; xor eax,
+       eax; ret; call 0x201302; ret. The routine ends the range of pick, so the
+       jump looks like a tail call, but for the frame of pick, which goes on
+       until 0x201320. A frame that ends amid the code there does not describe
+       it, as those of the jump tables of clang do not once lld has put a
+       function in place of the last jump. *)
+    let hasStart (frames, frameSize) =
+      let bytes = readZippedBinary "elf_x64_jmptbl"
+      let patch (offset: int) hex =
+        (ByteArray.ofHexString hex).CopyTo(bytes, offset)
+      patch 0x298 frames (* the length of the first record of the frames *)
+      patch 0x2bc frameSize
+      patch 0x300 ("eb0e31c0c3" + String.replicate 11 "90")
+      patch 0x310 ("e8edffffffc3" + String.replicate 42 "90")
+      let hdl = BinHandle.LoadFileBytes(bytes, ISA "x64")
+      let funcId =
+        FunctionIdentification(hdl, ExceptionInfo hdl) :> IFunctionIdentifiable
+      let fns = BinaryBrew(hdl, funcId, CFGRecovery()).Functions
+      Seq.contains 0x201310UL fns.Addresses
+    let actual =
+      [ "14000000", "20000000"
+        "14000000", "14000000"
+        "00000000", "20000000" ]
+      |> List.map hasStart
+    Assert.AreEqual<bool list>([ false; true; true ], actual)
+
+  [<TestMethod>]
+  member _.``A fragment that only another frame jumps to is promoted``() =
+    (* The function at 0x201340 jumps to 0x201310, which the frame of pick
+       (0x201300) covers, while pick never goes there: call 0x201340; ret. *)
+    let bytes = readZippedBinary "elf_x64_jmptbl"
+    let patch (offset: int) hex =
+      (ByteArray.ofHexString hex).CopyTo(bytes, offset)
+    patch 0x2bc "20000000" (* the frame of pick ends at 0x201320 *)
+    patch 0x300 ("e83b000000c3" + String.replicate 10 "90")
+    patch 0x310 ("31c0c3" + String.replicate 45 "90") (* xor eax, eax; ret *)
+    patch 0x340 "ebce9090" (* jmp 0x201310 *)
+    let hdl = BinHandle.LoadFileBytes(bytes, ISA "x64")
+    let funcId =
+      FunctionIdentification(hdl, ExceptionInfo hdl) :> IFunctionIdentifiable
+    let fns = BinaryBrew(hdl, funcId, CFGRecovery()).Functions
+    Assert.AreEqual<bool>(true, Seq.contains 0x201310UL fns.Addresses)
+
+  [<TestMethod>]
   member _.``A function that the linker moved keeps to its own code``() =
     (* The function at 0x201340 calls the one at 0x201320 as its tail. The FDE
        of that one comes right after that of the first, though it lies below,

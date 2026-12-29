@@ -28,6 +28,7 @@ open Microsoft.VisualStudio.TestTools.UnitTesting
 open B2R2
 open B2R2.ABI
 open B2R2.FrontEnd
+open B2R2.FrontEnd.BinFile
 open B2R2.MiddleEnd
 open B2R2.MiddleEnd.BinGraph
 open B2R2.MiddleEnd.ControlFlowAnalysis
@@ -2403,3 +2404,18 @@ type ARMBinaryBrewTests() =
     System.BitConverter.GetBytes(0x10000u).CopyTo(bytes, 0x4b4)
     let fns = recoverStripped (BinHandle.LoadFileBytes(bytes, ISA "armv7"))
     CollectionAssert.DoesNotContain(Seq.toArray fns.Addresses, 0x103fcUL)
+
+  /// Checks that the exception index of 32-bit ARM code rules out no function,
+  /// as it tells where functions start, but not where they end: _fini has no
+  /// entry of its own here, so the entry of main before it seems to cover it.
+  [<TestMethod>]
+  member _.``The exception index rules out no function``() =
+    let bytes = readZippedBinary "elf_arm32_exidx"
+    let entry = "7cffff7f01000000" (* past _fini, at 0x900; cannot unwind *)
+    (ByteArray.ofHexString entry).CopyTo(bytes, 0x984)
+    let hdl = BinHandle.LoadFileBytes(bytes, ISA "armv7")
+    let elf = hdl.File :?> ELFBinFile
+    let covering = elf.TryFindFDERange 0x800UL |> Option.map _.Min
+    Assert.AreEqual<Addr option>(Some 0x778UL, covering)
+    let around = FrameEvidence.tryFindFrameAround hdl 0x800UL
+    Assert.AreEqual<AddrRange option>(None, around)

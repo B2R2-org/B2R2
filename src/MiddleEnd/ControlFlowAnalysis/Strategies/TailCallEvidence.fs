@@ -267,18 +267,17 @@ module internal TailCallEvidence =
 
   /// Checks if the call frame information of the binary tells that no function
   /// starts at the given address, or that it would have named one there: the
-  /// address lies amid the code that a frame of an ELF image covers, or that
-  /// of a frame that starts amid that of a function, or in a PE image whose
-  /// ABI makes the function table cover every function that builds a frame,
-  /// as only x86 code goes without one.
+  /// address lies amid the code that a frame of an ELF image covers, as
+  /// FrameEvidence tells, or that of a frame that starts amid that of a
+  /// function, or in a PE image whose ABI makes the function table cover every
+  /// function that builds a frame, as only x86 code goes without one.
   let private isRuledOutByFrames (hdl: BinHandle) addr =
     match hdl.File with
-    | :? ELFBinFile as elf ->
-      elf.IsWithinFragment addr
-      || elf.TryFindFDERange addr
-         |> Option.exists (fun range -> range.Min <> addr)
     | :? PEBinFile ->
       not hdl.ISA.IsX86
+    | :? ELFBinFile as elf ->
+      elf.IsWithinFragment addr
+      || (FrameEvidence.tryFindFrameAround hdl addr).IsSome
     | _ ->
       false
 
