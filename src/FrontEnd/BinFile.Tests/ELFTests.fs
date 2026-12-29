@@ -478,8 +478,10 @@ type ELFTests() =
     let name = file.Symbols.TryFindSymbol addr |> Result.map _.SymName
     Assert.AreEqual(Ok "added", name)
 
-  static let glibc225: ELF.SymVerInfo option =
-    Some { IsHidden = false; VerName = "GLIBC_2.2.5" }
+  static let libcVersion isHidden name: ELF.SymVerInfo =
+    { IsHidden = isHidden; VerName = name; LibName = Some "libc.so.6" }
+
+  static let glibc225 = Some(libcVersion false "GLIBC_2.2.5")
 
   /// The one kind a RELR table can hold on x86-64.
   static let x64Relative =
@@ -1234,8 +1236,7 @@ type ELFTests() =
     Assert.AreEqual(glibc225, verInfoOf x64RelocFile "write")
     Assert.AreEqual(glibc225, verInfoOf x64RelocFile "environ")
     Assert.AreEqual(glibc225, verInfoOf x64RelocFile "__environ")
-    let glibc234: ELF.SymVerInfo option =
-      Some { IsHidden = false; VerName = "GLIBC_2.34" }
+    let glibc234 = Some(libcVersion false "GLIBC_2.34")
     Assert.AreEqual(glibc234, verInfoOf x64RelocFile "__libc_start_main")
     let gmon = verInfoOf x64RelocFile "__gmon_start__"
     Assert.AreEqual<ELF.SymVerInfo option>(None, gmon)
@@ -1247,8 +1248,7 @@ type ELFTests() =
        version leaves the other symbols of the same index visible. *)
     let idx = dynamicSymbolIndex x64RelocFile "write"
     let file = parseWithPatchedVersion idx (fun v -> v ||| 0x8000us)
-    let hidden: ELF.SymVerInfo option =
-      Some { IsHidden = true; VerName = "GLIBC_2.2.5" }
+    let hidden = Some(libcVersion true "GLIBC_2.2.5")
     Assert.AreEqual(hidden, verInfoOf file "write")
     Assert.AreEqual(glibc225, verInfoOf file "environ")
 
@@ -1548,8 +1548,7 @@ type ELFTests() =
     (* The version indices come from DT_VERSYM and the names they stand for
        from DT_VERNEED, neither of which a section header has to name. *)
     Assert.AreEqual(glibc225, verInfoOf x64NoSecFile "printf")
-    let glibc234: ELF.SymVerInfo option =
-      Some { IsHidden = false; VerName = "GLIBC_2.34" }
+    let glibc234 = Some(libcVersion false "GLIBC_2.34")
     Assert.AreEqual(glibc234, verInfoOf x64NoSecFile "__libc_start_main")
     let gmon = verInfoOf x64NoSecFile "__gmon_start__"
     Assert.AreEqual<ELF.SymVerInfo option>(None, gmon)
@@ -1566,11 +1565,9 @@ type ELFTests() =
   member _.``[ELF] symbol version names are per file test``() =
     (* The same version index names a different version in each file. *)
     Assert.AreEqual(glibc225, verInfoOf x64ExecFile "write")
-    let glibc20: ELF.SymVerInfo option =
-      Some { IsHidden = false; VerName = "GLIBC_2.0" }
+    let glibc20 = Some(libcVersion false "GLIBC_2.0")
     Assert.AreEqual(glibc20, verInfoOf x86File "write")
-    let glibc217: ELF.SymVerInfo option =
-      Some { IsHidden = false; VerName = "GLIBC_2.17" }
+    let glibc217 = Some(libcVersion false "GLIBC_2.17")
     Assert.AreEqual(glibc217, verInfoOf aarch64File "write")
 
   [<TestMethod>]
@@ -1861,6 +1858,75 @@ type ELFTests() =
     Assert.AreEqual<Set<Addr>>(set loaded, named)
 
   [<TestMethod>]
+  member _.``[ELF] x64 imports without a stub test``() =
+    (* The PLT comes first, and then the slots that only the GOT holds, which
+       the code of the file reads on its own. *)
+    let expected =
+      [ "__cxa_finalize", Some 0x1040UL, 0x3ff8UL
+        "write", Some 0x1050UL, 0x3fd0UL
+        "__libc_start_main", None, 0x3fd8UL
+        "_ITM_deregisterTMCloneTable", None, 0x3fe0UL
+        "__gmon_start__", None, 0x3fe8UL
+        "_ITM_registerTMCloneTable", None, 0x3ff0UL ]
+    let entries =
+      getLinkageTableEntries x64PieFile
+      |> Seq.map (fun i -> i.Name, i.TrampolineAddress, i.TableAddress)
+      |> Seq.toList
+    Assert.AreEqual<(string * Addr option * Addr) list>(expected, entries)
+
+  [<TestMethod>]
+  member _.``[ELF] x64 import slot is in the import table test``() =
+    let imports = (x64PieFile :> IBinFile).ImportTable.Value
+    Assert.AreEqual<bool>(true, imports.IsInImportTable 0x3fd8UL)
+    Assert.AreEqual<bool>(false, imports.IsInImportTable 0x3fdcUL)
+
+  [<TestMethod>]
+  member _.``[ELF] x64 nosec imports test``() =
+    (* No section names the PLT here, so what names the imports is the
+       relocations alone, that of the PLT slot of printf among them. *)
+    let entries =
+      getLinkageTableEntries x64NoSecFile
+      |> Seq.map (fun i -> i.Name, i.TrampolineAddress, i.TableAddress)
+      |> Seq.toList
+    Assert.AreEqual<int>(6, entries.Length)
+    Assert.AreEqual<string * Addr option * Addr>(("printf", None, 0x3fb8UL),
+                                                 entries.Head)
+
+  [<TestMethod>]
+  member _.``[ELF] riscv64 imports data through an absolute slot test``() =
+    (* RISC-V has no GLOB_DAT, so R_RISCV_64 is what fills its GOT. *)
+    let slot =
+      getLinkageTableEntries riscv64File
+      |> Seq.tryFind (fun i -> i.Name = "environ")
+      |> Option.map _.TableAddress
+    Assert.AreEqual<Addr option>(Some 0x1fe0UL, slot)
+
+  [<TestMethod>]
+  member _.``[ELF] x64 slot of an own function is not an import test``() =
+    (* The call of helper goes through the GOT, but the file defines it. *)
+    let file = parseFile "elf_x64_noplt"
+    Assert.AreEqual<int>(0, (getLinkageTableEntries file).Length)
+
+  [<TestMethod>]
+  member _.``[ELF] x64 obj has no imports test``() =
+    (* The linker, and not the loader, resolves what an object file names. *)
+    Assert.AreEqual<int>(0, (getLinkageTableEntries x64ObjFile).Length)
+
+  [<TestMethod>]
+  member _.``[ELF] imports name their libraries test``() =
+    (* The version of a symbol is what tells its library. __gmon_start__ has
+       no version, and whichever library defines it provides it. *)
+    let libraryOf file name =
+      getLinkageTableEntries file
+      |> Seq.find (fun i -> i.Name = name)
+      |> _.LibraryName
+    Assert.AreEqual<string>("libc.so.6", libraryOf x64PieFile "write")
+    Assert.AreEqual<string>("libc.so.6",
+                            libraryOf x64PieFile "__libc_start_main")
+    Assert.AreEqual<string>("libc.so.6", libraryOf x64NoSecFile "printf")
+    Assert.AreEqual<string>("", libraryOf x64PieFile "__gmon_start__")
+
+  [<TestMethod>]
   member _.``[ELF] riscv64 imports test``() =
     (* .plt is 0x50 from 0x600, a 32-byte header and three 16-byte stubs. *)
     let expected =
@@ -1868,7 +1934,7 @@ type ELFTests() =
         "abort", Some 0x630UL
         "write", Some 0x640UL ]
     let entries =
-      getLinkageTableEntries riscv64File
+      getStubEntries riscv64File
       |> Seq.map (fun i -> i.Name, i.TrampolineAddress)
       |> Seq.toList
     Assert.AreEqual<(string * Addr option) list>(expected, entries)
@@ -1882,7 +1948,7 @@ type ELFTests() =
         "write", Some 0x698UL
         "abort", Some 0x6b8UL ]
     let entries =
-      getLinkageTableEntries s390xFile
+      getStubEntries s390xFile
       |> Seq.map (fun i -> i.Name, i.TrampolineAddress)
       |> Seq.toList
     Assert.AreEqual<(string * Addr option) list>(expected, entries)
@@ -1895,7 +1961,7 @@ type ELFTests() =
         "__cxa_finalize", Some 0x3acUL
         "__gmon_start__", Some 0x3c0UL ]
     let entries =
-      getLinkageTableEntries m68kSoFile
+      getStubEntries m68kSoFile
       |> Seq.map (fun i -> i.Name, i.TrampolineAddress)
       |> Seq.toList
     Assert.AreEqual<(string * Addr option) list>(expected, entries)
@@ -1906,7 +1972,7 @@ type ELFTests() =
        the last word of the header, which the JMP_SLOT slot holds. *)
     let expected = [ "ext", Some 0x4b4UL ]
     let entries =
-      getLinkageTableEntries alphaSoFile
+      getStubEntries alphaSoFile
       |> Seq.map (fun i -> i.Name, i.TrampolineAddress)
       |> Seq.toList
     Assert.AreEqual<(string * Addr option) list>(expected, entries)
@@ -1948,7 +2014,7 @@ type ELFTests() =
         "write", Some 0x400530UL
         "abort", Some 0x400540UL ]
     let entries =
-      getLinkageTableEntries aarch64File
+      getStubEntries aarch64File
       |> Seq.map (fun i -> i.Name, i.TrampolineAddress)
       |> Seq.toList
     Assert.AreEqual<(string * Addr option) list>(expected, entries)
@@ -1993,7 +2059,7 @@ type ELFTests() =
     (* The PLT has an entry per entry of .rela.plt, the ifunc among them, and
        the import table is how the middle end reaches the resolver behind it.
        Naming no symbol, that entry carries an empty name. *)
-    let imports = getLinkageTableEntries riscv64IfuncFile
+    let imports = getStubEntries riscv64IfuncFile
     let names = imports |> Seq.map _.Name |> Seq.toList
     Assert.AreEqual<string list>([ "__libc_start_main"; "" ], names)
     Assert.AreEqual<uint64>(0x1fd0UL, (Seq.item 1 imports).TableAddress)
@@ -2103,7 +2169,7 @@ type ELFTests() =
         "__cxa_finalize", Some 0x20050UL
         "__gmon_start__", Some 0x20058UL ]
     let entries =
-      getLinkageTableEntries (parseClassicPLTPPC32 ())
+      getStubEntries (parseClassicPLTPPC32 ())
       |> Seq.map (fun i -> i.Name, i.TrampolineAddress)
       |> Seq.toList
     Assert.AreEqual<(string * Addr option) list>(expected, entries)
@@ -2124,7 +2190,7 @@ type ELFTests() =
         "__cxa_finalize", Some 0x864UL
         "__gmon_start__", Some 0x86cUL ]
     let entries =
-      getLinkageTableEntries ppc64SoFile
+      getStubEntries ppc64SoFile
       |> Seq.map (fun i -> i.Name, i.TrampolineAddress)
       |> Seq.toList
     Assert.AreEqual<(string * Addr option) list>(expected, entries)
@@ -2138,7 +2204,7 @@ type ELFTests() =
         "__cxa_finalize", Some 0x6d0UL
         "__gmon_start__", Some 0x6d4UL ]
     let entries =
-      getLinkageTableEntries ppc64leSoFile
+      getStubEntries ppc64leSoFile
       |> Seq.map (fun i -> i.Name, i.TrampolineAddress)
       |> Seq.toList
     Assert.AreEqual<(string * Addr option) list>(expected, entries)
@@ -2148,7 +2214,7 @@ type ELFTests() =
     (* The slot an import resolves through is the one its JMP_SLOT relocates,
        which under ELFv1 is 24 bytes wide and under ELFv2 only 8. *)
     let slotsOf f =
-      getLinkageTableEntries f |> Seq.map _.TableAddress |> Seq.toList
+      getStubEntries f |> Seq.map _.TableAddress |> Seq.toList
     Assert.AreEqual<Addr list>([ 0x20018UL; 0x20030UL; 0x20048UL ],
                                slotsOf ppc64SoFile)
     Assert.AreEqual<Addr list>([ 0x20010UL; 0x20018UL; 0x20020UL ],
@@ -2199,7 +2265,7 @@ type ELFTests() =
         "__libc_start_main", Some 0x103fcUL
         "write", Some 0x10410UL ]
     let entries =
-      getLinkageTableEntries pariscFile
+      getStubEntries pariscFile
       |> Seq.map (fun i -> i.Name, i.TrampolineAddress)
       |> Seq.toList
     Assert.AreEqual<(string * Addr option) list>(expected, entries)
@@ -2209,7 +2275,7 @@ type ELFTests() =
     (* The slot an import goes through is the one its IPLT relocates, which on
        PA-RISC is an eight-byte descriptor rather than a stub of its own. *)
     let slots =
-      getLinkageTableEntries pariscFile |> Seq.map _.TableAddress |> Seq.toList
+      getStubEntries pariscFile |> Seq.map _.TableAddress |> Seq.toList
     Assert.AreEqual<Addr list>([ 0x12050UL; 0x12028UL; 0x12040UL ], slots)
 
   [<TestMethod>]
@@ -2220,7 +2286,7 @@ type ELFTests() =
       [ "__cxa_finalize", Some 0x438UL
         "ext", Some 0x44cUL ]
     let entries =
-      getLinkageTableEntries pariscSoFile
+      getStubEntries pariscSoFile
       |> Seq.map (fun i -> i.Name, i.TrampolineAddress)
       |> Seq.toList
     Assert.AreEqual<(string * Addr option) list>(expected, entries)
@@ -2259,12 +2325,12 @@ type ELFTests() =
         "__cxa_finalize", Some 0x41a0UL
         "__gmon_start__", Some 0x41c0UL ]
     let entries =
-      getLinkageTableEntries sparc64SoFile
+      getStubEntries sparc64SoFile
       |> Seq.map (fun i -> i.Name, i.TrampolineAddress)
       |> Seq.toList
     Assert.AreEqual<(string * Addr option) list>(expected, entries)
     let slots =
-      getLinkageTableEntries sparc64SoFile
+      getStubEntries sparc64SoFile
       |> Seq.map _.TableAddress
       |> Seq.toList
     Assert.AreEqual<Addr list>([ 0x4180UL; 0x41a0UL; 0x41c0UL ], slots)
@@ -2353,16 +2419,16 @@ type ELFTests() =
     Assert.AreEqual(Ok 0UL, relocs.TryComputeRelocationValue 0x1201cUL)
 
   [<TestMethod>]
-  member _.``[ELF] arm32 empty rel.plt names no import test``() =
+  member _.``[ELF] arm32 empty rel.plt names no stub test``() =
     (* The fixture is emptied by section index, so this pins both that the
        index still names .rel.plt and that the file it came from holds the
-       imports there are to lose. *)
+       stubs there are to lose. *)
     let sec = arm32EmptyRelPlt.TryFindSection ".rel.plt" |> Option.get
-    let full = (arm32File :> IBinFile).ImportTable.Value.Imports
-    let emptied = (arm32EmptyRelPlt :> IBinFile).ImportTable.Value.Imports
+    let full = getStubEntries arm32File
+    let emptied = getStubEntries arm32EmptyRelPlt
     Assert.AreEqual<uint64>(0UL, sec.SecSize)
-    Assert.AreEqual<int>(4, full.Length)
-    Assert.AreEqual<int>(0, emptied.Length)
+    Assert.AreEqual<int>(4, Seq.length full)
+    Assert.AreEqual<int>(0, Seq.length emptied)
 
   [<TestMethod>]
   member _.``[ELF] x64 reloc undefined internal function test``() =

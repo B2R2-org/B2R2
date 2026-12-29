@@ -25,6 +25,7 @@
 namespace B2R2.RearEnd.BinExplore.GUI
 
 open System
+open System.Collections.Generic
 open System.Globalization
 open B2R2
 open B2R2.FrontEnd.BinLifter
@@ -67,16 +68,17 @@ module CrossReferenceItem =
   /// Merges the data references among the given ones whose ends, which the
   /// given function returns, are the same, each with the mark of how they
   /// access the memory. A call or a jump stays on its own, without a mark,
-  /// before them.
+  /// before them. One that goes through a slot, as that of an import does,
+  /// reads the slot to do so, and the read is left out as a part of it.
   let private merge endOf (xrefs: CrossReference[]) =
-    let controls =
-      xrefs |> Array.filter isControl |> Array.map (fun xref -> xref, None)
+    let controls = Array.filter isControl xrefs
+    let controlEnds = controls |> Array.map endOf |> HashSet
     let accesses =
       xrefs
-      |> Array.filter (isControl >> not)
+      |> Array.filter (fun xref -> not (controlEnds.Contains(endOf xref)))
       |> Array.groupBy endOf
       |> Array.map (fun (_, group) -> group[0], Some(accessMark group))
-    Array.append controls accesses
+    Array.append (controls |> Array.map (fun xref -> xref, None)) accesses
 
   let private sourceOf (xref: CrossReference) = xref.Source
 
@@ -142,18 +144,26 @@ module CrossReferenceItem =
     | None ->
       [], 0
 
-  /// Lists all the references to the given address that have come so far,
-  /// each as where its instruction is, along with how it accesses the memory
-  /// if it reads or writes, and the reference itself.
-  let listAllTo (functions: Map<Addr, FunctionItem>) state (addr: Addr) =
+  /// Lists all the references to any of the given addresses, all of which
+  /// stand for the same thing, that have come so far, each as where its
+  /// instruction is, along with how it accesses the memory if it reads or
+  /// writes, and the reference itself.
+  let listAllToAny (functions: Map<Addr, FunctionItem>) state addrs =
     let nameOf addr = Map.tryFind addr functions |> Option.map (fun f -> f.Name)
     let locate (xref, mark) =
       match mark with
       | Some mark -> $"{labelWith nameOf xref} {mark}", xref
       | None -> labelWith nameOf xref, xref
     match CrossReferenceState.tryGetCrossReferences state with
-    | Some xrefs -> merge sourceOf (xrefs.To(addr)) |> Array.map locate
-    | None -> [||]
+    | Some xrefs ->
+      addrs |> Array.collect xrefs.To |> merge sourceOf |> Array.map locate
+    | None ->
+      [||]
+
+  /// Lists all the references to the given address that have come so far, as
+  /// listAllToAny does.
+  let listAllTo functions state (addr: Addr) =
+    listAllToAny functions state [| addr |]
 
   let [<Literal>] private MaxCommentReferences = 3
 
@@ -252,14 +262,40 @@ module CrossReferenceItem =
     | Some xref -> Some xref
     | None -> Array.tryHead from
 
+  /// Returns the address that the references to the given word are to, in the
+  /// line of the given address: where the word leads, if anywhere, or the
+  /// address of the line if the word is that, or the value that it spells if
+  /// something refers there, or else what the instruction refers to. Without
+  /// any of them, it is the value, or else the address of the line.
+  let referredAddress state (word: AsmWord) link addr =
+    let xrefs = CrossReferenceState.tryGetCrossReferences state
+    let isReferred target =
+      xrefs |> Option.exists (fun xrefs -> xrefs.To(target).Length > 0)
+    let primary =
+      xrefs
+      |> Option.bind (fun xrefs -> tryPrimaryReference xrefs addr)
+      |> Option.map (fun xref -> xref.Target)
+    match link, word.AsmWordKind with
+    | Some target, _ ->
+      target
+    | None, AsmWordKind.Address ->
+      addr
+    | None, AsmWordKind.Value ->
+      let value = SearchResult.tryParseHexAddress word.AsmWordValue
+      Option.filter isReferred value
+      |> Option.orElse primary
+      |> Option.orElse value
+      |> Option.defaultValue addr
+    | None, _ ->
+      Option.defaultValue addr primary
+
   /// Returns where a double click on the given address goes: where its
   /// instruction refers, or else back to the one reference to it, if that is
   /// the only one.
   let tryDefaultDestination (xrefs: CrossReferences) addr =
-    match tryPrimaryReference xrefs addr, xrefs.To(addr) with
-    | Some xref, _ -> Some xref.Target
-    | None, [| xref |] -> Some xref.Source
-    | None, _ -> None
+    match tryPrimaryReference xrefs addr with
+    | Some xref -> Some xref.Target
+    | None -> trySoleSource xrefs addr
 
   let private tryParseHex (text: string) =
     let style = NumberStyles.HexNumber

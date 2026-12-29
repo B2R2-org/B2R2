@@ -35,7 +35,9 @@ type BinaryModel =
     FunctionNames: Map<Addr, string>
     FunctionFilter: string
     Sections: SectionItem list
-    ExpandedSections: Set<Addr>
+    /// The indices of the sections whose details are shown.
+    ExpandedSections: Set<int>
+    ImportList: ImportListState
     WorkspacePanel: WorkspacePanel
     LinearDocument: LinearDocument option
     LinearViewState: LinearViewState option
@@ -78,6 +80,7 @@ module BinaryModel =
       FunctionFilter = ""
       Sections = []
       ExpandedSections = Set.empty
+      ImportList = ImportListState.empty
       WorkspacePanel = FunctionPanel
       LinearDocument = None
       LinearViewState = None

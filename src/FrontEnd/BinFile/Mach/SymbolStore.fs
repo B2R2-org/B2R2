@@ -258,16 +258,22 @@ module internal SymbolStore =
   let private inAddrOrder (map: SlotMap) =
     map |> Seq.sortBy (fun (KeyValue(addr, _)) -> addr)
 
+  /// Makes an import of each pointer that a stub jumps through, and of each
+  /// that no stub does but that holds the address of a symbol from elsewhere,
+  /// which code reads on its own.
   let private createImports stubs ptrtbls =
     let nameMap = buildStubNameMap stubs
     [| for KeyValue(addr, symbol) in inAddrOrder ptrtbls do
-         match nameMap.TryGetValue symbol.SymName with
-         | true, stubAddr ->
+         let stubAddr =
+           match nameMap.TryGetValue symbol.SymName with
+           | true, stubAddr -> Some stubAddr
+           | false, _ -> None
+         if stubAddr.IsSome || not (Symbol.IsDefined symbol) then
            { Name = symbol.SymName
              LibraryName = getSymbolLibName symbol
-             TrampolineAddress = Some stubAddr
+             TrampolineAddress = stubAddr
              TableAddress = addr }
-         | false, _ ->
+         else
            () |]
 
   let private buildSymbolMap (stubs: SlotMap) (ptrtbls: SlotMap) staticsymbs =

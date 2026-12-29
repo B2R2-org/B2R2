@@ -25,22 +25,43 @@
 namespace B2R2.RearEnd.BinExplore.GUI
 
 open B2R2
+open B2R2.RearEnd.BinExplore
 
-/// Represents the places that the user left by following references in the
-/// views of a binary, which going back returns to, and those that going back
-/// left, which going forward returns to, the latest of each first.
+/// Represents the places that the user left by going elsewhere in the views of
+/// a binary, which going back returns to, and those that going back left,
+/// which going forward returns to, the latest of each first.
 type NavigationHistory =
   { Back: NavigationPlace list
     Forward: NavigationPlace list }
 
 /// Represents a place in the views of a binary.
 and NavigationPlace =
-  /// The CFG of the function at the given entry, at the instruction at the
-  /// given address.
-  | CFGPlace of entry: Addr * addr: Addr
+  /// The CFG of the function at the given entry, at the given spot of it.
+  | CFGPlace of entry: Addr * spot: CFGSpot
   /// The linear view, with the item at the given index at its top and the
   /// given token selected, if any.
   | LinearPlace of topIndex: int * selection: LinearSelection option
+  /// The hexdump, with the given byte in its top row, the given bytes
+  /// selected, if any, and the given ones marked, as where a jump landed.
+  | HexdumpPlace of
+    topByte: int64 * selection: HexSelection option * marks: HexSpanStyle list
+
+/// Represents where the view of a CFG is.
+and CFGSpot =
+  { /// The address of the instruction that is selected, if any.
+    SelectedAddress: Addr option
+    /// The point of the graph at the center of the view, along with the kind
+    /// of the CFG, as each kind has a graph of its own. The spot is where the
+    /// selected instruction is if this is None.
+    Center: (CFGKind * float * float) option }
+
+[<RequireQualifiedAccess>]
+module CFGSpot =
+  /// The spot of a CFG that opens where it starts.
+  let start = { SelectedAddress = None; Center = None }
+
+  /// Returns the spot of the instruction at the given address.
+  let ofAddress addr = { SelectedAddress = Some addr; Center = None }
 
 [<RequireQualifiedAccess>]
 module NavigationHistory =
@@ -49,8 +70,8 @@ module NavigationHistory =
   /// The history of a binary whose views have yet to go anywhere.
   let empty = { Back = []; Forward = [] }
 
-  /// Records the given place, which the user leaves by following a reference,
-  /// so that going back returns there. What going back left is forgotten.
+  /// Records the given place, which the user leaves by going elsewhere, so that
+  /// going back returns there. What going back left is forgotten.
   let record place history =
     match history.Back with
     | last :: _ when last = place ->

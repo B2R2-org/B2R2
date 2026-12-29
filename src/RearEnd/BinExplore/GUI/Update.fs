@@ -44,6 +44,19 @@ let private dispatchOnUi dispatch msg =
 
 let private cmdOfSub sub: Cmd<Message> = [ sub ]
 
+/// How many seconds the status bar shows a message.
+let [<Literal>] private StatusMessageSeconds = 5.0
+
+/// Shows the given message in the status bar for a while, after which the bar
+/// goes back to the information of the loaded binary.
+let private tellStatus (model: Model) message =
+  let status = { MessageID = Guid.NewGuid(); Message = message }
+  let expireLater dispatch =
+    let expire () = dispatch (ExpireStatusMsg status.MessageID)
+    let duration = TimeSpan.FromSeconds StatusMessageSeconds
+    DispatcherTimer.RunOnce(expire, duration) |> ignore
+  { model with StatusMessage = Some status }, cmdOfSub expireLater
+
 let private getBinarySource (arbiter: Arbiter<_, _>) (model: Model) =
   match model.SelectedBinaryID with
   | Some id ->
@@ -367,8 +380,30 @@ let private watchCrossReferencesCmd id (job: CrossReferenceJob) =
         report (CrossReferenceState.Failed e.Message)
     }))
 
+/// Gives each import of the given binary the references to it that have come
+/// so far, in the order of the instructions that make them.
+let private referToImports (binary: BinaryModel) =
+  let state = binary.CrossReferences
+  let referencesOf item =
+    ImportItem.addresses item
+    |> CrossReferenceItem.listAllToAny binary.FunctionsByAddress state
+    |> Array.sortBy (fun (_, xref) -> xref.Source)
+  let imports = binary.ImportList
+  { binary with
+      ImportList = ImportListState.withReferences referencesOf state imports }
+
+(* Only the count of the functions done differs between two states that come one
+   after the other in the middle of the collection. *)
 let private setCrossReferenceState id state model =
-  Model.mapBinary id (fun b -> { b with CrossReferences = state }) model
+  let set (binary: BinaryModel) =
+    let last = binary.CrossReferences
+    let binary = { binary with CrossReferences = state }
+    match last, state with
+    | CrossReferenceState.CallsReady(last, _, _),
+      CrossReferenceState.CallsReady(xrefs, _, _)
+      when Object.ReferenceEquals(last, xrefs) -> binary
+    | _ -> referToImports binary
+  Model.mapBinary id set model
 
 /// Starts collecting the cross references of the given binary in the
 /// background, unless it already has.
@@ -585,8 +620,6 @@ let private buildLoadedBinaryModel source model info =
       match API.getFunctions source false with
       | Ok fns -> fns |> Array.map (fun fn -> fn.EntryPoint, fn.Name)
       | Error _ -> [||]
-    let sections =
-      secs |> ImmutableArray.map SectionItem.make |> List.ofArray
     let numDigits = (file.ISA.WordSize |> WordSize.toByteWidth) * 2
     let fontSize = model.Theme.Font.Monospace.FontSize
     let hexdump =
@@ -596,7 +629,8 @@ let private buildLoadedBinaryModel source model info =
     let functionItems =
       fns |> Array.map (FunctionItem.ofFunction file) |> List.ofArray
     { BinaryModel.withFunctions functionItems externalNames binary with
-        Sections = sections
+        Sections = SectionItem.ofSections secs
+        ImportList = ImportListState.create (ImportItem.ofFile file)
         Hexdump = Some hexdump
         StatusBarState = FileLoaded(info.Target.Path, formatOf info file) }
   | Error reason, _, _
@@ -1333,21 +1367,64 @@ let linearAnalysisCompleted arbiter model request doc state =
   | _ ->
     model, Cmd.none
 
-/// Opens the shared linear view at the given address, which waits for the
-/// document if it has yet to come.
+/// Opens the shared linear view at the given file offset, which waits for the
+/// document if it has yet to come. Whatever the status bar tells, such as
+/// that an address before this one had no bytes to show, is over by then.
+let private openLinearViewAtOffset arbiter (model: Model) offset =
+  let model = { model with StatusMessage = None }
+  let model, cmd = openLinearViewTab arbiter model
+  match model.LinearDocument with
+  | Some _ ->
+    let model, _ = setTopFileOffset arbiter model offset
+    selectLinearRowAt offset model, cmd
+  | None ->
+    setLinearFocusOffset (Some offset) model, cmd
+
+/// Opens the shared linear view at the given address.
 let openLinearViewAt arbiter (model: Model) addr =
   match tryGetFileOffsetOfAddr (getBinarySource arbiter model) addr with
   | Some offset ->
-    let model, cmd = openLinearViewTab arbiter model
-    match model.LinearDocument with
-    | Some _ ->
-      let model, _ = setTopFileOffset arbiter model offset
-      selectLinearRowAt offset model, cmd
-    | None ->
-      setLinearFocusOffset (Some offset) model, cmd
+    openLinearViewAtOffset arbiter model offset
   | None ->
-    let message = noBytesMessage (getBinarySource arbiter model) addr
-    { model with StatusMessage = Some message }, Cmd.none
+    noBytesMessage (getBinarySource arbiter model) addr |> tellStatus model
+
+/// Scrolls the linear view to the header of the given section, which starts at
+/// the given file offset. Nothing is selected if the section has no bytes, as
+/// those after its header are of another one.
+let private scrollToSectionHeader (section: SectionItem) offset model =
+  let scroll doc (state: LinearViewState) =
+    let state =
+      match LinearDocument.tryFindSectionHeader doc section offset with
+      | Some index ->
+        { state with ScrollOffsetY = LinearViewState.itemTop state index }
+        |> clampLinearScrollState
+      | None ->
+        state
+    if section.Section.FileSize > 0UL then state
+    else { state with TokenSelection = None }
+  Model.mapSelectedBinary (fun binary ->
+    { binary with
+        LinearViewState =
+          Option.map2 scroll binary.LinearDocument binary.LinearViewState
+          |> Option.orElse binary.LinearViewState }) model
+
+/// Opens the shared linear view at the header of the given section. Where the
+/// section is in the file tells that, as one that is not loaded, such as a
+/// symbol table, has no address. The status bar tells if it has no bytes.
+let openLinearViewAtSection arbiter (model: Model) (section: SectionItem) =
+  let model, cmd =
+    match LinearDocument.tryHeaderOffset model.Sections section with
+    | Some offset ->
+      let model, cmd = openLinearViewAtOffset arbiter model (int64 offset)
+      scrollToSectionHeader section offset model, cmd
+    | None ->
+      model, Cmd.none
+  if section.Section.FileSize > 0UL then
+    model, cmd
+  else
+    let message = $"{section.Name} has no bytes in the file."
+    let model, statusCmd = tellStatus model message
+    model, Cmd.batch [ cmd; statusCmd ]
 
 let updateHexdump arbiter (model: Model) msg =
   match msg with
@@ -1906,9 +1983,9 @@ let private jumpMessageOf target =
     HexdumpPaneMsg(JumpToRange(byteIndex, length))
 
 /// Goes to the given search result, which later steps go on from, and closes
-/// the list of results.
+/// the list of results. Going back returns from there.
 let goToSearchResult update (model: Model) target =
-  let model, cmd = update (jumpMessageOf target) model
+  let model, cmd = update (Navigate(jumpMessageOf target)) model
   let search =
     { model.SearchBox with
         IsOpen = false
@@ -1990,11 +2067,13 @@ let stepSearch update (model: Model) forward =
     match tryFindSearchStep model search forward with
     | Some(result, wrapped) ->
       let model, cmd = goToSearchResult update model result.Target
-      let message = if wrapped then Some(wrapMessage forward) else None
-      { model with StatusMessage = message }, cmd
+      if wrapped then
+        let model, statusCmd = tellStatus model (wrapMessage forward)
+        model, Cmd.batch [ cmd; statusCmd ]
+      else
+        { model with StatusMessage = None }, cmd
     | None ->
-      let message = $"No match for \"{search.Query.Trim()}\""
-      { model with StatusMessage = Some message }, Cmd.none
+      tellStatus model $"No match for \"{search.Query.Trim()}\""
 
 let closeSearch (model: Model) =
   let search = { model.SearchBox with IsOpen = false; SelectedIndex = -1 }
@@ -2003,14 +2082,30 @@ let closeSearch (model: Model) =
 let clearSearch (model: Model) =
   { model with SearchBox = SearchState.empty }, Cmd.none
 
-let toggleSection model address =
+let toggleSection model index =
   let toggle expanded =
-    if Set.contains address expanded then Set.remove address expanded
-    else Set.add address expanded
+    if Set.contains index expanded then Set.remove index expanded
+    else Set.add index expanded
   let model =
     Model.mapSelectedBinary
       (fun b -> { b with ExpandedSections = toggle b.ExpandedSections }) model
   model, Cmd.none
+
+let private mapImportList update model =
+  let mapOf (binary: BinaryModel) =
+    { binary with ImportList = update binary.ImportList }
+  Model.mapSelectedBinary mapOf model, Cmd.none
+
+/// Shows only the imports whose names or libraries contain the given text.
+let setImportFilter model text =
+  mapImportList (ImportListState.filter text) model
+
+/// Selects the given row of the list of imports.
+let selectImportRow model row = mapImportList (ImportListState.select row) model
+
+/// Opens the library or the import of the given row, or closes it if it is
+/// open.
+let toggleImportRow model row = mapImportList (ImportListState.toggle row) model
 
 let selectWorkspacePanel model panel =
   let model =
@@ -2078,10 +2173,17 @@ let private updateCFGViewState target update =
   | _ ->
     target
 
-let private clampPanToGraphBounds panX panY viewState (model: Model) =
+/// Returns the point of the graph that is at the center of the view when it is
+/// panned by the given offsets.
+let private cameraCenterOf panX panY viewState (model: Model) =
   let viewportWidth, viewportHeight = model.ContentViewportSize
   let cameraCenterX = (viewportWidth / 2.0 - panX) / viewState.Zoom
   let cameraCenterY = (viewportHeight / 2.0 - panY) / viewState.Zoom
+  cameraCenterX, cameraCenterY
+
+let private clampPanToGraphBounds panX panY viewState (model: Model) =
+  let viewportWidth, viewportHeight = model.ContentViewportSize
+  let cameraCenterX, cameraCenterY = cameraCenterOf panX panY viewState model
   let clampedCenterX =
     max viewState.GraphMinX (min viewState.GraphMaxX cameraCenterX)
   let clampedCenterY =
@@ -2126,28 +2228,44 @@ let private focusCFGLine model loaded nodeID line viewState =
   let viewState = panCFGViewTo model gx (vData.Coordinate.Y + lineY) viewState
   { viewState with SelectedToken = Some token }
 
-/// Focuses the CFG of the given tab on the instruction at the given address,
-/// if the CFG has come and shows it.
-let private focusCFGTabAt model (tab: Tab) addr =
+/// Selects the instruction at the given address in the given CFG and pans the
+/// view to it, if the CFG shows it, or else leaves the view as it is.
+let private focusCFGAddress model loaded addr =
+  match tryFindCFGLineByAddr loaded addr with
+  | Some(nodeID, line) ->
+    focusCFGLine model loaded nodeID line loaded.ViewState
+  | None ->
+    loaded.ViewState
+
+/// Returns the view of the given CFG at the given spot. A center taken from a
+/// CFG of another kind is of another graph, so the view does not go there.
+let private viewCFGAt model loaded spot =
+  let viewState =
+    match spot.SelectedAddress with
+    | Some addr -> focusCFGAddress model loaded addr
+    | None -> { loaded.ViewState with SelectedToken = None }
+  match spot.Center with
+  | Some(kind, gx, gy) when kind = viewState.CFGKind ->
+    panCFGViewTo model gx gy viewState
+  | _ ->
+    viewState
+
+/// Focuses the CFG of the given tab on the given spot, if the CFG has come.
+let private focusCFGTabAt model (tab: Tab) spot =
   match tab.Content with
   | CFGContent(fn, Loaded loaded) ->
-    match tryFindCFGLineByAddr loaded addr with
-    | Some(nodeID, line) ->
-      let viewState = focusCFGLine model loaded nodeID line loaded.ViewState
-      let loaded = { loaded with ViewState = viewState }
-      { tab with Content = CFGContent(fn, Loaded loaded) }
-    | None ->
-      tab
+    let loaded = { loaded with ViewState = viewCFGAt model loaded spot }
+    { tab with Content = CFGContent(fn, Loaded loaded) }
   | _ ->
     tab
 
-/// Focuses the given tab, whose CFG has just come, on the address that a
-/// request left for it, if any.
+/// Focuses the given tab, whose CFG has just come, on the spot that a request
+/// left for it, if any.
 let private takeCFGFocusRequest context (tab: Tab) (model: Model) =
   match Map.tryFind tab.ID model.CFGFocusRequests with
-  | Some addr ->
+  | Some spot ->
     let requests = Map.remove tab.ID model.CFGFocusRequests
-    focusCFGTabAt context tab addr, { model with CFGFocusRequests = requests }
+    focusCFGTabAt context tab spot, { model with CFGFocusRequests = requests }
   | None ->
     tab, model
 
@@ -2285,42 +2403,72 @@ let jumpCFGPan (model: Model) gx gy =
 let jumpCFGPanToAddr (model: Model) addr =
   match model.ActiveTab with
   | Some({ Content = CFGContent(_, Loaded _) } as tab) ->
-    replaceTabReferences model (focusCFGTabAt model tab addr), Cmd.none
+    let tab = focusCFGTabAt model tab (CFGSpot.ofAddress addr)
+    replaceTabReferences model tab, Cmd.none
   | _ ->
     model, Cmd.none
 
-/// Opens the CFG of the given function, focused on the instruction at the
-/// given address, which waits for the CFG if it has yet to come.
-let openCFGTabAt arbiter (model: Model) fnItem addr =
+/// Opens the CFG of the given function, focused on the given spot, which waits
+/// for the CFG if it has yet to come.
+let private openCFGTabAtSpot arbiter (model: Model) fnItem spot =
   let model, cmd = openCFGTab arbiter model fnItem
   match model.ActiveTab with
   | Some({ Content = CFGContent(_, Loaded _) } as tab) ->
-    replaceTabReferences model (focusCFGTabAt model tab addr)
+    replaceTabReferences model (focusCFGTabAt model tab spot)
     |> syncOffsetSnapshotWithActiveTab arbiter
     |> syncViewsWithActiveCFGIfEnabled arbiter, cmd
   | Some tab ->
-    let requests = Map.add tab.ID addr model.CFGFocusRequests
+    let requests = Map.add tab.ID spot model.CFGFocusRequests
     { model with CFGFocusRequests = requests }, cmd
   | None ->
     model, cmd
 
-/// Returns the place that the focused tab shows, if it is a CFG or the linear
-/// view: the instruction selected in the CFG, or else its entry, or the item
-/// at the top of the linear view along with its selected token.
-let private tryCurrentPlace (model: Model) =
-  match model.ActiveTab, model.LinearViewState with
-  | Some { Content = CFGContent(fn, Loaded loaded) }, _ ->
-    let addr =
-      loaded.ViewState.SelectedToken
+/// Opens the CFG of the given function, focused on the instruction at the
+/// given address, which waits for the CFG if it has yet to come.
+let openCFGTabAt arbiter model fnItem addr =
+  openCFGTabAtSpot arbiter model fnItem (CFGSpot.ofAddress addr)
+
+let private spotOfLoadedCFG model loaded =
+  let view = loaded.ViewState
+  let gx, gy = cameraCenterOf view.PanX view.PanY view model
+  { SelectedAddress =
+      view.SelectedToken
       |> Option.bind (fun token -> token.Range)
       |> Option.map (fun range -> range.Min)
-      |> Option.defaultValue fn.Address
-    Some(CFGPlace(fn.Address, addr))
-  | Some { Content = CFGContent(fn, _) }, _ ->
-    Some(CFGPlace(fn.Address, fn.Address))
-  | Some { Content = LinearContent }, Some state ->
+    Center = Some(view.CFGKind, gx, gy) }
+
+/// Returns the place that the linear view shows. It is the top of the view
+/// before its document comes, unless the view then goes to an offset that a
+/// request left for it.
+let private tryLinearPlace (model: Model) =
+  match model.LinearViewState, model.SelectedBinary with
+  | Some state, _ ->
     let top, _ = LinearViewState.findVisibleRange 0.0 state
     Some(LinearPlace(top, state.TokenSelection))
+  | None, Some { LinearFocusOffset = None } ->
+    Some(LinearPlace(0, None))
+  | _ ->
+    None
+
+let private hexdumpPlaceOf (hexdump: HexdumpState) =
+  let view = hexdump.View
+  let topByte = view.ScrollRow * int64 (max 1 view.BytesPerRow)
+  HexdumpPlace(topByte, hexdump.Selection, hexdump.HighlightSpans)
+
+/// Returns the place that the focused tab shows, if it is a view that going
+/// back returns to. A CFG that has yet to come is at the spot that it is to
+/// open at.
+let private tryCurrentPlace (model: Model) =
+  match model.ActiveTab with
+  | Some { Content = CFGContent(fn, Loaded loaded) } ->
+    Some(CFGPlace(fn.Address, spotOfLoadedCFG model loaded))
+  | Some { ID = id; Content = CFGContent(fn, _) } ->
+    let spot = Map.tryFind id model.CFGFocusRequests
+    Some(CFGPlace(fn.Address, Option.defaultValue CFGSpot.start spot))
+  | Some { Content = LinearContent } ->
+    tryLinearPlace model
+  | Some { Content = HexContent } ->
+    Option.map hexdumpPlaceOf model.Hexdump
   | _ ->
     None
 
@@ -2328,25 +2476,43 @@ let private mapHistory update (model: Model) =
   Model.mapSelectedBinary (fun binary ->
     { binary with History = update binary.History }) model
 
-/// Goes where the given message goes, along the given update, as following a
-/// reference does, and records the place that it leaves, unless it goes
-/// nowhere.
+/// Goes where the given message goes, along the given update, and records the
+/// place that it leaves, unless it goes nowhere. Each binary has a history of
+/// its own, so going to another binary records nothing.
 let navigate update (model: Model) message =
   let before = tryCurrentPlace model
   let updated, cmd = update message model
   match before with
-  | Some place when tryCurrentPlace updated <> before ->
+  | Some place when updated.SelectedBinaryID = model.SelectedBinaryID
+                    && tryCurrentPlace updated <> before ->
     mapHistory (NavigationHistory.record place) updated, cmd
   | _ ->
     updated, cmd
 
+/// Opens the hexdump with the given byte in its top row, and the given bytes
+/// selected and marked. The linear view follows, as it does when the hexdump
+/// jumps.
+let private openHexdumpTabAt arbiter model topByte selection marks =
+  let model, cmd = openHexdumpTab arbiter model
+  let model = syncLinearWithByte model (int topByte)
+  updateHexdumpState arbiter model (fun hexdump ->
+    let view = hexdump.View
+    let row = topByte / int64 (max 1 view.BytesPerRow)
+    let offsetY = float row * max view.RowHeight 1.0
+    let hexdump =
+      { hexdump with Selection = selection; HighlightSpans = marks }
+    syncHexScrollOffset hexdump offsetY NoScrollGuard
+    |> prepareHexdumpViewForActivation), cmd
+
 /// Goes to the given place, as going back or forward does.
 let private goTo arbiter (model: Model) place =
   match place with
-  | CFGPlace(entry, addr) ->
+  | CFGPlace(entry, spot) ->
     match Map.tryFind entry model.FunctionsByAddress with
-    | Some fn -> openCFGTabAt arbiter model fn addr
+    | Some fn -> openCFGTabAtSpot arbiter model fn spot
     | None -> model, Cmd.none
+  | HexdumpPlace(topByte, selection, marks) ->
+    openHexdumpTabAt arbiter model topByte selection marks
   | LinearPlace(top, selection) ->
     let model, cmd = openLinearViewTab arbiter model
     let model =
@@ -2399,6 +2565,118 @@ let selectReferenceRow model index =
 /// Closes the list of references.
 let closeReferenceList (model: Model) =
   { model with ReferenceList = None }, Cmd.none
+
+/// Returns the tab in focus, if it shows the selected binary.
+let private tryFocusedTab (model: Model) =
+  model.ActiveTab
+  |> Option.filter (fun tab -> Some tab.BinaryID = model.SelectedBinaryID)
+
+/// Checks whether a window over the views takes the keys, which are then not
+/// for the views under it.
+let private isUnderWindow (model: Model) =
+  model.ReferenceList.IsSome || model.GoTo.IsSome
+
+/// Follows what the token selected in the focused view refers to, along the
+/// given update, as a double click on it does. The given function returns the
+/// provider of the context of the tokens of a binary.
+let followSelection providerOf update (model: Model) =
+  if isUnderWindow model then
+    model, Cmd.none
+  else
+    let message =
+      match tryFocusedTab model with
+      | Some { BinaryID = id; Content = CFGContent(_, Loaded loaded) } ->
+        CFGContent.tryFollowSelection (providerOf id) model loaded
+      | Some { Content = LinearContent } ->
+        LinearContent.tryFollowSelection model
+      | _ ->
+        None
+    match message with
+    | Some message -> update message { model with StatusMessage = None }
+    | None -> tellStatus model "Nothing is selected that refers anywhere."
+
+let private tryReferredAddress (model: Model) =
+  match tryFocusedTab model with
+  | Some { Content = CFGContent(_, Loaded loaded) } ->
+    Some(CFGContent.referredAddress model loaded)
+  | Some { Content = CFGContent(fn, _) } ->
+    Some fn.Address
+  | Some { Content = LinearContent } ->
+    LinearContent.tryReferredAddress model
+  | _ ->
+    None
+
+let private listReferencesTo (model: Model) addr =
+  let name = TokenMenu.functionName model addr
+  let state = model.CrossReferences
+  if Array.isEmpty (CrossReferenceItem.listAllTo Map.empty state addr) then
+    CrossReferenceItem.progressNote state
+    |> Option.defaultValue $"No references to {name}."
+    |> tellStatus model
+  else
+    let model = { model with StatusMessage = None }
+    openReferenceList model $"References to {name}" addr
+
+/// Opens the list of the references to what the token selected in the focused
+/// view stands for, or to the function of a CFG in which nothing is selected.
+/// The status bar tells if there is none to list.
+let listSelectionReferences (model: Model) =
+  if isUnderWindow model then
+    model, Cmd.none
+  else
+    match tryReferredAddress model with
+    | Some addr -> listReferencesTo model addr
+    | None -> tellStatus model "Select an address to list its references."
+
+/// Opens the window that goes to what the user types, in place of the list of
+/// references, if a binary is there to go around in.
+let openGoTo (model: Model) =
+  match model.SelectedBinary, model.GoTo with
+  | Some _, None ->
+    { model with ReferenceList = None; GoTo = Some GoToState.empty }, Cmd.none
+  | _ ->
+    model, Cmd.none
+
+/// Looks the given text up for the window that goes to it, if it is open.
+let setGoToText arbiter (model: Model) text =
+  match model.GoTo with
+  | Some state when state.Typed <> text ->
+    let isMapped addr =
+      match API.getFile (getBinarySource arbiter model) with
+      | Ok file -> file.IsValidAddr addr
+      | Error _ -> false
+    let state = GoToState.ofText model.FunctionNames isMapped text
+    { model with GoTo = Some state }, Cmd.none
+  | _ ->
+    model, Cmd.none
+
+/// Picks the choice at the given index in the window that goes to it.
+let pickGoToChoice (model: Model) index =
+  { model with GoTo = Option.map (GoToState.pick index) model.GoTo }, Cmd.none
+
+/// Closes the window that goes to what the user types.
+let closeGoTo (model: Model) = { model with GoTo = None }, Cmd.none
+
+let private messageToAddress arbiter providerOf (model: Model) addr =
+  match tryFocusedTab model with
+  | Some { BinaryID = id; Content = CFGContent(fn, Loaded _) } ->
+    CFGContent.goToAddress (providerOf id) model fn.Address addr
+  | Some { Content = CFGContent _ } ->
+    CFGContent.goToFunction model addr
+  | Some { Content = HexContent } ->
+    match tryGetFileOffsetOfAddr (getBinarySource arbiter model) addr with
+    | Some offset -> Navigate(HexdumpPaneMsg(JumpToRange(offset, 1L)))
+    | None -> Navigate(OpenLinearViewAt addr)
+  | _ ->
+    Navigate(OpenLinearViewAt addr)
+
+/// Goes to the given address, along the given update, and closes the window
+/// that goes there. The view in focus shows it, unless it is a CFG and no
+/// function starts there, nor has it. The given function returns the provider
+/// of the context of the tokens of a binary.
+let goToAddress arbiter providerOf update (model: Model) addr =
+  let model = { model with GoTo = None; StatusMessage = None }
+  update (messageToAddress arbiter providerOf model addr) model
 
 /// Goes back to the place that the last navigation left.
 let goBack arbiter model = travel arbiter NavigationHistory.tryBack model
@@ -2710,11 +2988,17 @@ let updateCFG arbiter (model: Model) msg =
   | ChangeKind kind -> changeCFGKind arbiter model kind
   | ToggleMinimap(tabID, activate) -> toggleMinimap model tabID activate
 
-let updateStatusMsg (model: Model) msg =
-  { model with StatusMessage = Some msg }, Cmd.none
+let updateStatusMsg model msg = tellStatus model msg
 
 let clearStatusMsg (model: Model) =
   { model with StatusMessage = None }, Cmd.none
+
+/// Drops the status message of the given identity, whose time is up. Another
+/// one that has taken its place stays until its own time is up.
+let expireStatusMsg (model: Model) messageID =
+  match model.StatusMessage with
+  | Some status when status.MessageID = messageID -> clearStatusMsg model
+  | _ -> model, Cmd.none
 
 let updateStatusOffsetCtx (model: Model) sOff eOff sections =
   let selection = Some(mkOffsetRangeInfo sOff eOff sections)

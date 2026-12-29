@@ -27,17 +27,18 @@ namespace B2R2.FrontEnd.BinFile
 open B2R2
 
 /// Represents an imported symbol resolved through dynamic linking, e.g., a
-/// PLT/GOT pair in ELF, an IAT entry in PE, a stub/pointer pair in Mach-O, or
-/// an imported entry in Wasm.
+/// PLT/GOT pair or a lone GOT slot in ELF, an IAT entry in PE, a stub/pointer
+/// pair in Mach-O, or an imported entry in Wasm.
 type BinImport =
   { /// Name of the imported symbol, which can be a function or a data object.
     Name: string
     /// Name of the library (module) that provides the symbol. Empty when the
-    /// providing library is unknown.
+    /// providing library is unknown, as for an ELF symbol with no version.
     LibraryName: string
     /// Address of the trampoline/stub that jumps to the import, e.g., a PLT
-    /// entry or a Mach-O symbol stub. None for formats with no trampoline,
-    /// such as PE (IAT-only) and Wasm.
+    /// entry or a Mach-O symbol stub. None for an import that code reaches
+    /// through its slot alone, which is every import of a format with no
+    /// trampoline, such as PE (IAT-only) and Wasm.
     TrampolineAddress: Addr option
     /// Address of the slot that holds the resolved target address, e.g., a GOT
     /// slot, an IAT slot, or a Mach-O pointer-table entry.

@@ -29,10 +29,6 @@ open Avalonia.Controls
 open Avalonia.Input
 open Avalonia.Interactivity
 open Avalonia.Platform
-open B2R2
-open B2R2.BinIR
-open B2R2.FrontEnd.BinFile
-open B2R2.MiddleEnd.ControlFlowAnalysis
 open B2R2.RearEnd.BinExplore
 open B2R2.RearEnd.BinExplore.GUI.MVU
 
@@ -41,6 +37,8 @@ type MainWindow<'FnCtx, 'GlCtx>
   inherit Window()
 
   let host = HostControl()
+
+  let tokenContextProvider = TokenContextProvider.create arbiter
 
   let init () =
     Model.create theme recent
@@ -89,6 +87,8 @@ type MainWindow<'FnCtx, 'GlCtx>
       Update.openCFGTabAt arbiter model fnItem addr
     | OpenLinearViewAt addr ->
       Update.openLinearViewAt arbiter model addr
+    | OpenLinearViewAtSection section ->
+      Update.openLinearViewAtSection arbiter model section
     | Navigate message ->
       Update.navigate update model message
     | GoBack ->
@@ -103,6 +103,20 @@ type MainWindow<'FnCtx, 'GlCtx>
       Update.selectReferenceRow model index
     | CloseReferenceList ->
       Update.closeReferenceList model
+    | FollowSelection ->
+      Update.followSelection tokenContextProvider update model
+    | ListSelectionReferences ->
+      Update.listSelectionReferences model
+    | OpenGoTo ->
+      Update.openGoTo model
+    | SetGoToText text ->
+      Update.setGoToText arbiter model text
+    | PickGoToChoice index ->
+      Update.pickGoToChoice model index
+    | GoToAddress addr ->
+      Update.goToAddress arbiter tokenContextProvider update model addr
+    | CloseGoTo ->
+      Update.closeGoTo model
     | OpenHexdumpTab ->
       Update.openHexdumpTab arbiter model
     | OpenLinearViewTab ->
@@ -145,8 +159,14 @@ type MainWindow<'FnCtx, 'GlCtx>
       Update.updateFunctionFilter model text
     | SelectWorkspacePanel panel ->
       Update.selectWorkspacePanel model panel
-    | ToggleSection address ->
-      Update.toggleSection model address
+    | ToggleSection index ->
+      Update.toggleSection model index
+    | SetImportFilter text ->
+      Update.setImportFilter model text
+    | SelectImportRow row ->
+      Update.selectImportRow model row
+    | ToggleImportRow row ->
+      Update.toggleImportRow model row
     | SetSearchText(context, text) ->
       Update.setSearchText model context text
     | SelectSearchResult index ->
@@ -165,6 +185,8 @@ type MainWindow<'FnCtx, 'GlCtx>
       Update.updateStatusMsg model msg
     | ClearStatusMsg ->
       Update.clearStatusMsg model
+    | ExpireStatusMsg messageID ->
+      Update.expireStatusMsg model messageID
     | UpdateStatusOffsetCtx(sOff, eOff, sects) ->
       Update.updateStatusOffsetCtx model sOff eOff sects
     | ExitApplication ->
@@ -183,58 +205,6 @@ type MainWindow<'FnCtx, 'GlCtx>
       this.AddHandler(InputElement.KeyDownEvent, keyDown, tunnel)
       this.AddHandler(InputElement.PointerPressedEvent, pressed, tunnel)
     [ subscribe ]
-
-  let tokenContextProvider (binaryID: BinaryID) =
-    { new ITokenContextProvider with
-        member _.GetInstructionInfo addr =
-          match arbiter.GetBinaryBrew(binaryID) with
-          | Ok brew ->
-            let liftingUnit = brew.BinHandle.NewLiftingUnit()
-            let ins = liftingUnit.ParseInstruction addr
-            let stmts = liftingUnit.LiftInstruction ins
-            let facts = LowUIR.StaticValueFacts.ofStmts ins.Address stmts
-            let reads = facts.MemReadAddrs |> Array.map (fun a -> $"{a:X}")
-            let writes = facts.MemWriteAddrs |> Array.map (fun a -> $"{a:X}")
-            let defs =
-              facts.RegConstDefs
-              |> Array.map (fun (r, v) ->
-                let getRegName =
-                  brew.BinHandle.RegisterFactory.GetRegisterName r
-                getRegName, $"{v.ToValueString():X}")
-            {| Stmts = stmts |> Array.map PrettyPrinter.ToString
-               ReadAddrs = reads
-               WriteAddrs = writes
-               ConstDefs = defs
-               PCTargets = facts.PCDefs |}
-          | Error _ ->
-            {| Stmts = [||]
-               ReadAddrs = [||]
-               WriteAddrs = [||]
-               ConstDefs = [||]
-               PCTargets = [||] |}
-
-        member _.GetCallers funcAddr =
-          match arbiter.GetBinaryBrew(binaryID) with
-          | Ok brew -> brew.Functions[funcAddr].Callers |> Seq.toArray
-          | Error _ -> [||]
-
-        member _.IsAddressInFunction(fnAddr, queryAddr) =
-          match arbiter.GetBinaryBrew(binaryID) with
-          | Ok brew ->
-            brew.Functions[fnAddr].CFG.Vertices
-            |> Array.exists (fun v ->
-              not v.VData.Internals.IsAbstract &&
-              v.VData.Internals.Range.IsIncluding queryAddr)
-          | Error _ ->
-            false
-
-        member _.TryGetSectionName addr =
-          match arbiter.GetBinaryBrew(binaryID) with
-          | Ok brew ->
-            BinFileOps.tryFindSectionNameByAddr brew.BinHandle.File addr
-            |> Result.toOption
-          | Error _ ->
-            None }
 
   do
     base.Title <- "BinExplore"

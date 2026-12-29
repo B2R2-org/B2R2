@@ -32,10 +32,10 @@ type UpdateTests() =
   [<TestMethod>]
   member _.``A section toggled twice is folded again``() =
     let model = GUIModels.withBinary id
-    let opened, _ = Update.toggleSection model 0x1000UL
-    let closed, _ = Update.toggleSection opened 0x1000UL
-    Assert.AreEqual<Set<uint64>>(set [ 0x1000UL ], opened.ExpandedSections)
-    Assert.AreEqual<Set<uint64>>(Set.empty, closed.ExpandedSections)
+    let opened, _ = Update.toggleSection model 1
+    let closed, _ = Update.toggleSection opened 1
+    Assert.AreEqual<Set<int>>(set [ 1 ], opened.ExpandedSections)
+    Assert.AreEqual<Set<int>>(Set.empty, closed.ExpandedSections)
 
   [<TestMethod>]
   member _.``A search opens as text comes, and clearing it empties it``() =

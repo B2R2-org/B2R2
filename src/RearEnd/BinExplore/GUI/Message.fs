@@ -76,9 +76,12 @@ type Message =
   | OpenCFGTabAt of fn: FunctionItem * addr: Addr
   /// Message to open the shared linear view at the given address.
   | OpenLinearViewAt of addr: Addr
-  /// Message to go where the given message goes, as following a reference
-  /// does, remembering the place that it leaves so that going back returns
-  /// there.
+  /// Message to open the shared linear view at the start of the given section.
+  | OpenLinearViewAtSection of section: SectionItem
+  /// Message to go where the given message goes, remembering the place that it
+  /// leaves so that going back returns there. Whatever takes a view elsewhere
+  /// at once goes through this, while scrolling and dragging do not, nor do the
+  /// minimap of a CFG and the overview of the file, which scroll as well.
   | Navigate of Message
   /// Message to go back to the place that the last navigation left.
   | GoBack
@@ -95,6 +98,24 @@ type Message =
   | SelectReferenceRow of index: int
   /// Message to close the list of references.
   | CloseReferenceList
+  /// Message to follow what the token selected in the focused view refers to,
+  /// as a double click on it does.
+  | FollowSelection
+  /// Message to open the list of the references to what the token selected in
+  /// the focused view stands for.
+  | ListSelectionReferences
+  /// Message to open the window that goes to what the user types.
+  | OpenGoTo
+  /// Message to set the text typed in the window that goes to it.
+  | SetGoToText of text: string
+  /// Message to pick the choice at the given index in the window that goes to
+  /// what the user types.
+  | PickGoToChoice of index: int
+  /// Message to go to the given address in the focused view, closing the
+  /// window that goes to what the user types.
+  | GoToAddress of addr: Addr
+  /// Message to close the window that goes to what the user types.
+  | CloseGoTo
   /// Message to open the shared hexdump in a tab, or activate it if already
   /// open.
   | OpenHexdumpTab
@@ -143,8 +164,16 @@ type Message =
   | UpdateFunctionFilter of string
   /// Message to switch the visible workspace panel.
   | SelectWorkspacePanel of WorkspacePanel
-  /// Message to show or hide the details of the section at the address.
-  | ToggleSection of Addr
+  /// Message to show or hide the details of the section of the given index.
+  | ToggleSection of index: int
+  /// Message to show only the imports whose names or libraries contain the
+  /// given text.
+  | SetImportFilter of text: string
+  /// Message to select the given row of the list of imports.
+  | SelectImportRow of ImportRow
+  /// Message to open the library or the import of the given row, or to close it
+  /// if it is open.
+  | ToggleImportRow of ImportRow
   /// Message to search for the text that the user typed, in the given context.
   | SetSearchText of context: string * text: string
   /// Message to pick the search result at the index.
@@ -161,11 +190,14 @@ type Message =
   | ClearSearch
   /// Message to enable or disable CFG-to-views synchronization.
   | SetSyncEnabled of bool
-  /// Message to update the status message in the status bar.
+  /// Message to show the given status message in the status bar for a while.
   | UpdateStatusMsg of string
   /// Message to drop the current status message, restoring the status bar to
   /// the information of the loaded binary.
   | ClearStatusMsg
+  /// Message to drop the status message of the given identity, whose time is
+  /// up, unless another one has taken its place.
+  | ExpireStatusMsg of messageID: System.Guid
   /// Message to update the file offset context (range and section) shown in the
   /// status bar.
   | UpdateStatusOffsetCtx of sOff: uint32 * eOff: uint32 * sects: string list

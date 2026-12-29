@@ -36,3 +36,11 @@ and ThemeId = ThemeId of string
 and BuiltinTheme =
   | Dark
   | Light
+[<RequireQualifiedAccess>]
+module ThemeMode =
+  /// Returns the text that tells the given mode from any other, for the key of
+  /// a list whose items keep the colors that they were made with.
+  let viewKey = function
+    | Builtin Dark -> "builtin-dark"
+    | Builtin Light -> "builtin-light"
+    | Custom(ThemeId themeId) -> $"custom-{themeId}"

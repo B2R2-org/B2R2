@@ -40,5 +40,10 @@ module Helper =
 
   let getLinkageTableEntries (file: IBinFile) = BinFileOps.getImports file
 
+  /// Returns the imports that code calls through a stub, such as a PLT entry.
+  let getStubEntries (file: IBinFile) =
+    BinFileOps.getImports file
+    |> Seq.filter (fun entry -> entry.TrampolineAddress.IsSome)
+
   let assertExistenceOfPair pair pairSequence =
     Assert.AreEqual(true, Seq.exists ((=) pair) pairSequence)

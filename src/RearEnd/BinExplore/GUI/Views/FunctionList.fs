@@ -66,18 +66,18 @@ let private functionContextMenu model dispatch func =
     ContextMenu.viewItems [
       MenuItem.create [
         MenuItem.header "Open CFG"
-        MenuItem.onClick (fun _ -> dispatch (OpenCFGTab func))
+        MenuItem.onClick (fun _ -> dispatch (Navigate(OpenCFGTab func)))
       ]
       MenuItem.create [
         MenuItem.header "Pin CFG Tab"
-        MenuItem.onClick (fun _ -> dispatch (PinCFGTab func))
+        MenuItem.onClick (fun _ -> dispatch (Navigate(PinCFGTab func)))
       ]
     ]
   ]
 
 let private onFunctionPressed dispatch func (e: PointerPressedEventArgs) =
   let props = e.GetCurrentPoint(null).Properties
-  if props.IsLeftButtonPressed then dispatch (OpenCFGTab func)
+  if props.IsLeftButtonPressed then dispatch (Navigate(OpenCFGTab func))
   elif props.IsRightButtonPressed then e.Handled <- true
   else ()
 
@@ -140,7 +140,7 @@ let private listItemTemplate model dispatch =
 let private onSelectedItemChanged dispatch (item: obj) =
   if not (isNull item) then
     let func = item :?> FunctionItem
-    dispatch (OpenCFGTab func)
+    dispatch (Navigate(OpenCFGTab func))
   else
     ()
 
@@ -148,20 +148,16 @@ let onDoubleClick dispatch (e: TappedEventArgs) =
   match e.Source with
   | :? ContentPresenter as presenter ->
     let fn = presenter.Content :?> FunctionItem
-    dispatch (PinCFGTab fn)
+    dispatch (Navigate(PinCFGTab fn))
   | :? TextBlock as textBlock ->
     let fn = textBlock.DataContext :?> FunctionItem
-    dispatch (PinCFGTab fn)
+    dispatch (Navigate(PinCFGTab fn))
   | _ ->
     ()
 
 let private listBoxView model dispatch =
   let filteredFunctions = filterFunctions model
-  let themeViewKey =
-    match model.ThemeMode with
-    | Builtin Dark -> "builtin-dark"
-    | Builtin Light -> "builtin-light"
-    | Custom(ThemeId themeId) -> $"custom-{themeId}"
+  let themeViewKey = ThemeMode.viewKey model.ThemeMode
   let selectedFunction =
     match Model.tryGetFocusedActiveTab model with
     | Some { Content = CFGContent(func, _) } ->

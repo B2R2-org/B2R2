@@ -1209,60 +1209,116 @@ let private addressSubject doc addr =
     TokenMenu.FunctionEntry = entry
     TokenMenu.Link = None }
 
-/// Follows the cross reference of the given address that a double click
-/// takes, or opens the menu of the address, which lists them all, if there
-/// is no one to take.
-let private followReference provider model dispatch doc addr canvas =
-  let model: Model = model
-  match CrossReferenceState.tryGetCrossReferences model.CrossReferences with
-  | Some xrefs ->
-    match CrossReferenceItem.tryDefaultDestination xrefs addr with
-    | Some destination ->
-      dispatch (Navigate(OpenLinearViewAt destination))
-    | None when xrefs.To(addr).Length > 1 ->
-      let subject = addressSubject doc addr
-      openTokenMenu provider model dispatch subject canvas
-    | None ->
-      ()
-  | None ->
-    ()
+/// Represents where following a token leads: to an address, or to all the
+/// references to an address, if there is no one of them to take.
+type private Lead =
+  | ToPlace of Addr
+  | ToReferences of Addr
 
-/// Goes back to the one instruction that refers to the given address, or else
-/// opens the menu that lists all that refer there.
-let private followBack model dispatch addr canvas =
-  let model: Model = model
-  match CrossReferenceState.tryGetCrossReferences model.CrossReferences with
-  | Some xrefs ->
+/// Returns where following the given token, if any, of the row of the given
+/// address leads: where the token does, or back to what refers to the row if
+/// the token stands for that, or else along the cross reference of the row.
+let private tryLead (model: Model) addr (seg: LinearTextSegment option) =
+  match seg,
+        CrossReferenceState.tryGetCrossReferences model.CrossReferences with
+  | Some { Link = Some destination }, _ ->
+    Some(ToPlace destination)
+  | Some { ListsReferences = true }, Some xrefs ->
     match CrossReferenceItem.trySoleSource xrefs addr with
-    | Some source -> dispatch (Navigate(OpenLinearViewAt source))
-    | None -> openReferenceMenu model dispatch addr canvas
-  | None ->
-    ()
+    | Some source -> Some(ToPlace source)
+    | None -> Some(ToReferences addr)
+  | _, Some xrefs ->
+    match CrossReferenceItem.tryDefaultDestination xrefs addr with
+    | Some destination -> Some(ToPlace destination)
+    | None when xrefs.To(addr).Length > 1 -> Some(ToReferences addr)
+    | None -> None
+  | _, None ->
+    None
 
-/// Follows the token under the pointer where it leads, or back to what refers
-/// to its row if it stands for that, or else the cross reference of its row
-/// that a double click takes.
+/// Opens the menu that lists the references to the given address, which the
+/// given token of its row, if any, leads to.
+let private openLeadMenu provider model dispatch doc addr seg canvas =
+  match seg with
+  | Some { ListsReferences = true } ->
+    openReferenceMenu model dispatch addr canvas
+  | _ ->
+    openTokenMenu provider model dispatch (addressSubject doc addr) canvas
+
+/// Follows the token under the pointer, or else its row, where it leads.
 let private onDoubleTapped provider model dispatch doc state e =
   match (e: TappedEventArgs).Source with
   | :? Canvas as canvas ->
-    match tryTokenAt canvas (fun visual -> e.GetPosition visual) with
-    | Some(_, _, { Link = Some destination }) ->
-      dispatch (Navigate(OpenLinearViewAt destination))
-      e.Handled <- true
-    | Some(index, _, { ListsReferences = true }) ->
-      let item = (doc: LinearDocument).LinearItems[index]
-      let addr = (LinearItem.location item).Address
-      followBack model dispatch addr canvas
-      e.Handled <- true
-    | _ ->
-      match tryAddressAt doc state (e.GetPosition canvas).Y with
-      | Some addr ->
-        followReference provider model dispatch doc addr canvas
-        e.Handled <- true
+    let seg =
+      tryTokenAt canvas (fun visual -> e.GetPosition visual)
+      |> Option.map (fun (_, _, seg) -> seg)
+    match tryAddressAt doc state (e.GetPosition canvas).Y with
+    | Some addr ->
+      match tryLead model addr seg with
+      | Some(ToPlace destination) ->
+        dispatch (Navigate(OpenLinearViewAt destination))
+      | Some(ToReferences addr) ->
+        openLeadMenu provider model dispatch doc addr seg canvas
       | None ->
         ()
+      e.Handled <- true
+    | None ->
+      ()
   | _ ->
     ()
+
+let private segmentsOf = function
+  | Cells(_, cells) -> cells |> List.collect (fun cell -> cell.Segments)
+  | FullWidthHeader(_, title) -> title
+
+/// Returns the token that the given selection selects among those of the given
+/// item, as the view draws them.
+let private trySegment (model: Model) doc item selection =
+  let xrefs = CrossReferenceState.tryGetCrossReferences model.CrossReferences
+  let segments = toRowVisualModel doc (annotatorOf doc xrefs) item |> segmentsOf
+  match selection with
+  | TokenAt(_, ordinal) -> List.tryItem ordinal segments
+  | AddressOf _ -> segments |> List.tryFind (fun seg -> seg.IsToken)
+
+/// Returns the token that is selected in the linear view, if any, along with
+/// the document and the item that it is of.
+let private trySelected (model: Model) =
+  match model.LinearDocument, model.LinearViewState with
+  | Some doc, Some { TokenSelection = Some selection } ->
+    let index =
+      match selection with
+      | TokenAt(index, _) | AddressOf index -> index
+    LinearDocument.tryGetItem doc index
+    |> Option.bind (fun item ->
+      trySegment model doc item selection
+      |> Option.map (fun seg -> doc, item, seg))
+  | _ ->
+    None
+
+/// Returns the message that follows the token selected in the linear view as a
+/// double click on it does, if it leads anywhere. The references that it leads
+/// to come in a window, not in a menu, as there is no pointer to open one at.
+let tryFollowSelection (model: Model) =
+  trySelected model
+  |> Option.bind (fun (_, item, seg) ->
+    tryLead model (LinearItem.location item).Address (Some seg))
+  |> Option.map (function
+    | ToPlace destination ->
+      Navigate(OpenLinearViewAt destination)
+    | ToReferences addr ->
+      let title = $"References to {TokenMenu.functionName model addr}"
+      OpenReferenceList(title, addr))
+
+/// Returns the address that the references to the token selected in the linear
+/// view are to, if one is selected.
+let tryReferredAddress (model: Model) =
+  trySelected model
+  |> Option.map (fun (doc, item, seg) ->
+    let subject = subjectOf doc item seg
+    if seg.ListsReferences then
+      subject.Address
+    else
+      CrossReferenceItem.referredAddress
+        model.CrossReferences subject.Word subject.Link subject.Address)
 
 /// Returns the file offsets of the first and the last byte of the items in
 /// the given range of indices.

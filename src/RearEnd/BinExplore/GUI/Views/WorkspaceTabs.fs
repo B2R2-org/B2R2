@@ -81,9 +81,9 @@ let private onTabClick paneID tabID dispatch (e: PointerPressedEventArgs) =
   else
     let props = e.GetCurrentPoint(null).Properties
     if props.IsRightButtonPressed then
-      dispatch (SwitchTab(paneID, tabID))
+      dispatch (Navigate(SwitchTab(paneID, tabID)))
     elif props.IsLeftButtonPressed then
-      dispatch (SwitchTab(paneID, tabID))
+      dispatch (Navigate(SwitchTab(paneID, tabID)))
       dispatch (StartTabDrag(paneID, tabID))
       let data = new DataTransfer()
       data.Add(DataTransferItem.CreateText(buildDragPayload paneID tabID))

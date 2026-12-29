@@ -61,6 +61,8 @@ let private cfgMenuIconView model = menuIconView IconAssets.cfgIcon model
 
 let private sectionMenuIconView model = menuIconView IconAssets.listIcon model
 
+let private importMenuIconView model = menuIconView IconAssets.importIcon model
+
 let private functionNavButtonView model dispatch =
   navButton
     model
@@ -76,6 +78,14 @@ let private sectionNavButtonView model dispatch =
     (sectionMenuIconView model)
     "Sections"
     (fun _ -> dispatch (SelectWorkspacePanel SectionPanel))
+
+let private importNavButtonView model dispatch =
+  navButton
+    model
+    (fun wp -> wp = ImportPanel)
+    (importMenuIconView model)
+    "Imports"
+    (fun _ -> dispatch (SelectWorkspacePanel ImportPanel))
 
 let private sideMenuSeparatorView model =
   Border.create [
@@ -101,6 +111,7 @@ let private sideMenuView model dispatch =
             StackPanel.children [
               functionNavButtonView model dispatch
               sectionNavButtonView model dispatch
+              importNavButtonView model dispatch
               sideMenuSeparatorView model
             ]
           ]
@@ -257,26 +268,41 @@ let private mainArea tokenContextProvider (model: Model) dispatch =
   else
     workspaceView tokenContextProvider model dispatch
 
-/// Focuses the search box on Ctrl+F, goes to the next match of the search on
-/// F3 or the previous one on Shift+F3, and goes back or forward on Alt+Left or
-/// Alt+Right. The window takes these keys, even when nothing has the focus,
-/// as when a jump takes away the control that had it.
+/// Returns the message that the given key sends, if it is a shortcut: F3 goes
+/// to the next match of the search and Shift+F3 to the previous one, Alt+Left
+/// goes back and Alt+Right forward, Ctrl+G goes to what the user types, F12
+/// follows the selection, and Shift+F12 lists the references to it.
+let private tryShortcutMessage (e: KeyEventArgs) =
+  match e.Key, e.KeyModifiers with
+  | Key.F3, modifiers ->
+    Some(StepSearch(not (modifiers.HasFlag KeyModifiers.Shift)))
+  | Key.Left, KeyModifiers.Alt ->
+    Some GoBack
+  | Key.Right, KeyModifiers.Alt ->
+    Some GoForward
+  | Key.G, KeyModifiers.Control ->
+    Some OpenGoTo
+  | Key.F12, KeyModifiers.None ->
+    Some FollowSelection
+  | Key.F12, KeyModifiers.Shift ->
+    Some ListSelectionReferences
+  | _ ->
+    None
+
+/// Focuses the search box on Ctrl+F, or sends the message of the shortcut that
+/// the key is, if any. The window takes these keys, even when nothing has the
+/// focus, as when a jump takes away the control that had it.
 let onShortcutKeyDown dispatch (e: KeyEventArgs) =
-  match e.Key with
-  | Key.F when e.KeyModifiers.HasFlag KeyModifiers.Control ->
+  if e.Key = Key.F && e.KeyModifiers.HasFlag KeyModifiers.Control then
     Toolbar.SearchBox.focus ()
     e.Handled <- true
-  | Key.F3 ->
-    dispatch (StepSearch(not (e.KeyModifiers.HasFlag KeyModifiers.Shift)))
-    e.Handled <- true
-  | Key.Left when e.KeyModifiers = KeyModifiers.Alt ->
-    dispatch GoBack
-    e.Handled <- true
-  | Key.Right when e.KeyModifiers = KeyModifiers.Alt ->
-    dispatch GoForward
-    e.Handled <- true
-  | _ ->
-    ()
+  else
+    match tryShortcutMessage e with
+    | Some message ->
+      dispatch message
+      e.Handled <- true
+    | None ->
+      ()
 
 /// Goes back or forward on a press of the back or forward button of a mouse,
 /// anywhere in the window.
@@ -292,7 +318,7 @@ let onShortcutPointerPressed dispatch (e: PointerPressedEventArgs) =
     ()
 
 /// Returns the main view, along with the window over it that lists the
-/// references to an address, if one is open.
+/// references to an address or goes to what the user types, if one is open.
 let view tokenContextProvider (model: Model) (dispatch: Message -> unit) =
   let main =
     DockPanel.create [
@@ -306,5 +332,6 @@ let view tokenContextProvider (model: Model) (dispatch: Message -> unit) =
     Grid.children [
       main :> IView
       yield! Option.toList (ReferenceList.tryView model dispatch)
+      yield! Option.toList (GoToBox.tryView model dispatch)
     ]
   ]

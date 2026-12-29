@@ -704,13 +704,15 @@ type MachTests() =
     Assert.AreEqual(true, linkage.IsInImportTable 0x1000UL)
 
   [<TestMethod>]
-  member _.``[Mach] X64 weak bind linkage test``() =
-    let linkage = (x64WeakBindFile :> IBinFile).ImportTable.Value
-    let entries = linkage.Imports
-    Assert.AreEqual<int>(1, entries.Length)
-    Assert.AreEqual<string>("_weak_sym", entries[0].Name)
-    Assert.AreEqual(0x1008UL, entries[0].TableAddress)
-    Assert.AreEqual(true, linkage.IsInImportTable 0x1008UL)
+  member _.``[Mach] X64 weak bind of an own symbol is not an import test``() =
+    (* The loader may bind _weak_sym to a definition elsewhere, but the file
+       has one of its own. *)
+    let file = x64WeakBindFile :> IBinFile
+    let value = file.Relocations.Value.TryResolveRelocationValue 0x1008UL
+    let imports = file.ImportTable.Value
+    Assert.AreEqual(Ok(BinRelocationValue.Bound "_weak_sym"), value)
+    Assert.AreEqual<int>(0, imports.Imports.Length)
+    Assert.AreEqual<bool>(false, imports.IsInImportTable 0x1008UL)
 
   [<TestMethod>]
   member _.``[Mach] X64 weak bind IsRelocationAddr test``() =
@@ -763,6 +765,52 @@ type MachTests() =
                     reloc.TryComputeRelocationValue 0x100004040UL)
     Assert.AreEqual(Ok 0x80000001000007e0UL,
                     reloc.TryComputeRelocationValue 0x100004050UL)
+
+  [<TestMethod>]
+  member _.``[Mach] X64 imports without a stub test``() =
+    (* The stubs come first. The GOT and __const hold the slots of the rest,
+       next to those of the type information of MyError, which binds weakly
+       although this file defines it. *)
+    let imports = BinFileOps.getImports x64ExcFile
+    let withStub, withoutStub =
+      List.ofSeq imports |> List.partition _.TrampolineAddress.IsSome
+    let expected =
+      [ "___gxx_personality_v0", 0x100001000UL
+        "__ZTIPKc", 0x100001020UL
+        "__ZTVN10__cxxabiv117__class_type_infoE", 0x100001048UL ]
+    let actual = withoutStub |> List.map (fun i -> i.Name, i.TableAddress)
+    Assert.AreEqual<int>(6, withStub.Length)
+    Assert.AreEqual<(string * Addr) list>(expected, actual)
+    Assert.AreEqual<bool>(true, imports[5].TrampolineAddress.IsSome)
+
+  [<TestMethod>]
+  member _.``[Mach] X64 imports without a stub name their libraries test``() =
+    let libraries =
+      BinFileOps.getImports x64ExcFile
+      |> Seq.filter (fun i -> i.TrampolineAddress.IsNone)
+      |> Seq.map _.LibraryName
+      |> Seq.distinct
+      |> Seq.toList
+    Assert.AreEqual<string list>([ "/usr/lib/libc++.1.dylib" ], libraries)
+
+  [<TestMethod>]
+  member _.``[Mach] ARM64 imports without a stub test``() =
+    let expected =
+      [ "__ZTIPKc", 0x100004000UL
+        "___gxx_personality_v0", 0x100004028UL
+        "__ZTVN10__cxxabiv117__class_type_infoE", 0x100004048UL ]
+    let actual =
+      BinFileOps.getImports arm64ExcFile
+      |> Seq.filter (fun i -> i.TrampolineAddress.IsNone)
+      |> Seq.map (fun i -> i.Name, i.TableAddress)
+      |> Seq.toList
+    Assert.AreEqual<(string * Addr) list>(expected, actual)
+
+  [<TestMethod>]
+  member _.``[Mach] X64 import slot is in the import table test``() =
+    let imports = (x64ExcFile :> IBinFile).ImportTable.Value
+    Assert.AreEqual<bool>(true, imports.IsInImportTable 0x100001000UL)
+    Assert.AreEqual<bool>(false, imports.IsInImportTable 0x100001004UL)
 
   [<TestMethod>]
   member _.``[Mach] X64 weak dylib counts toward library ordinals test``() =

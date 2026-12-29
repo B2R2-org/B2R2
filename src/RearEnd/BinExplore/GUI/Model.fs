@@ -64,16 +64,18 @@ type Model =
     CFGPressedPointer: (float * float) option
     /// Last pointer position used for CFG panning.
     CFGPanPointer: (float * float) option
-    /// Addresses that CFG tabs are to focus on once their graphs come, keyed
-    /// by the ID of each tab.
-    CFGFocusRequests: Map<string, Addr>
+    /// Spots that CFG tabs are to focus on once their graphs come, keyed by the
+    /// ID of each tab.
+    CFGFocusRequests: Map<string, CFGSpot>
     /// Press of the pointer that may drag the linear view, if any.
     LinearDrag: LinearDrag option
     /// List of all the references to an address, which a window over the
     /// views shows, if open.
     ReferenceList: ReferenceListState option
+    /// Window over the views that goes to what the user types, if open.
+    GoTo: GoToState option
     /// Transient status message overriding the selected binary's status.
-    StatusMessage: string option
+    StatusMessage: StatusMessage option
     /// State of the search box in the toolbar.
     SearchBox: SearchState }
 
@@ -107,6 +109,7 @@ module Model =
       CFGFocusRequests = Map.empty
       LinearDrag = None
       ReferenceList = None
+      GoTo = None
       StatusMessage = None
       SearchBox = SearchState.empty }
 
@@ -292,6 +295,9 @@ type Model with
   member this.ExpandedSections =
     Model.getSelectedValue Set.empty (fun b -> b.ExpandedSections) this
 
+  member this.ImportList =
+    Model.getSelectedValue ImportListState.empty (fun b -> b.ImportList) this
+
   member this.WorkspacePanel =
     Model.getSelectedValue FunctionPanel (fun b -> b.WorkspacePanel) this
 
@@ -320,8 +326,8 @@ type Model with
 
   member this.StatusBarState =
     match this.StatusMessage with
-    | Some message ->
-      MessageOnly message
+    | Some status ->
+      MessageOnly status.Message
     | None ->
       match this.SelectedBinary with
       | Some { LinearError = Some reason } -> MessageOnly reason

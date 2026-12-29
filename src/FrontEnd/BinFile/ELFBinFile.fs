@@ -584,13 +584,24 @@ type ELFBinFile(path, bytes: byte[], baseAddrOpt, rfOpt) =
       member _.Frames = exceptionFrames.Value
     }
 
-  let importEntries =
+  let pltImports =
     lazy
       plt.Value
       |> NoOverlapIntervalMap.fold (fun acc _ entry -> entry :: acc) []
       |> List.sortBy (fun entry -> entry.TrampolineAddress)
       |> List.toArray
-      |> ImmutableArray.ofArray
+
+  let slotImports =
+    lazy getImportsWithoutPLT shdrs.Value relocs.Value pltImports.Value
+
+  (* The entries of the PLT come first, so that who looks a name up finds the
+     stub that code calls before a slot that only holds the address. *)
+  let importEntries =
+    lazy
+      Array.append pltImports.Value slotImports.Value |> ImmutableArray.ofArray
+
+  let slotImportAddrs =
+    lazy (slotImports.Value |> Seq.map _.TableAddress |> HashSet)
 
   let importTable =
     Some { new IImportTable with
@@ -598,6 +609,7 @@ type ELFBinFile(path, bytes: byte[], baseAddrOpt, rfOpt) =
 
       member _.IsInImportTable addr =
         NoOverlapIntervalMap.containsAddr addr plt.Value
+        || slotImportAddrs.Value.Contains addr
     }
 
   let segments =

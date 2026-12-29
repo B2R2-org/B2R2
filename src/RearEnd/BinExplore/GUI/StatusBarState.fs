@@ -24,8 +24,18 @@
 
 namespace B2R2.RearEnd.BinExplore.GUI
 
+open System
+
 /// Represents the state of the status bar in the main view.
 type StatusBarState =
   | EmptyStatus
   | MessageOnly of msg: string
   | FileLoaded of path: string * fmt: string
+
+/// Represents a message that the status bar shows for a while in place of its
+/// state.
+and StatusMessage =
+  { /// Tells the message from those before and after it, even when they say the
+    /// same, so that it goes away only when its own time is up.
+    MessageID: Guid
+    Message: string }

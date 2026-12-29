@@ -270,6 +270,7 @@ let private navigationBodyView (model: Model) dispatch =
     match model.WorkspacePanel with
     | FunctionPanel -> FunctionList.view model dispatch :> IView
     | SectionPanel -> SectionList.view model dispatch
+    | ImportPanel -> ImportList.view model dispatch
   Border.create [
     Border.child content
   ] |> View.withKey $"navigation-{model.SelectedBinaryID}"
