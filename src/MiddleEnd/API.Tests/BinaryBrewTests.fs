@@ -2692,6 +2692,39 @@ type BinaryBrewTests() =
     Assert.AreEqual<bool list>([ false; true ], actual)
 
   [<TestMethod>]
+  member _.``A function that the linker moved keeps to its own code``() =
+    (* The function at 0x201340 calls the one at 0x201320 as its tail. The FDE
+       of that one comes right after that of the first, though it lies below,
+       as the FDE of a cold part does, but it lies past the one at 0x201300,
+       which is a function, while GNU ld gathers the parts before all of
+       them. *)
+    let bytes = readZippedBinary "elf_x64_jmptbl"
+    let patch (offset: int) hex =
+      (ByteArray.ofHexString hex).CopyTo(bytes, offset)
+    patch 0x18 "0013200000000000" (* the entry point: 0x201300 *)
+    patch 0x2bc "10000000" (* the FDE of 0x201300: 16 bytes *)
+    patch 0x2d0 "10000000" (* and that of 0x201340 *)
+    patch 0x2e0 "4010000010000000" (* and the next one, now of 0x201320 *)
+    let pad size (hex: string) =
+      hex + String.replicate (size - hex.Length / 2) "90"
+    patch 0x300 (pad 0x20 "e83b000000c3") (* call 0x201340; ret *)
+    patch 0x320 (pad 0x20 "31c0c3") (* xor eax, eax; ret *)
+    patch 0x340 (pad 0x10 "31ffebdc") (* xor edi, edi; jmp 0x201320 *)
+    patch 0x350 (pad 0x1a "c3") (* ret *)
+    let hdl = BinHandle.LoadFileBytes(bytes, ISA "x64")
+    let funcId =
+      FunctionIdentification(hdl, ExceptionInfo hdl) :> IFunctionIdentifiable
+    let fns = BinaryBrew(hdl, funcId, CFGRecovery()).Functions
+    let blocksOf entry =
+      fns[entry].CFG.Vertices
+      |> Array.map _.VData.Internals
+      |> Array.filter (fun bbl -> not bbl.IsAbstract)
+      |> Array.map _.PPoint.Address
+      |> Array.toList
+    Assert.AreEqual<Addr list>([ 0x201340UL ], blocksOf 0x201340UL)
+    Assert.AreEqual<Addr list>([ 0x201320UL ], blocksOf 0x201320UL)
+
+  [<TestMethod>]
   member _.``A function may leave for one between it and its caller``() =
     (* The function at 0x10 jumps to the one at 0x40, over the one at 0x20,
        which that one calls as its tail in turn. The recovery finds the one at

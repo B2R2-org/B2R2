@@ -315,6 +315,18 @@ type ELFBinFile(path, bytes: byte[], baseAddrOpt, rfOpt) =
     |> Array.tryFind (fun sec ->
       addr >= sec.SecAddr && addr < sec.SecAddr + sec.SecSize)
 
+  /// The regions of code where the parts lie that a compiler split off
+  /// functions. GCC splits functions of x86 and x64 alone, unless it is told
+  /// to, so the FDEs of other architectures tell of none.
+  let splitOffRegions =
+    lazy
+      match toolBox.ISA with
+      | Intel ->
+        SplitOffParts.findRegions exn.Value.ExceptionFrame (fun addr ->
+          tryFindSectionByAddr addr |> Option.map _.SecNum)
+      | _ ->
+        [||]
+
   let tryFindSectionByOffset (offset: uint32) =
     shdrs.Value
     |> Array.tryFind (fun sec ->
@@ -799,15 +811,19 @@ type ELFBinFile(path, bytes: byte[], baseAddrOpt, rfOpt) =
   /// by where their FDEs lie rather than by how the FDE of the part starts,
   /// which is no different from that of a function when the function runs
   /// without a frame. GCC emits the FDE of the part right after that of the
-  /// function, and GNU ld places the part below the function, as it places
-  /// .text.unlikely ahead of .text, whereas a function that merely comes after
-  /// another lies above it.
+  /// function, and GNU ld gathers the parts below the functions, as
+  /// SplitOffParts tells, whereas a function that merely comes after another
+  /// lies above it, or below it but among the functions, where the linker has
+  /// moved the other one, as it lays the sections of inline functions of C++
+  /// past the rest of the code.
   member _.IsWithinSplitOffPart(addr: Addr, target: Addr) =
     let fdes = sortedFDEs.Value
     match findCoveringFDE fdes addr, findCoveringFDE fdes target with
     | Some(_, fde), Some(_, part) when part.PCBegin < fde.PCBegin ->
       let positions = fdePositions.Value
       positions[part.PCBegin] = positions[fde.PCBegin] + 1
+      && splitOffRegions.Value
+         |> Array.exists (fun region -> region.IsIncluding part.PCBegin)
     | _ ->
       false
 

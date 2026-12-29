@@ -176,11 +176,15 @@ type ELFTests() =
 
   /// Parses the given x86-64 fixture along with its DWARF CFI, which exception
   /// parsing reads only with a register factory.
-  static let parseX64FileWithCFI fileName =
+  static let parsePatchedX64FileWithCFI fileName patch =
     let bytes = ZIPReader.readBytes ELFBinary (fileName + ".zip") fileName
+    patch bytes
     let isa = ISA(Architecture.Intel, Endian.Little, WordSize.Bit64)
     let regFactory = FrontEnd.Intel.RegisterFactory isa :> IRegisterFactory
     ELFBinFile(fileName, bytes, None, Some regFactory)
+
+  static let parseX64FileWithCFI fileName =
+    parsePatchedX64FileWithCFI fileName ignore
 
   /// Parses a C++ binary with try/catch, so it carries DWARF CFI in .eh_frame
   /// and an LSDA table in .gcc_except_table. This returns a fresh instance
@@ -2572,6 +2576,21 @@ type ELFTests() =
     Assert.AreEqual<bool>(false, isSplitOff 0x40103eUL 0x401000UL)
     Assert.AreEqual<bool>(false, isSplitOff 0x401001UL 0x40103cUL)
     Assert.AreEqual<bool>(false, isSplitOff 0x401028UL 0x40102aUL)
+
+  [<TestMethod>]
+  member _.``[ELF] x64 split-off part lookup finds no function past parts``() =
+    (* The FDE after that of clamp (0x40103c) now covers the code at 0x401030,
+       where that of pick now ends, rather than clamp.cold. It lies below clamp
+       still, but past die (0x40100c) and pick, which are functions, whereas
+       the parts lie before all of them, as the cold part of pick does. *)
+    let patch bytes =
+      writeUInt32 bytes 0x2050 0x22u (* the length of pick *)
+      writeUInt32 bytes 0x2088 0xffffefa8u (* 0x401030, less 0x402088 *)
+      writeUInt32 bytes 0x208c 0xcu
+    let file = parsePatchedX64FileWithCFI "elf_x64_framelesscold" patch
+    let isSplitOff addr target = file.IsWithinSplitOffPart(addr, target)
+    Assert.AreEqual<bool>(false, isSplitOff 0x40103eUL 0x401030UL)
+    Assert.AreEqual<bool>(true, isSplitOff 0x401028UL 0x401000UL)
 
   [<TestMethod>]
   member _.``[ELF] x64 CIE initial unwinding matches the ABI``() =
