@@ -25,6 +25,7 @@
 
 namespace B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
+open System.Runtime.CompilerServices
 open B2R2
 open B2R2.FrontEnd
 open B2R2.FrontEnd.BinFile
@@ -72,9 +73,9 @@ module internal FrameCoverage =
       hdl.TryReadUInt(addr, 1) |> Result.exists ((=) 0UL)
     check range.Min && not (Seq.forall isZero (seq { range.Min .. range.Max }))
 
-  /// Checks if the frames that the exception table of the given binary tells
-  /// of cover its code, leaving out only a few runs of it.
-  let coversCode (hdl: BinHandle) =
+  /// Computes whether the frames of the given binary cover its code, as
+  /// coversCode tells.
+  let private computeCoverage (hdl: BinHandle) =
     let frames =
       BinFileOps.getExceptionFrames hdl.File
       |> Seq.filter (fun f -> f.FunctionStart <= f.FunctionEnd)
@@ -90,3 +91,14 @@ module internal FrameCoverage =
         |> List.filter (holdsCode hdl lu)
         |> List.length
       runs <= max MaxUncoveredRuns (frames.Length / 100)
+
+  /// Whether the frames of each binary cover its code, computed once for each,
+  /// as every function of the binary may ask.
+  let private coverageByBinary = ConditionalWeakTable<BinHandle, Lazy<bool>>()
+
+  /// Checks if the frames that the exception table of the given binary tells
+  /// of cover its code, leaving out only a few runs of it.
+  let coversCode hdl =
+    let coverage =
+      coverageByBinary.GetValue(hdl, fun hdl -> lazy (computeCoverage hdl))
+    coverage.Value

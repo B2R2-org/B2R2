@@ -223,9 +223,12 @@ module private IntelCFGRecoveryRules =
   /// compiler readies the frame of a function once at most on a way through it.
   /// So heap_redo of PostgreSQL jumps to heap_xlog_update, which nothing else
   /// leads to. A jump from code that has readied no frame tells nothing, as a
-  /// function may do some work before it readies its own.
+  /// function may do some work before it readies its own. Nor does any jump of
+  /// a binary whose frames cover its code, as they tell where its functions
+  /// start.
   let leavesForAnotherFrame (ctx: CFGBuildingContext<_, _>) jmpAddr target =
     target <> ctx.FunctionAddress
+    && not (FrameCoverage.coversCode ctx.BinHandle)
     && TailCallEvidence.looksLikeFunction ctx target
     && IntelCode.startsCleanly ctx.BinHandle ctx.ScanningUnit target
     && hasFreedFrameBy ctx jmpAddr
@@ -244,10 +247,10 @@ module private IntelCFGRecoveryRules =
 /// all the code of a function that has one, that a function that starts
 /// with a jump right past itself, a near jump of a PE image past nothing but
 /// int3, or a jump past the frame of its function to code that readies another
-/// one, leaves for the code there, though it lies within the range of its
-/// function, and that a conditional jump of leaf code of a PE image to code
-/// below its function, right past int3 or a ret, may call a function there as
-/// its tail.
+/// one, unless the frames of the binary cover its code, leaves for the code
+/// there, though it lies within the range of its function, and that a
+/// conditional jump of leaf code of a PE image to code below its function,
+/// right past int3 or a ret, may call a function there as its tail.
 type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 

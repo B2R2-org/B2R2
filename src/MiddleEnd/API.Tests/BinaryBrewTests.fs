@@ -2670,6 +2670,28 @@ type BinaryBrewTests() =
     Assert.AreEqual<Addr list>([ 0x0UL ], starts)
 
   [<TestMethod>]
+  member _.``A jump past a frame tells nothing where frames cover the code``() =
+    (* pick jumps to 0x201320 past a frame of its own, as the code above does,
+       which nothing else reaches: push rbx; xor ebx, ebx; pop rbx; ret. The
+       frames of the binary cover all of its code but that, so it is no function
+       but in a binary without them. *)
+    let hasStart frames =
+      let bytes = readZippedBinary "elf_x64_jmptbl"
+      let patch (offset: int) hex =
+        (ByteArray.ofHexString hex).CopyTo(bytes, offset)
+      patch 0x298 frames (* the length of the first record of the frames *)
+      patch 0x2bc "10000000" (* the frame of pick ends at 0x201310 *)
+      patch 0x300 ("5331db5beb1a" + String.replicate 26 "90")
+      patch 0x320 ("5331db5bc3" + String.replicate 27 "90")
+      let hdl = BinHandle.LoadFileBytes(bytes, ISA "x64")
+      let funcId =
+        FunctionIdentification(hdl, ExceptionInfo hdl) :> IFunctionIdentifiable
+      let fns = BinaryBrew(hdl, funcId, CFGRecovery()).Functions
+      Seq.contains 0x201320UL fns.Addresses
+    let actual = [ "14000000"; "00000000" ] |> List.map hasStart
+    Assert.AreEqual<bool list>([ false; true ], actual)
+
+  [<TestMethod>]
   member _.``A function may leave for one between it and its caller``() =
     (* The function at 0x10 jumps to the one at 0x40, over the one at 0x20,
        which that one calls as its tail in turn. The recovery finds the one at
