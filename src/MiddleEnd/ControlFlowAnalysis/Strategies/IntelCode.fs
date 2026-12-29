@@ -701,6 +701,33 @@ module internal IntelCode =
     | _ ->
       None
 
+  /// Tells whether the given instruction reads memory by a scaled index, as
+  /// code reads an entry of a jump table.
+  let private readsByScaledIndex (ins: Instruction) =
+    match ins.Operands with
+    | OneOperand(OprMem(_, ValueSome _, _, _))
+    | TwoOperands(_, OprMem(_, ValueSome _, _, _)) -> true
+    | _ -> false
+
+  /// Tells whether the given instructions, of a block that ends with an
+  /// indirect jump, end a function before the jump, so that the jump calls a
+  /// function as its tail: they pop a register that the function has to
+  /// preserve, or the frame pointer along with the frame, as code does only
+  /// where it gives them back to the caller, and read no entry of a table,
+  /// as code may do past a part of a function that has a frame of its own.
+  let endsFrameBeforeJump (hdl: BinHandle) (instrs: IInstruction[]) =
+    let instrs = instrs |> Array.map (fun ins -> ins :?> Instruction)
+    let restores (ins: Instruction) =
+      match ins.Opcode, ins.Operands with
+      | Opcode.POP, OneOperand(OprReg r) ->
+        isPreserved hdl (Register.toRegID r)
+      | Opcode.LEAVE, _ ->
+        true
+      | _ ->
+        false
+    Array.exists restores instrs
+    && not (Array.exists readsByScaledIndex instrs)
+
   /// Tells whether the given instruction writes a register of the given ones.
   let writesAny (rids: HashSet<RegisterID>) (ins: LiftedInstruction) =
     ins.Stmts

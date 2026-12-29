@@ -431,10 +431,13 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// Tells whether the indirect jump that ends the given vertex of the given
   /// function calls a function as its tail: a REX.W marks it, as MSVC marks
   /// one of x64 code, or it goes through a pointer to a function in the code
-  /// of another compiler or in the 32-bit code of a PE image.
+  /// of another compiler or in the 32-bit code of a PE image, or its block
+  /// ends the frame of the function first, as IntelCode tells.
   let isTailJump fn (v: IVertex<LowUIRBasicBlock>) =
-    IntelCode.isMarkedTailJump v.VData.Internals.LastInstruction
+    let blk = v.VData.Internals
+    IntelCode.isMarkedTailJump blk.LastInstruction
     || (padsWithNops || hdl.ISA.IsX86) && jumpsThroughPointer fn v
+    || IntelCode.endsFrameBeforeJump hdl blk.Instructions
 
   /// Checks if the instruction jumps through a register or memory.
   let isIndirectJump (ins: IInstruction) =
@@ -455,8 +458,8 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
         start <= target && target < next
       | false, _ ->
         isIndirectJump ins
-        && not (isTailJump fn v)
-        && Array.isEmpty (fn.CFG.GetSuccs v))
+        && Array.isEmpty (fn.CFG.GetSuccs v)
+        && not (isTailJump fn v))
 
   /// Tells whether the given function has a jump table past the given address,
   /// before the given next entry, as MSVC lays the tables of a function past

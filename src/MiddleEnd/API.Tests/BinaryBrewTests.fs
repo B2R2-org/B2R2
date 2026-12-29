@@ -2704,6 +2704,24 @@ type BinaryBrewTests() =
     Assert.AreEqual<Addr list>(expected, starts)
 
   [<TestMethod>]
+  member _.``Code past a jump that ends a frame starts a function``() =
+    (* The function at zero gives RBX back to its caller before it jumps where
+       its argument points, which leaves it for good, or frees a frame and then
+       jumps through a table that the recovery cannot read, which may go on
+       right past the jump, to 0x10: mov eax, 1; ret. *)
+    let hasStart (code: string) =
+      let nops = String.replicate (0x10 - code.Length / 2) "90"
+      let bytes = ByteArray.ofHexString (code + nops + "b801000000c3")
+      Seq.contains 0x10UL (brewIntelUncovered "x64" bytes).Addresses
+    let actual =
+      [ (* push rbx; mov rbx, rdi; mov rax, rbx; pop rbx; jmp rax *)
+        "534889fb4889d85bffe0"
+        (* push rbx; pop rbx; mov rax, [rsi+rdi*8]; jmp rax *)
+        "535b488b04feffe0" ]
+      |> List.map hasStart
+    Assert.AreEqual<bool list>([ true; false ], actual)
+
+  [<TestMethod>]
   member _.``Unaligned code between padded functions starts none``() =
     (* call 0x20; ret; nops up to 0x10; and there, ret; the code; nops up to
        0x20; ret: padding shows that the compiler aligns the functions around
