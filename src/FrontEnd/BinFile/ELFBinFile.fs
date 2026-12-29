@@ -315,17 +315,17 @@ type ELFBinFile(path, bytes: byte[], baseAddrOpt, rfOpt) =
     |> Array.tryFind (fun sec ->
       addr >= sec.SecAddr && addr < sec.SecAddr + sec.SecSize)
 
-  /// The regions of code where the parts lie that a compiler split off
-  /// functions. GCC splits functions of x86 and x64 alone, unless it is told
-  /// to, so the FDEs of other architectures tell of none.
-  let splitOffRegions =
+  /// How the parts lie in the code that a compiler split off functions. GCC
+  /// splits functions of x86 and x64 alone, unless it is told to, so the FDEs
+  /// of other architectures tell of none.
+  let splitOffLayout =
     lazy
       match toolBox.ISA with
       | Intel ->
-        SplitOffParts.findRegions exn.Value.ExceptionFrame (fun addr ->
+        SplitOffParts.findLayout exn.Value.ExceptionFrame (fun addr ->
           tryFindSectionByAddr addr |> Option.map _.SecNum)
       | _ ->
-        [||]
+        SplitOffParts.Unknown [||]
 
   let tryFindSectionByOffset (offset: uint32) =
     shdrs.Value
@@ -827,17 +827,30 @@ type ELFBinFile(path, bytes: byte[], baseAddrOpt, rfOpt) =
   /// SplitOffParts tells, whereas a function that merely comes after another
   /// lies above it, or below it but among the functions, where the linker has
   /// moved the other one, as it lays the sections of inline functions of C++
-  /// past the rest of the code.
+  /// past the rest of the code. Where the linker gathers no parts, as lld does
+  /// not, any code below the function counts.
   member _.IsWithinSplitOffPart(addr: Addr, target: Addr) =
     let fdes = sortedFDEs.Value
     match findCoveringFDE fdes addr, findCoveringFDE fdes target with
     | Some(_, fde), Some(_, part) when part.PCBegin < fde.PCBegin ->
       let positions = fdePositions.Value
       positions[part.PCBegin] = positions[fde.PCBegin] + 1
-      && splitOffRegions.Value
-         |> Array.exists (fun region -> region.IsIncluding part.PCBegin)
+      && match splitOffLayout.Value with
+         | SplitOffParts.Scattered ->
+           true
+         | SplitOffParts.Gathered regions
+         | SplitOffParts.Unknown regions ->
+           SplitOffParts.isInAny regions part.PCBegin
     | _ ->
       false
+
+  /// Checks if a part that a compiler split off a function may start at the
+  /// given address, as far as the layout of the parts tells: anywhere, unless
+  /// the linker has gathered them elsewhere, as SplitOffParts tells.
+  member _.MayHoldSplitOffPart(addr: Addr) =
+    match splitOffLayout.Value with
+    | SplitOffParts.Gathered regions -> SplitOffParts.isInAny regions addr
+    | SplitOffParts.Scattered | SplitOffParts.Unknown _ -> true
 
   /// Checks if the given address keeps what the loader writes there: it lies
   /// in a segment that is not writable, or in the range that GNU_RELRO makes

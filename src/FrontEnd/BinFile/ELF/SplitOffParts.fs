@@ -30,6 +30,16 @@ open System.Collections.Generic
 open B2R2
 open B2R2.FrontEnd.BinFile.DWARF
 
+/// Represents how a linker lays out the parts that GCC splits off functions.
+type PartLayout =
+  /// The linker gathers the parts in the given regions, as GNU ld does.
+  | Gathered of regions: AddrRange[]
+  /// The linker leaves the parts among the functions, as lld does, each right
+  /// before its function where GCC gives every function a section of its own.
+  | Scattered
+  /// No part tells. The given regions are where parts would lie, if any.
+  | Unknown of regions: AddrRange[]
+
 /// Returns where the FDEs begin that come right after another one in the given
 /// order, that of .eh_frame, but begin below it, as that of a part does.
 let private findBelowPrevious (fdes: FDE[]) =
@@ -62,8 +72,7 @@ let private countInRegion mayBePart (addrs: Addr[]) =
 /// places .text.unlikely ahead of .text. The region also holds functions that
 /// GCC takes for cold as a whole, any number of which may come first, so all
 /// FDEs of the section count.
-let findRegions (exns: ExceptionFrame) sectionOf =
-  let fdes = [| for cfi in exns do yield! cfi.FDEs |]
+let private findRegions (fdes: FDE[]) sectionOf =
   let belowPrevious = findBelowPrevious fdes
   fdes
   |> Array.map _.PCBegin
@@ -74,3 +83,33 @@ let findRegions (exns: ExceptionFrame) sectionOf =
     match countInRegion belowPrevious.Contains addrs with
     | 0 -> None
     | count -> Some(AddrRange.create addrs[0] addrs[count - 1]))
+
+/// Checks if any of the given regions holds the given address.
+let isInAny (regions: AddrRange[]) addr =
+  regions |> Array.exists (fun region -> region.IsIncluding addr)
+
+/// Finds where the FDEs begin that are of parts for sure, in the given order,
+/// that of .eh_frame: they start amid the frame of a function, and come right
+/// after the FDE of one above in the same section. That of the PLT starts so
+/// as well, but the PLT is a section of its own.
+let private findSureParts (fdes: FDE[]) sectionOf =
+  fdes
+  |> Array.pairwise
+  |> Array.filter (fun (previous, fde) ->
+    fde.StartsMidFrame
+    && fde.PCBegin < previous.PCBegin
+    && sectionOf fde.PCBegin = sectionOf previous.PCBegin)
+  |> Array.map (fun (_, fde) -> fde.PCBegin)
+
+/// Finds how the linker has laid out the parts that GCC splits off functions,
+/// given which section holds an address: where most of the parts that are ones
+/// for sure lie tells where the others do, whose FDEs start as those of
+/// functions do.
+let findLayout (exns: ExceptionFrame) sectionOf =
+  let fdes = [| for cfi in exns do yield! cfi.FDEs |]
+  let regions = findRegions fdes sectionOf
+  let gathered, scattered =
+    findSureParts fdes sectionOf |> Array.partition (isInAny regions)
+  if scattered.Length > gathered.Length then Scattered
+  elif gathered.Length > 0 then Gathered regions
+  else Unknown regions

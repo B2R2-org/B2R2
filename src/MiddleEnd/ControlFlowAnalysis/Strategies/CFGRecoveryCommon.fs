@@ -2976,13 +2976,15 @@ module internal CFGRecoveryCommon =
     Array.forall rules.IsPadding instrs
     && not ((Array.last instrs: IInstruction).IsTerminator null)
 
-  /// Checks if the gap at the given address holds no code: data, as the rules
-  /// tell, or padding, as isPaddingRunningOn tells of the block that starts
-  /// there. Nothing leads to such padding, while it leads to the code past it,
-  /// as if there were one more way in there.
+  /// Checks if the gap at the given address holds no code of the function of
+  /// the given context: that of another function, as the call frame information
+  /// tells, data, as the rules tell, or padding, as isPaddingRunningOn tells of
+  /// the block that starts there. Nothing leads to such padding, while it leads
+  /// to the code past it, as if there were one more way in there.
   let holdsNoCode ctx (rules: ICFGRecoveryRules<_, _>) gapAddr =
     let factory = (ctx: CFGBuildingContext<_, _>).BBLFactory
-    rules.RefutesGap(ctx, gapAddr)
+    FrameEvidence.isInLaterFrame ctx.BinHandle ctx.FunctionAddress gapAddr
+    || rules.RefutesGap(ctx, gapAddr)
     || match factory.TryFind(ProgramPoint(gapAddr, 0)) with
        | Ok bbl -> isPaddingRunningOn rules bbl.Internals.Instructions
        | Error _ -> false

@@ -2659,6 +2659,26 @@ type ELFTests() =
     Assert.AreEqual<bool>(true, isSplitOff 0x401028UL 0x401000UL)
 
   [<TestMethod>]
+  member _.``[ELF] x64 split-off parts may lie among the functions``() =
+    (* The code at 0x401036 comes right after clamp (0x40103c) in the order of
+       the FDEs, and lies below it, but among the functions. It is a part all
+       the same once another one that lies there, at 0x401006, tells so as its
+       FDE starts mid-frame, as lld gathers no parts. *)
+    let isSplitOff firstInstrs =
+      let patch (bytes: byte[]) =
+        writeUInt32 bytes 0x2038 0xffffefc8u (* 0x401000, less 0x402038 *)
+        writeUInt32 bytes 0x203c 6u
+        writeUInt32 bytes 0x2050 0x28u (* the length of pick *)
+        writeUInt32 bytes 0x2060 0xffffefa6u (* 0x401006, less 0x402060 *)
+        writeUInt32 bytes 0x2068 firstInstrs
+        writeUInt32 bytes 0x2088 0xffffefaeu (* 0x401036, less 0x402088 *)
+      let file = parsePatchedX64FileWithCFI "elf_x64_framelesscold" patch
+      file.IsWithinSplitOffPart(0x40103cUL, 0x401036UL)
+    (* def_cfa_offset 16, and the same past an advance_loc of one byte *)
+    Assert.AreEqual<bool>(true, isSplitOff 0x00100e00u)
+    Assert.AreEqual<bool>(false, isSplitOff 0x100e4100u)
+
+  [<TestMethod>]
   member _.``[ELF] x64 CIE initial unwinding matches the ABI``() =
     let isa = ISA(Architecture.Intel, Endian.Little, WordSize.Bit64)
     let rsp = DWRegister.toRegID isa 7uy

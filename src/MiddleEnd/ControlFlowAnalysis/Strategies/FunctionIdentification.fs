@@ -54,14 +54,22 @@ type FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       | Ok ins -> jumpsInto lu frame part (addr + uint64 ins.Length)
       | Error _ -> false
 
+  /// Checks if a part that a compiler split off a function may start at the
+  /// given address, as the layout of the parts in an ELF image tells.
+  let mayHoldSplitOffPart addr =
+    match hdl.File with
+    | :? ELFBinFile as elf -> elf.MayHoldSplitOffPart addr
+    | _ -> true
+
   /// Checks if the latter of the given frames, which follows the former in the
   /// exception table, holds a part that a compiler split off the function of
   /// the former, such as a GCC cold part. GCC emits the frame of the part right
   /// after that of the function, and GNU ld places the part below the
   /// function, which jumps into it, whereas a function that merely comes after
-  /// another lies above it.
+  /// another lies above it, or past where the linker has gathered the parts.
   let isSplitOff lu (prev: BinExceptionFrame, frame: BinExceptionFrame) =
     frame.FunctionStart < prev.FunctionStart
+    && mayHoldSplitOffPart frame.FunctionStart
     && jumpsInto lu prev frame prev.FunctionStart
 
   /// Finds the entries of the parts that compilers split off functions. GCC

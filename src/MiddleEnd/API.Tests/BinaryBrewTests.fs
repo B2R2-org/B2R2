@@ -278,6 +278,23 @@ type BinaryBrewTests() =
     let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x86")).Functions
     [ 0x4011e7UL; 0x401223UL ] |> List.map (fun a -> fns[a].NoRet)
 
+  /// Recovers elf_x64_framelesscold once clamp (0x40103c) jumps to the code
+  /// at 0x401036, whose FDE comes right after that of clamp, though the code
+  /// lies below, right past pick (0x40100e). The FDE of the code at 0x401006,
+  /// which comes after that of pick, starts with the given instructions.
+  let recoverWithPartAmongFunctions firstInstrs =
+    let bytes = readZippedBinary "elf_x64_framelesscold"
+    let patch (offset: int) hex =
+      (ByteArray.ofHexString hex).CopyTo(bytes, offset)
+    patch 0x2038 "c8efffff06000000" (* an FDE of 0x401000: 6 bytes *)
+    patch 0x2050 "28000000" (* that of pick, 40 bytes *)
+    patch 0x2060 "a6efffff06000000" (* one of 0x401006: 6 bytes *)
+    patch 0x2068 firstInstrs
+    patch 0x2088 "aeefffff06000000" (* and one of 0x401036: 6 bytes *)
+    patch 0x200c "30f0ffff" (* case 4 of pick: 0x401030, less 0x402000 *)
+    patch 0x103c ("e9f5ffffff" + String.replicate 16 "90") (* clamp *)
+    BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+
   /// Wraps the default strategy, letting a test take over how it orders and
   /// handles each action and how it makes and resets its contexts.
   let wrapStrategyWith judge onAction (contexts: IContextProvidable<_, _>) =
@@ -2769,6 +2786,55 @@ type BinaryBrewTests() =
       |> Array.toList
     Assert.AreEqual<Addr list>([ 0x201340UL ], blocksOf 0x201340UL)
     Assert.AreEqual<Addr list>([ 0x201320UL ], blocksOf 0x201320UL)
+
+  [<TestMethod>]
+  member _.``A part split off among the functions is of its own alone``() =
+    (* The part of clamp at 0x401036, as below, comes right after the code of
+       pick (0x40100e), whose range goes on up to clamp, and which has a jump
+       table, so that gap analysis looks for more of its cases. But another FDE
+       than that of pick covers the part, so it is no gap of pick. *)
+    let fns = recoverWithPartAmongFunctions "000e1000"
+    let holdsPart entry =
+      fns[entry].CFG.Vertices
+      |> Array.exists (fun v ->
+        let bbl = v.VData.Internals
+        not bbl.IsAbstract && bbl.Range.IsIncluding 0x401036UL)
+    let actual = [ 0x40100eUL; 0x40103cUL ] |> List.map holdsPart
+    Assert.AreEqual<bool list>([ false; true ], actual)
+
+  [<TestMethod>]
+  member _.``A part split off among the functions is no function``() =
+    (* clamp (0x40103c) jumps to the code at 0x401036, whose FDE comes right
+       after its own, though the code lies below. The FDE of the code at
+       0x401006, which comes after that of pick, starts mid-frame in the first
+       image, so parts lie among the functions there, as lld leaves them. *)
+    let hasStart firstInstrs =
+      let fns = recoverWithPartAmongFunctions firstInstrs
+      Seq.contains 0x401036UL fns.Addresses
+    (* def_cfa_offset 16, and the same past an advance_loc of one byte *)
+    let actual = [ "000e1000"; "00410e10" ] |> List.map hasStart
+    Assert.AreEqual<bool list>([ false; true ], actual)
+
+  [<TestMethod>]
+  member _.``A function past the parts is one from the outset``() =
+    (* clamp (0x40103c) jumps to the code at 0x401030, whose FDE comes right
+       after its own, though the code lies below. The FDE of the part at
+       0x401000 starts mid-frame in the first image, so GNU ld has gathered the
+       parts there, ahead of all functions, and the code is none of them. *)
+    let isIdentified firstInstrs =
+      let bytes = readZippedBinary "elf_x64_framelesscold"
+      let patch (offset: int) hex =
+        (ByteArray.ofHexString hex).CopyTo(bytes, offset)
+      patch 0x2050 "22000000" (* the FDE of pick: 34 bytes *)
+      patch 0x2068 firstInstrs
+      patch 0x2088 "a8efffff0c000000" (* one of 0x401030: 12 bytes *)
+      patch 0x103c ("e9efffffff" + String.replicate 16 "90") (* clamp *)
+      let hdl = BinHandle.LoadFileBytes(bytes, ISA "x64")
+      let funcId =
+        FunctionIdentification(hdl, ExceptionInfo hdl) :> IFunctionIdentifiable
+      Array.contains 0x401030UL (funcId.Identify())
+    let actual = [ "000e1000"; "00410e10" ] |> List.map isIdentified
+    Assert.AreEqual<bool list>([ true; false ], actual)
 
   [<TestMethod>]
   member _.``A function may leave for one between it and its caller``() =

@@ -43,3 +43,18 @@ let tryFindFrameAround (hdl: BinHandle) addr =
     elf.TryFindFDERange addr |> Option.filter (fun range -> range.Min <> addr)
   | _ ->
     None
+
+/// Checks if the call frame information of an ELF image tells that the code at
+/// the given address, past where the given function starts, is that of another
+/// function, or of a part split off another one, as lld leaves such parts right
+/// before their functions, and thus right past other ones: a frame covers it
+/// that starts past where the function does. A frame that starts before the
+/// function tells nothing, as tryFindFrameAround tells why, and neither does
+/// the exception index of 32-bit ARM code.
+let isInLaterFrame (hdl: BinHandle) fnAddr addr =
+  match hdl.File with
+  | :? ELFBinFile as elf when not hdl.ISA.IsARM32 ->
+    elf.TryFindFDERange addr
+    |> Option.exists (fun range -> range.Min > fnAddr)
+  | _ ->
+    false
