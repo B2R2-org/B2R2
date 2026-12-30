@@ -32,22 +32,23 @@ open System
 open System.Collections.Generic
 open B2R2
 
-let private codeOf (fn: Function) =
+let private blockStartsOf (fn: Function) =
   fn.CFG.Vertices
   |> Array.choose (fun v ->
     let bbl = v.VData.Internals
-    if bbl.IsAbstract then None else Some bbl.Range)
+    if bbl.IsAbstract then None else Some bbl.PPoint)
 
-/// Checks if the code of the first function holds all the code of the second,
-/// but not the other way around, as the entry of the first lies out of it.
+/// Checks if every block of the second function is one of the first, but not
+/// the other way around, as the entry of the first is none of the second. A
+/// function enters its part by a jump, so both have the same blocks there,
+/// while code that merely runs on over a function, such as data taken for code,
+/// has no block that starts where the function does.
 let private holds (outer: Function) inner =
-  let outerCode = codeOf outer |> Function.Merge
-  let innerCode = codeOf inner |> Function.Merge
-  let covers (code: AddrRange[]) (range: AddrRange) =
-    code |> Array.exists (fun r -> r.Min <= range.Min && range.Max <= r.Max)
-  innerCode.Length > 0
-  && Array.forall (covers outerCode) innerCode
-  && not (innerCode |> Array.exists (fun r -> r.IsIncluding outer.EntryPoint))
+  let outerStarts = blockStartsOf outer |> HashSet
+  let innerStarts = blockStartsOf inner
+  innerStarts.Length > 0
+  && Array.forall outerStarts.Contains innerStarts
+  && not (Array.contains (ProgramPoint(outer.EntryPoint, 0)) innerStarts)
 
 /// Finds the functions, given in the order of their entries, that start within
 /// a fragment of the given one, which is where a function holds code out of
