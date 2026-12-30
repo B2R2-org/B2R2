@@ -319,3 +319,44 @@ type TaskSchedulerTests() =
     let rdi = ArgLocation.Reg(Intel.Register.toRegID Intel.Register.RDI)
     let expected = ConditionalNoRet [ rdi, OnZero ]
     Assert.AreEqual<NonReturningStatus>(expected, f.NoRet)
+
+  (* f calls g, which calls f back, so the recovery takes f to return nowhere
+     at first, to get out of the cycle. Once it turns out that both return, f
+     builds again, and now goes on to call h, which calls f back as well. By
+     then the recovery takes f to return, without knowing yet that f pops eight
+     bytes as it does, so h has to learn that once f is built. *)
+  [<TestMethod>]
+  member _.``Callers learn how many bytes a function pops``() =
+    let hdl =
+      load "x64"
+        [ "c3" (* ret *)
+          "0f1f00" (* nop *)
+          "8b06" (* 0x4: f: mov eax, dword ptr [rsi] *)
+          "85c0" (* test eax, eax *)
+          "740a" (* je 0x14 *)
+          "e819000000" (* call g *)
+          "e81c000000" (* call h *)
+          "488d1529000000" (* 0x14: lea rdx, [rip + 0x29], the table of f *)
+          "486304ba" (* movsxd rax, dword ptr [rdx + rdi*4] *)
+          "4801d0" (* add rax, rdx *)
+          "ffe0" (* jmp rax *)
+          "c20800" (* 0x24: ret 8 *)
+          "90" (* nop *)
+          "e8d7ffffff" (* 0x28: g: call f *)
+          "c20800" (* ret 8 *)
+          "8b06" (* 0x30: h: mov eax, dword ptr [rsi] *)
+          "85c0" (* test eax, eax *)
+          "7405" (* je 0x3b *)
+          "e8c9ffffff" (* call f *)
+          "c20800" (* 0x3b: ret 8 *)
+          "6690" (* nop *)
+          "c3" (* 0x40: ret *)
+          "0f1f00" (* nop *)
+          "e0ffffff" (* 0x44: the table of f *)
+          "00000000" ]
+    let fns = recoverFrom ignore None [| 0x0UL; 0x4UL; 0x40UL |] hdl
+    let tryGetPops (v: IVertex<LowUIRBasicBlock>) =
+      let bbl = v.VData.Internals
+      if bbl.IsAbstract then Some bbl.AbstractContent.UnwindingBytes else None
+    let pops = fns |> Array.collect (_.CFG.Vertices >> Array.choose tryGetPops)
+    CollectionAssert.AreEqual([| 8; 8; 8; 8 |], pops)

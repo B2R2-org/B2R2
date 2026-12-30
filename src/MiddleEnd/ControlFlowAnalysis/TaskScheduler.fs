@@ -1472,6 +1472,34 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     dependenceMap.Confirm entryPoint
     |> Array.iter (notifySuccessToCaller entryPoint builder.CalleeInfo)
 
+  /// Checks if the function of the given builder holds a call of the given
+  /// callee that takes it to pop another number of bytes than the given one.
+  let mistakesPops callee pops (caller: ICFGBuildable<_, _>) =
+    caller.Context.CFG.Vertices
+    |> Array.exists (fun v ->
+      let bbl = v.VData.Internals
+      bbl.IsAbstract
+      && bbl.AbstractContent.EntryPoint = callee
+      && bbl.AbstractContent.UnwindingBytes <> pops)
+
+  /// Builds again the functions that called the function of the given builder
+  /// before it was built through, if it pops another number of bytes than they
+  /// were told, except those that hold no call of it with the wrong number.
+  /// They got on while the recovery took the function to be done, to get out of
+  /// a cycle of calls, and had only an earlier build to go by, if any.
+  let restartMistakenCallers (builder: ICFGBuildable<_, _>) =
+    let callee = builder.EntryPoint
+    let pops = builder.Context.ToCalleeInfo().Unwinding
+    if builder.CalleeInfo.Unwinding = pops then
+      ()
+    else
+      for addr in dependenceMap.GetConfirmedCallers callee do
+        let caller = builders[addr]
+        match caller.BuilderState with
+        | Invalid | ForceFinished -> ()
+        | Finished when not (mistakesPops callee pops caller) -> ()
+        | _ -> restartBuilderIfNotInProgress caller
+
   let reloadCallersAndFinalizeBuilder builder entryPoint =
     for callerAddr in dependenceMap.GetConfirmedCallers entryPoint do
       updateCallers builder builders[callerAddr]
@@ -1523,8 +1551,11 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       dbglog ManagerTid (nameof MoveOn) $"{entryPoint:x}"
 #endif
       builder.StartVerifying()
-      if consumeDelayedRequests builder || analyzeGaps builder then ()
-      else finalizeBuilder builder entryPoint
+      if consumeDelayedRequests builder || analyzeGaps builder then
+        ()
+      else
+        restartMistakenCallers builder
+        finalizeBuilder builder entryPoint
     | MoveOnButReloadCallers prevStatus ->
 #if CFGDEBUG
       dbglog ManagerTid (nameof MoveOnButReloadCallers)
