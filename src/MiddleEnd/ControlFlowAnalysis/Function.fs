@@ -268,7 +268,10 @@ type Function(entryPoint,
   /// one empty array among the functions without any.
   static member private CollectJumpTables(ctx: CFGBuildingContext<_, _>) =
     let tables = ctx.JumpTables
-    if tables.Count = 0 then [||] else Seq.toArray tables.Values
+    if tables.Count = 0 then
+      [||]
+    else
+      tables.Values |> Seq.map JmpTableInfo.leadByLowestJump |> Seq.toArray
 
   /// Creates a function of what the given context has built so far.
   static member internal OfContext(ctx: CFGBuildingContext<_, _>) =
@@ -306,10 +309,8 @@ type Function(entryPoint,
           if callees.ContainsKey callsite then ()
           else callees.Add(callsite, callee)
       let jmptbls =
-        fragments
-        |> Seq.collect (fun f -> f.JumpTables.Values)
-        |> Seq.append ctx.JumpTables.Values
-        |> Seq.toArray
+        Array.append [| ctx |] fragments
+        |> Array.collect Function.CollectJumpTables
       let fn =
         Function(ctx.FunctionAddress,
                  ctx.KnownName,

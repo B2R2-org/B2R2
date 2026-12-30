@@ -254,6 +254,38 @@ type TaskSchedulerTests() =
     let expected = [| 0x0UL; 0x10UL; 0x14UL; 0x20UL; 0x2cUL; 0x34UL |]
     CollectionAssert.AreEqual(expected, entries)
 
+  (* f jumps through its table from two places. The recovery reads the jump at
+     0x27 first, as the way to the one at 0x17 waits for h to return, but the
+     table names the lower one as its own whichever comes first. *)
+  [<TestMethod>]
+  member _.``The lowest jump leads the table that others share``() =
+    let hdl =
+      load "x64"
+        [ "85f6" (* f: test esi, esi *)
+          "7415" (* je 0x19 *)
+          "e827000000" (* call h *)
+          "488d1524000000" (* lea rdx, [rip + 0x24], the table *)
+          "486304ba" (* movsxd rax, dword ptr [rdx + rdi*4] *)
+          "4801d0" (* add rax, rdx *)
+          "ffe0" (* 0x17: jmp rax *)
+          "488d1514000000" (* 0x19: lea rdx, [rip + 0x14], the table *)
+          "486304ba" (* movsxd rax, dword ptr [rdx + rdi*4] *)
+          "4801d0" (* add rax, rdx *)
+          "ffe0" (* 0x27: jmp rax *)
+          "c3" (* 0x29: ret *)
+          "c3" (* 0x2a: ret *)
+          "9090909090" (* nop *)
+          "c3" (* h: ret *)
+          "0f1f00" (* nop *)
+          "f5fffffff6ffffff" (* 0x34: the table *)
+          "00000000" ]
+    let fns = recoverFrom ignore None [| 0x0UL; 0x30UL |] hdl
+    let f = fns |> Array.find (fun fn -> fn.EntryPoint = 0x0UL)
+    Assert.HasCount(1, f.JumpTables)
+    let table = f.JumpTables[0]
+    Assert.AreEqual<Addr>(0x17UL, table.InsAddr)
+    Assert.AreEqual<Addr list>([ 0x27UL ], table.WaitingInstructions)
+
   (* f dies on a null pointer before it jumps through its table, one case of
      which calls g, which calls f back. The recovery takes g to return nowhere
      at first, to get out of the cycle, so nothing seems to lead to the code

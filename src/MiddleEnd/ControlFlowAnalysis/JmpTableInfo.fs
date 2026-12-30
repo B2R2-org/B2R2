@@ -94,6 +94,17 @@ type JmpTableInfo =
 /// Provides functions to read the entries of a jump table.
 [<RequireQualifiedAccess>]
 module JmpTableInfo =
+  /// Returns the given table with the lowest of the jumps that share it as the
+  /// one that it belongs to, and the others waiting for it, in order. The
+  /// recovery leaves the table to the jump that it reads first, which hangs on
+  /// when the calls on the way to each turn out to return.
+  let internal leadByLowestJump jmptbl =
+    match List.sort (jmptbl.InsAddr :: jmptbl.WaitingInstructions) with
+    | lowest :: (_ :: _ as others) ->
+      { jmptbl with InsAddr = lowest; WaitingInstructions = others }
+    | _ ->
+      jmptbl
+
   /// Tells whether the given index lies past the entries that the range check
   /// of the given table admits, or that a mask on its index lets it select,
   /// when the code shifts its entries. Whatever a shifted entry holds sends the
