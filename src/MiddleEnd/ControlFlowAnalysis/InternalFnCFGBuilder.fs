@@ -158,7 +158,7 @@ type internal InternalFnCFGBuilder<'FnCtx, 'GlCtx>
       match BinFileOps.tryResolveName (hdl: BinHandle).File entryPoint with
       | Ok name -> name
       | Error _ -> null
-    let factory = BBLFactory source
+    let factory = BBLFactory(source, entryPoint)
     let strategy = strategy :> ICFGBuildingStrategy<'FnCtx, 'GlCtx>
     let fnCtx = strategy.CreateFunctionContext()
     let prio = strategy.ActionPrioritizer

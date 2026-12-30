@@ -319,6 +319,14 @@ module internal CFGRecoveryCommon =
     | _ ->
       false
 
+  /// Checks if the control that runs on to the given next address leaves the
+  /// part of the function that the given address lies in, which it never does,
+  /// as FrameEvidence tells: the code before is unreachable, or ends in a call
+  /// that does not return.
+  let runsOutOfPart (ctx: CFGBuildingContext<_, _>) addr next =
+    FrameEvidence.tryFindPartLimit ctx.BinHandle ctx.FunctionAddress addr
+    |> Option.exists (fun limit -> next >= limit)
+
   /// Checks if the jump at jmpAddr to the given target leaves the function of
   /// the given context: the target lies out of its range, as isWithinRange
   /// tells, and out of its fragments, as staysInFragment tells.
@@ -787,11 +795,14 @@ module internal CFGRecoveryCommon =
   /// context reaches the entry of another one, as reachesFragment tells,
   /// returning what entering it results in.
   let connectFalseTarget ctx cfgRec rules queue useTCHeuristic srcVertex fpp =
-    if useTCHeuristic && reachesFragment ctx (fpp: ProgramPoint).Address then
+    let next = (fpp: ProgramPoint).Address
+    if runsOutOfPart ctx (next - 1UL) next then
+      MoveOn
+    elif useTCHeuristic && reachesFragment ctx next then
       let bbl = (srcVertex: IVertex<LowUIRBasicBlock>).VData.Internals
       let jmpAddr = bbl.LastInstruction.Address
       let kind = FragmentWayKind.RunOn
-      enterFragment ctx cfgRec rules srcVertex kind jmpAddr fpp.Address
+      enterFragment ctx cfgRec rules srcVertex kind jmpAddr next
     else
       connectEdgeIfValid ctx cfgRec queue srcVertex InterCJmpFalseEdge fpp
       MoveOn
@@ -897,7 +908,9 @@ module internal CFGRecoveryCommon =
         | IEMark _ ->
           let last = srcData.LastInstruction
           let nextAddr = last.Address + uint64 last.Length
-          if useTailcallHeuristic && runsIntoOtherFunction ctx nextAddr then
+          if runsOutOfPart ctx last.Address nextAddr then
+            ()
+          elif useTailcallHeuristic && runsIntoOtherFunction ctx nextAddr then
             result <- handleRunInto ctx cfgRec rules srcVertex nextAddr
           elif useTailcallHeuristic && reachesFragment ctx nextAddr then
             let kind = FragmentWayKind.RunOn
@@ -1143,7 +1156,8 @@ module internal CFGRecoveryCommon =
     callee, ReturnAddress.ofCall callIns
 
   let connectRet ctx cfgRec (callee, fallthroughAddr) =
-    scanBBLsAndConnect ctx cfgRec callee fallthroughAddr RetEdge |> ignore
+    if runsOutOfPart ctx (fallthroughAddr - 1UL) fallthroughAddr then ()
+    else scanBBLsAndConnect ctx cfgRec callee fallthroughAddr RetEdge |> ignore
     (* Depending on the correctness of the noret analysis, there can always be
        an invalid returning edge. In such cases, we won't connect the edge, but
        we don't have to signal an error here. The rest of the process should

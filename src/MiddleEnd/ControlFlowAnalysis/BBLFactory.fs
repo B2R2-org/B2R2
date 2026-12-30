@@ -106,13 +106,14 @@ type internal BlockSource(hdl: BinHandle,
 
 /// Represents a per-function factory for basic blocks. Each BBL is memoized so
 /// that we do not create multiple BBLs for the same address. As this is a
-/// per-function structure, each different function has its own BBLFactory.
+/// per-function structure, each different function has its own BBLFactory,
+/// given where the function starts, which tells the parts split off it.
 ///
 /// This type is not thread-safe. Callers must not invoke ScanBBLs concurrently
 /// with any other member; concurrent reads alone are fine. The CFG recovery
 /// satisfies this as each builder is owned by one thread at a time and handed
 /// over through the scheduler's message channels.
-type BBLFactory internal(source: BlockSource) =
+type BBLFactory internal(source: BlockSource, entryPoint: Addr) =
   /// Lifts the instructions, or null while the factory lifts none, as it packs
   /// once its function is done.
   let mutable irBuilder: ILowUIRBuilder | null = null
@@ -259,11 +260,17 @@ type BBLFactory internal(source: BlockSource) =
     | ValueSome ins -> Ok ins
     | ValueNone -> source.Parse addr
 
-  let rec parseBlock (blocks: List<_>) acc insCount addr leader prev =
+  /// Parses the block at the given leader from the given address on, up to the
+  /// given limit, if any, where the code of the part that the block lies in
+  /// has to end, as FrameEvidence tells, returning where the block goes on.
+  let rec parseBlock (blocks: List<_>) acc insCount addr leader limit prev =
     match findInstruction addr with
     | Ok ins ->
       let nextAddr = addr + uint64 ins.Length
-      if ins.IsTerminator prev || (getLeaders ()).Contains nextAddr then
+      if Option.contains nextAddr limit && not (ins.IsTerminator prev) then
+        blocks.Add(leader, ins :: acc, insCount + 1)
+        Ok [||]
+      elif ins.IsTerminator prev || (getLeaders ()).Contains nextAddr then
         blocks.Add(leader, ins :: acc, insCount + 1)
         if ins.IsCall then
           Ok [||]
@@ -271,7 +278,7 @@ type BBLFactory internal(source: BlockSource) =
           ins.GetNextInstrAddrs() (* TODO: ARM mode switch *)
           |> Ok
       else
-        parseBlock blocks (ins :: acc) (insCount + 1) nextAddr leader ins
+        parseBlock blocks (ins :: acc) (insCount + 1) nextAddr leader limit ins
     | Error e ->
 #if CFGDEBUG
       dbglog ManagerTid (nameof BBLFactory)
@@ -295,8 +302,12 @@ type BBLFactory internal(source: BlockSource) =
   /// exists a BBL at the given address, then this simply returns an empty
   /// array. When parsing fails, this function can return an error result.
   let tryParse blocks addr =
-    if (getLeaders ()).Contains addr || isUnbackedImport addr then Ok [||]
-    else parseBlock blocks [] 0 addr addr null
+    if (getLeaders ()).Contains addr || isUnbackedImport addr then
+      Ok [||]
+    else
+      let limit =
+        FrameEvidence.tryFindPartLimit source.BinHandle entryPoint addr
+      parseBlock blocks [] 0 addr addr limit null
 
   /// Collects every block reachable from the given addresses, and answers
   /// whether all of them parsed.
@@ -596,11 +607,11 @@ type BBLFactory internal(source: BlockSource) =
   /// Creates a factory that has the instructions parsed with the given
   /// function, sharing nothing with any other factory.
   internal new(hdl, parse: Addr -> Result<IInstruction, _>, blkOptimizer) =
-    BBLFactory(BlockSource(hdl, parse, blkOptimizer))
+    BBLFactory(BlockSource(hdl, parse, blkOptimizer), 0UL)
 
   /// Creates a factory that takes the instructions from the given collection.
   new(hdl, instrs: InstructionCollection, blkOptimizer) =
-    BBLFactory(BlockSource(hdl, instrs.TryFind, blkOptimizer))
+    BBLFactory(BlockSource(hdl, instrs.TryFind, blkOptimizer), 0UL)
 
   /// Creates a factory that lifts basic blocks without optimizing their IR.
   new(hdl: BinHandle, instrs: InstructionCollection) =

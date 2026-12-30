@@ -14,6 +14,7 @@
     <Compile Include="CFGRecoveryFailure.fs" />
     <Compile Include="CompactBlockIndex.fs" />
     <Compile Include="LeaderSet.fs" />
+    <Compile Include="FrameEvidence.fs" />
     <Compile Include="BBLFactory.fs" />
     <Compile Include="IResettable.fs" />
     <Compile Include="IContextProvidable.fs" />
@@ -42,7 +43,6 @@
     <Compile Include="CFGBuilderTable.fs" />
     <Compile Include="FunctionDependenceMap.fs" />
     <Compile Include="FunctionCollection.fs" />
-    <Compile Include="FrameEvidence.fs" />
     <Compile Include="FragmentPromotion.fs" />
     <Compile Include="FragmentWatch.fs" />
     <Compile Include="TaskWorkerCommand.fs" />

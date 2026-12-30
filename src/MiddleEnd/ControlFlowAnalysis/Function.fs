@@ -239,11 +239,7 @@ type Function(entryPoint,
   static member private FindFragments(ctx: CFGBuildingContext<_, _>) =
     match ctx.BinHandle.File with
     | :? ELFBinFile as elf ->
-      let isPart addr =
-        elf.IsWithinSplitOffPart(ctx.FunctionAddress, addr)
-        || (elf.IsWithinFragment addr
-            && elf.TryFindFDERange addr
-               <> elf.TryFindFDERange ctx.FunctionAddress)
+      let isPart = FrameEvidence.isInPart elf ctx.FunctionAddress
       ctx.CFG.Vertices
       |> Array.choose (fun v ->
         let bbl = v.VData.Internals

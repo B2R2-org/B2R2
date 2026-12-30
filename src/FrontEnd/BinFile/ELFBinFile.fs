@@ -87,19 +87,23 @@ type ELFBinFile(path, bytes: byte[], baseAddrOpt, rfOpt) =
   /// so that the FDE covering a given address can be found by binary search.
   let sortedFDEs = lazy ExceptionData.getFDEs exn.Value.ExceptionFrame
 
+  /// Counts the given FDEs, sorted by where they begin, that begin at or
+  /// before the given address.
+  let countFDEsUpTo (fdes: (CIE * FDE)[]) addr =
+    let mutable lo = 0
+    let mutable hi = fdes.Length
+    while lo < hi do
+      let mid = lo + (hi - lo) / 2
+      if (snd fdes[mid]).PCBegin <= addr then lo <- mid + 1 else hi <- mid
+    lo
+
   /// Finds the FDE covering the given address, along with its CIE, which is
   /// the last FDE beginning at or before the address, provided that the
   /// address is before its end.
-  let findCoveringFDE (fdes: (CIE * FDE)[]) addr =
-    if Array.isEmpty fdes || (snd fdes[0]).PCBegin > addr then
-      None
-    else
-      let mutable lo = 0
-      let mutable hi = fdes.Length - 1
-      while lo < hi do
-        let mid = lo + (hi - lo + 1) / 2
-        if (snd fdes[mid]).PCBegin <= addr then lo <- mid else hi <- mid - 1
-      if addr < (snd fdes[lo]).PCEnd then Some fdes[lo] else None
+  let findCoveringFDE fdes addr =
+    match countFDEsUpTo fdes addr with
+    | 0 -> None
+    | n -> if addr < (snd fdes[n - 1]).PCEnd then Some fdes[n - 1] else None
 
   /// Finds the last of the given rows, which are in the order of the addresses
   /// that they start at, to start at or before the given address.
@@ -809,6 +813,14 @@ type ELFBinFile(path, bytes: byte[], baseAddrOpt, rfOpt) =
     findCoveringFDE sortedFDEs.Value addr
     |> Option.map (fun (_, fde) ->
       AddrRange.create fde.PCBegin (fde.PCEnd - 1UL))
+
+  /// Returns where the last FDE that begins at or before the given address
+  /// begins, along with where the next one does; None unless there are both.
+  member _.TryFindFDEStartsAround(addr: Addr) =
+    let fdes = sortedFDEs.Value
+    let next = countFDEsUpTo fdes addr
+    if next = 0 || next = fdes.Length then None
+    else Some(struct ((snd fdes[next - 1]).PCBegin, (snd fdes[next]).PCBegin))
 
   /// Checks if the FDE covering the given address starts mid-frame, which makes
   /// the code it covers a fragment of a function that starts elsewhere, such as

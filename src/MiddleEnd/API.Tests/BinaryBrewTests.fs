@@ -1760,6 +1760,40 @@ type BinaryBrewTests() =
                                       edgesFrom clamp 0x40104cUL)
 
   [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``The code of a part ends where another frame starts``() =
+    (* The part of pick at 0x401000, which its range check jumps to, ends
+       without a jump or a return, as code does that GCC finds unreachable. The
+       part of clamp follows at 0x401006, which is no code of pick. *)
+    let blocksOf code =
+      let bytes = readZippedBinary "elf_x64_framelesscold"
+      (ByteArray.ofHexString code).CopyTo(bytes, 0x1000)
+      (ByteArray.ofHexString "c390").CopyTo(bytes, 0x100c) (* die: ret; nop *)
+      let hdl = BinHandle.LoadFileBytes(bytes, ISA "x64")
+      let pick = BinaryBrew(hdl).Functions[0x40100eUL]
+      pick.CFG.Vertices
+      |> Array.choose (fun v ->
+        let bbl = v.VData.Internals
+        if bbl.IsAbstract || bbl.Range.Min >= 0x40100cUL then None
+        else Some(bbl.Range.Min, bbl.Range.Max))
+      |> Array.sort
+      |> Array.toList
+    let actual =
+      [ "b80100000090" (* mov eax,1; nop *)
+        "e80700000090" (* call die; nop *)
+        "90e808000000" (* nop; call pick *)
+        "740190909090" ] (* je past the first of four nops *)
+      |> List.map blocksOf
+    let expected =
+      [ [ 0x401000UL, 0x401005UL ]
+        [ 0x401000UL, 0x401004UL; 0x401005UL, 0x401005UL ]
+        [ 0x401000UL, 0x401005UL ]
+        [ 0x401000UL, 0x401001UL
+          0x401002UL, 0x401002UL
+          0x401003UL, 0x401005UL ] ]
+    Assert.AreEqual<(Addr * Addr) list list>(expected, actual)
+
+  [<TestMethod>]
   member _.``A call does not return past its cold part``() =
     (* die returns here, as errfinish of PostgreSQL does on a mere warning, and
        the cold part of pick calls it last. The cold part of clamp follows, so
