@@ -43,6 +43,11 @@ type internal RecoveryNotes() =
   /// Gets the gap addresses which have been identified as data.
   member val GapBlacklist = HashSet<Addr>()
 
+  /// Gets the addresses of the gaps that hold no code of the function, as far
+  /// as it has been built: a gap that starts at the same address may hold some
+  /// once the function starts over, as when a jump table of it got shorter.
+  member val GapsWithoutCode = HashSet<Addr>()
+
   /// Gets the addresses of the indirect calls right before a literal that the
   /// function loads, which never return.
   member val CallsBeforeLiterals = HashSet<Addr>()
@@ -80,6 +85,7 @@ type internal RecoveryNotes() =
   /// makes it build otherwise than before.
   member this.Reset() =
     this.GapAnalysisVertices.Clear()
+    this.GapsWithoutCode.Clear()
     this.LinkReturns.Clear()
     this.JumpReturns.Clear()
     this.BlocksPastBoundary.Clear()

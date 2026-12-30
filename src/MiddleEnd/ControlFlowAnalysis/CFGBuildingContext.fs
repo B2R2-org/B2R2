@@ -396,12 +396,6 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
       | notes ->
         notes
 
-  /// Gap addresses, which have been identified as data. By adding these
-  /// addresses to this blacklist, we prevent performing gap analysis on
-  /// these addresses again.
-  member internal _.GapBlacklist
-    with get(): IReadOnlySet<Addr> = (notesSoFar ()).GapBlacklist
-
   /// Addresses of the indirect calls right before a literal that the function
   /// loads, which never return. Finding one rebuilds the function, which
   /// keeps them, as the load that tells may again come after the call.
@@ -1034,7 +1028,10 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     if this.JumpTables.Count = 0 then
       None
     else
-      let isWorthy (gap: AddrRange) = not (this.GapBlacklist.Contains gap.Min)
+      let notes = notesSoFar ()
+      let isWorthy (gap: AddrRange) =
+        not (notes.GapBlacklist.Contains gap.Min)
+        && not (notes.GapsWithoutCode.Contains gap.Min)
       match this.AnalyzeGap gapEnd |> Array.tryFind isWorthy with
       | Some gap ->
         Some gap.Min

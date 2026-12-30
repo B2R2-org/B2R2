@@ -28,8 +28,10 @@ open System.Threading
 open Microsoft.VisualStudio.TestTools.UnitTesting
 open B2R2
 open B2R2.FrontEnd
+open B2R2.MiddleEnd.BinGraph
 open B2R2.MiddleEnd.ControlFlowAnalysis
 open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
+open B2R2.MiddleEnd.ControlFlowGraph
 
 /// Tests the order that the scheduler builds functions in. The tests stand in
 /// for the only worker, which takes a command only once the scheduler has
@@ -48,7 +50,7 @@ type TaskSchedulerTests() =
         member _.GuessMore _ = guesses
       interface IIncrementalFunctionIdentifiable with
         member _.Identify() = [| 0x0UL |]
-        member _.IdentifyMore _ = found }
+        member _.IdentifyMore _ = found } :> IIncrementalFunctionIdentifiable
 
   /// Waits until the scheduler has handled every message: the first reply comes
   /// after those posted so far, and the second one after what the scheduler
@@ -70,26 +72,33 @@ type TaskSchedulerTests() =
     | NotAvailable ->
       ()
 
-  /// Recovers the functions of the given code of 32-bit ARM, which starts at
-  /// address zero with the entry of the binary, returning where they start. The
-  /// given function readies the table of the builders first.
-  let recoverWith ready found guesses (code: string list) =
+  /// Recovers the functions of the given code of the given ISA, which starts at
+  /// address zero, from the given entries on. The given function readies the
+  /// table of the builders first.
+  let recoverFrom isa ready identification entries (code: string list) =
     let bytes = code |> String.concat "" |> ByteArray.ofHexString
-    let hdl = BinHandle.LoadRawImage(bytes, ISA "armv7")
+    let hdl = BinHandle.LoadRawImage(bytes, ISA(isa: string))
     let strategy = CFGRecovery<DummyContext, DummyContext>()
     let table = CFGBuilderTable(hdl, ExceptionInfo hdl, null, strategy)
     ready table
     let stream = TaskWorkerCommandStream<DummyContext, DummyContext>()
     let depMap = FunctionDependenceMap()
-    let identification = newIdentification found guesses
     let scheduler =
-      TaskScheduler<_, _>(table, strategy, stream, depMap, Some identification)
+      TaskScheduler<_, _>(table, strategy, stream, depMap, identification)
     use cts = new CancellationTokenSource()
     let msgbox = scheduler.Start cts.Token
-    scheduler.StartRecovery(identification.Identify())
+    scheduler.StartRecovery entries
     try work scheduler stream msgbox strategy 0
     finally cts.Cancel()
-    table.ToFunctions() |> Array.map _.EntryPoint
+    table.ToFunctions()
+
+  /// Recovers the functions of the given code of 32-bit ARM, which starts at
+  /// address zero with the entry of the binary, returning where they start. The
+  /// given function readies the table of the builders first.
+  let recoverWith ready found guesses code =
+    let identification = Some(newIdentification found guesses)
+    recoverFrom "armv7" ready identification [| 0x0UL |] code
+    |> Array.map _.EntryPoint
 
   let recover found guesses code = recoverWith ignore found guesses code
 
@@ -129,3 +138,39 @@ type TaskSchedulerTests() =
           "1080bde8" (* pop {r4, pc} *)
           "1eff2fe1" (* f: bx lr *) ]
     CollectionAssert.AreEqual([| 0x0UL; 0x4UL; 0x10UL |], entries)
+
+  (* The table of f has six entries at first, and the nops between its two cases
+     are a gap without code. The table of g starts at the last entry, however,
+     so f builds again with five, which all go to the first case, and the gap
+     that starts with the nops now holds the other case, too. *)
+  [<TestMethod>]
+  member _.``A gap without code may hold some as its function starts over``() =
+    let fns =
+      recoverFrom "x64" ignore None [| 0x0UL; 0x20UL; 0x38UL |]
+        [ "488d1535000000" (* f: lea rdx, [rip + 0x35], the table of f *)
+          "486304ba" (* movsxd rax, dword ptr [rdx + rdi*4] *)
+          "4801d0" (* add rax, rdx *)
+          "ffe0" (* jmp rax *)
+          "b801000000" (* 0x10: mov eax, 1 *)
+          "c3" (* ret *)
+          "660f1f440000" (* nop *)
+          "c3" (* 0x1c: ret *)
+          "0f1f00" (* nop *)
+          "488d1529000000" (* g: lea rdx, [rip + 0x29], the table of g *)
+          "486304ba" (* movsxd rax, dword ptr [rdx + rdi*4] *)
+          "4801d0" (* add rax, rdx *)
+          "ffe0" (* jmp rax *)
+          "c3" (* 0x30: ret *)
+          "0f1f8000000000" (* nop *)
+          "c3" (* 0x38: ret *)
+          "0f1f00" (* nop *)
+          "d4ffffffd4ffffffd4ffffffd4ffffffd4ffffff" (* 0x3c: the table of f *)
+          "e0ffffff" (* 0x50: the table of g *)
+          "00000000" ]
+    let f = fns |> Array.find (fun fn -> fn.EntryPoint = 0x0UL)
+    let holdsOtherCase (v: IVertex<LowUIRBasicBlock>) =
+      let bbl = v.VData.Internals
+      not bbl.IsAbstract && bbl.Range.IsIncluding 0x1cUL
+    Assert.HasCount(1, f.JumpTables)
+    Assert.AreEqual<int>(5, f.JumpTables[0].NumEntries)
+    Assert.HasCount(1, Array.filter holdsOtherCase f.CFG.Vertices)
