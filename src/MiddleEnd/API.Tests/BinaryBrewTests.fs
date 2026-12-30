@@ -3778,6 +3778,45 @@ type BinaryBrewTests() =
     check "01" "00" NotNoRet
     check "01" "01" NoRet
 
+  (* f dies on a null pointer, and goes on to h, which dies on a null pointer
+     that f reads from memory. What h does tells nothing of the argument of f,
+     which f still dies on. *)
+  [<TestMethod>]
+  member _.``BinaryBrew keeps the guard of a conditional tail call``() =
+    let rdi = ArgLocation.Reg(Intel.Register.toRegID Intel.Register.RDI)
+    let code =
+      [ "e80b000000e826000000c3cccccccccc" (* main: f(); h(); ret *)
+        "4885ff7506e826000000c3" (* f: if !a die *)
+        "488b3feb10" (* 0x1b: mov rdi, [rdi]; jmp h *)
+        String.replicate 16 "cc"
+        "4885ff7505e806000000c3cccccccccc" (* h: if !a die; ret *)
+        "0f0b" ] (* die: ud2 *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let expected = ConditionalNoRet [ rdi, OnZero ]
+    Assert.AreEqual<NonReturningStatus>(expected, fns[0x30UL].NoRet)
+    Assert.AreEqual<NonReturningStatus>(expected, fns[0x10UL].NoRet)
+
+  (* f dies on a null second argument, and passes the first one on to h, which
+     dies unless it is zero, before it returns: either keeps f from it. *)
+  [<TestMethod>]
+  member _.``BinaryBrew joins a guard with a conditional call``() =
+    let reg r = ArgLocation.Reg(Intel.Register.toRegID r)
+    let code =
+      [ "e80b000000e826000000c3cccccccccc" (* main: f(); h(); ret *)
+        "4885f67506e826000000c3" (* f: if !b die *)
+        "e810000000c3" (* 0x1b: h(a); ret *)
+        String.replicate 15 "cc"
+        "85ff7405e807000000c3cccccccccccc" (* h: if a die; ret *)
+        "0f0b" ] (* die: ud2 *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let expected =
+      NoRetGuards.ofTerms
+        [ reg Intel.Register.RSI, OnZero
+          reg Intel.Register.RDI, OnNonZero ]
+    Assert.AreEqual<NonReturningStatus>(expected, fns[0x10UL].NoRet)
+
   [<TestMethod>]
   [<Timeout(10000)>]
   member _.``BinaryBrew relaxes a recursive disjunction and keeps null``() =
