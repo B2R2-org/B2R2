@@ -360,3 +360,49 @@ type TaskSchedulerTests() =
       if bbl.IsAbstract then Some bbl.AbstractContent.UnwindingBytes else None
     let pops = fns |> Array.collect (_.CFG.Vertices >> Array.choose tryGetPops)
     CollectionAssert.AreEqual([| 8; 8; 8; 8 |], pops)
+
+  (* The first jump of f does not run if the lowest byte of the argument is
+     zero, which keeps its index from being 241, but lets it be larger. That is
+     no range check, so the second table, which starts right past the two
+     entries of the first one, is a table of its own. The section goes on past
+     as many entries, as the first table might. *)
+  [<TestMethod>]
+  member _.``A comparison with one value bounds no table``() =
+    let bytes = readZippedBinary "elf_x64_exec"
+    let code =
+      [ "85f6" (* f: test esi, esi *)
+        "741e" (* je 0x22 *)
+        "400fb6c7" (* movzx eax, dil *)
+        "84c0" (* test al, al *)
+        "7429" (* je 0x35 *)
+        "83e80f" (* sub eax, 0xf *)
+        "0fb6c0" (* movzx eax, al *)
+        "488d1527000000" (* lea rdx, [rip + 0x27], the first table *)
+        "48630482" (* movsxd rax, dword ptr [rdx + rax*4] *)
+        "4801d0" (* add rax, rdx *)
+        "ffe0" (* jmp rax *)
+        "0fb602" (* 0x22: movzx eax, byte ptr [rdx] *)
+        "488d151c000000" (* lea rdx, [rip + 0x1c], the second table *)
+        "48630482" (* movsxd rax, dword ptr [rdx + rax*4] *)
+        "4801d0" (* add rax, rdx *)
+        "ffe0" (* jmp rax *)
+        "c3" (* 0x35: ret *)
+        "c3" (* 0x36: ret *)
+        "c3" (* 0x37: ret *)
+        "c3" (* 0x38: ret *)
+        "0f1f00" (* nop *)
+        "c3" (* 0x3c: ret *)
+        "0f1f00" (* nop *)
+        "f5fffffff6ffffff" (* 0x40: the first table *)
+        "effffffff0ffffff" (* 0x48: the second table *)
+        "00000000" ]
+    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x1050)
+    let sectionSize = 0x3a80 (* in the header of .text *)
+    bytes[sectionSize + 1] <- 0x8uy
+    let hdl = BinHandle.LoadFileBytes(bytes, ISA "x64")
+    let tables =
+      recoverFrom ignore None [| 0x401050UL; 0x40108cUL |] hdl
+      |> Array.collect _.JumpTables
+      |> Array.map (fun tbl -> tbl.TableAddress - 0x401050UL, tbl.NumEntries)
+      |> Array.sort
+    CollectionAssert.AreEqual([| 0x40UL, 2; 0x48UL, 2 |], tables)
