@@ -70,10 +70,22 @@ module private CalleeClobberHelper =
         ()
     visited
 
-  let collectRegsWrittenIn (vertices: HashSet<_>) =
+  /// Checks if the given vertex stands for a call that the function makes to
+  /// itself.
+  let isSelfCall (ctx: CFGBuildingContext<_, _>) (v: IVertex<_>) =
+    let blk = (v: IVertex<LowUIRBasicBlock>).VData.Internals
+    blk.IsAbstract
+    && blk.AbstractContent.EntryPoint = ctx.FunctionAddress
+
+  /// Collects the registers that the given vertices of the function write. A
+  /// call to itself writes no more than the function does anyway, while its
+  /// summary, made before the function is done, says that it writes whatever
+  /// the calling convention lets it.
+  let collectRegsWrittenIn ctx (vertices: HashSet<_>) =
     let written = HashSet<RegisterID>()
     for v in vertices do
-      (v: IVertex<LowUIRBasicBlock>).VData.CollectWrittenRegisters written
+      if isSelfCall ctx v then ()
+      else v.VData.CollectWrittenRegisters written
     written
 
   /// Collects the registers of the variables that make up the given register
@@ -113,7 +125,7 @@ module private CalleeClobberHelper =
       all
     else
       let vertices = collectVerticesToExits ctx.CFG returning
-      let written = collectRegsWrittenIn vertices
+      let written = collectRegsWrittenIn ctx vertices
       all |> Set.filter (isModified hdl written)
 
   /// Updates the registers of the context that the function may modify.

@@ -3342,6 +3342,25 @@ type BinaryBrewTests() =
     Assert.AreEqual<CalleeInfo list>(expected, actual)
 
   [<TestMethod>]
+  member _.``A function that calls itself clobbers what it writes``() =
+    (* The function counts EDI down to zero by calling itself, and touches no
+       other register that a callee may modify, so its callers may keep what
+       they have in R11 over a call to it, as GCC does. *)
+    let code =
+      [ "85ff" (* 0x0: test edi,edi *)
+        "7407" (* je 0xb *)
+        "ffcf" (* dec edi *)
+        "e8f5ffffff" (* call 0x0 *)
+        "c3" (* 0xb: ret *) ]
+      |> String.concat ""
+      |> ByteArray.ofHexString
+    let brew = brewCodeWith code (CFGRecovery())
+    let clobbered = Set.ofSeq brew.Builders[0x0UL].Context.ClobberedRegs
+    let clobbers = Intel.Register.toRegID >> clobbered.Contains
+    Assert.AreEqual<bool>(true, clobbers Intel.Register.RDI)
+    Assert.AreEqual<bool>(false, clobbers Intel.Register.R11)
+
+  [<TestMethod>]
   member _.``Recovery Starts Each Analysis From The Current Graph``() =
     let bytes = readZippedBinary "elf_x64_iplt"
     let brew = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64"))
