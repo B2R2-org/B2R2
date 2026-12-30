@@ -1185,7 +1185,10 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   /// given builder runs on into, and builds the function again to take in the
   /// code there, before the given result counts. The function keeps what it
   /// found of its return before, which its callers know, to compare it with
-  /// what it finds this time.
+  /// what it finds this time. A guess that a worker builds, or is yet to,
+  /// bounds the function until it reports. The function stops until then, and
+  /// builds again as giveUpGuess tells, since it would only run into the guess
+  /// again before that, and forever if it is more urgent than the guess.
   let rebuildPastGuess (builder: ICFGBuildable<_, _>) guess result =
     match result with
     | MoveOnButReloadCallers prevStatus ->
@@ -1193,8 +1196,12 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     | _ ->
       ()
     refuteEntry guess
-    jumpTables.Forget builder.EntryPoint
-    restartBuilder builder
+    if isRefutedGuess guess then
+      builder.Stop()
+      taskStream.MakeUrgent guess
+    else
+      jumpTables.Forget builder.EntryPoint
+      restartBuilder builder
 
   /// Checks if the fragment of the given builder holds the code at the entry
   /// of a fragment within its range that came to light after it started to
