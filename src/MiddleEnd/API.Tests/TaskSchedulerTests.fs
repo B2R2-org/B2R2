@@ -27,6 +27,7 @@ namespace B2R2.MiddleEnd.Tests
 open System.Threading
 open Microsoft.VisualStudio.TestTools.UnitTesting
 open B2R2
+open B2R2.ABI
 open B2R2.FrontEnd
 open B2R2.MiddleEnd.BinGraph
 open B2R2.MiddleEnd.ControlFlowAnalysis
@@ -252,3 +253,37 @@ type TaskSchedulerTests() =
       |> Array.map _.EntryPoint
     let expected = [| 0x0UL; 0x10UL; 0x14UL; 0x20UL; 0x2cUL; 0x34UL |]
     CollectionAssert.AreEqual(expected, entries)
+
+  (* f dies on a null pointer before it jumps through its table, one case of
+     which calls g, which calls f back. The recovery takes g to return nowhere
+     at first, to get out of the cycle, so nothing seems to lead to the code
+     past the call by then. If f took it for a gap, f would return there, as
+     far as f knows, whether its argument is null or not. *)
+  [<TestMethod>]
+  member _.``No gap is sought until every callee is built``() =
+    let hdl =
+      load "x64"
+        [ "c3" (* ret *)
+          "0f1f8000000000" (* nop *)
+          "4885ff" (* 0x8: f: test rdi, rdi *)
+          "7505" (* jne 0x12 *)
+          "e846000000" (* call die *)
+          "488d1533000000" (* 0x12: lea rdx, [rip + 0x33], the table *)
+          "486304b2" (* movsxd rax, dword ptr [rdx + rsi*4] *)
+          "4801d0" (* add rax, rdx *)
+          "ffe0" (* jmp rax *)
+          "e805000000" (* 0x22: call g *)
+          "c3" (* ret *)
+          "c3" (* 0x28: ret *)
+          "0f1f00" (* nop *)
+          "e8d7ffffff" (* 0x2c: g: call f *)
+          "c3" (* ret *)
+          String.replicate 26 "90"
+          "dcffffffd6ffffff" (* 0x4c: the table *)
+          "00000000"
+          "0f0b" (* 0x58: die: ud2 *) ]
+    let fns = recoverFrom ignore None [| 0x0UL; 0x8UL; 0x2cUL; 0x58UL |] hdl
+    let f = fns |> Array.find (fun fn -> fn.EntryPoint = 0x8UL)
+    let rdi = ArgLocation.Reg(Intel.Register.toRegID Intel.Register.RDI)
+    let expected = ConditionalNoRet [ rdi, OnZero ]
+    Assert.AreEqual<NonReturningStatus>(expected, f.NoRet)

@@ -77,10 +77,12 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   /// Errors that broke the scheduler itself, which abort the whole recovery.
   let fatalErrors = List<exn>()
 
-  /// Whether the identification may still find functions in what has been
-  /// built. Gap analysis waits until it finds no more, since a gap may hold
-  /// such a function.
-  let mutable isIdentifying = Option.isSome identification
+  /// Whether the recovery is yet to build every function through, or the
+  /// identification may still find functions in what has been built. Gap
+  /// analysis waits until then, since a gap may hold such a function, or be
+  /// none: code past a call seems to be one as long as the recovery takes the
+  /// callee to return nowhere, to get out of a cycle of calls.
+  let mutable isIdentifying = true
 
   /// The identification as one that reads each function as soon as it is
   /// built, if it is one.
@@ -855,7 +857,8 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     builder.Context.TryFindGap(findGapEnd builder)
 
   /// Reopens a function that finished while gap analysis waited to analyze its
-  /// first gap, telling whether it has one.
+  /// first gap, telling whether it has one. One without any lets go again of
+  /// what looking for a gap has parsed.
   let resumeGapAnalysis addr =
     let builder = builders[addr]
     if builder.BuilderState <> Finished then
@@ -868,6 +871,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
         scheduleCFGBuilding addr
         true
       | None ->
+        builder.Context.ReleaseRecoveryState()
         false
 
   /// Stops identifying and resumes the gap analyses that waited for it,
