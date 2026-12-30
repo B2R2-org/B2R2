@@ -3268,6 +3268,26 @@ type BinaryBrewTests() =
     Assert.AreEqual<NonReturningStatus>(NotNoRet, status)
 
   [<TestMethod>]
+  member _.``A realigned stack may be put back through the stack pointer``() =
+    (* GCC -O3 frees its frame from where the stack pointer is, rather than from
+       the frame pointer, to pop where the stack was. The end that frees too
+       little pops something else. *)
+    let judge free =
+      judgeCallee
+        (ISA "x64")
+        [ "4c8d5424084883e4e0" (* lea r10,[rsp+8]; and rsp,-32 *)
+          "41ff72f8554889e5" (* push [r10-8]; push rbp; mov rbp,rsp *)
+          "41524883ec08" (* push r10; sub rsp,8 *)
+          "e80c000000" (* call g *)
+          free
+          "415a5d" (* pop r10; pop rbp *)
+          "498d62f8c3" (* lea rsp,[r10-8]; ret *)
+          "c3" ] (* g: ret *)
+    (* add rsp,8, and add rsp,0 *)
+    let actual = [ "4883c408"; "4883c400" ] |> List.map judge
+    Assert.AreEqual<NonReturningStatus list>([ NotNoRet; NoRet ], actual)
+
+  [<TestMethod>]
   member _.``BinaryBrew takes the frame that __SEH_prolog4 sets up``() =
     (* push 8; push 0x100; call __SEH_prolog4; ret. The caller goes on in the
        frame that the helper sets up, at EBP. *)

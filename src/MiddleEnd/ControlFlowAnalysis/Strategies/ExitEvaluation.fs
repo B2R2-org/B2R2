@@ -591,22 +591,26 @@ module internal ExitEvaluation =
           next
     go entryState root
 
-  /// Forgets what every register holds that the function writes, but for the
-  /// frame pointer, as the code between the opening and an exit may leave
-  /// anything there.
+  /// Forgets what every register holds that the function writes, as the code
+  /// between the opening and an exit may leave anything there, but for the
+  /// frame pointer, and the stack pointer, which points where the opening left
+  /// it as the function ends, unless it puts the stack back from the former.
   let private forgetBody env (g: LowUIRCFG) state =
     let ids = g.Vertices |> Array.map _.ID |> HashSet
     let regs, _ = collectWrites env g ids
-    let isKept rid = env.Hdl.RegisterFactory.IsFramePointer rid
+    let isKept rid =
+      rid = env.SP || env.Hdl.RegisterFactory.IsFramePointer rid
     let forget regs rid = if isKept rid then regs else Map.add rid Unknown regs
     { state with Regs = Seq.fold forget state.Regs regs }
 
   /// Checks if the return that ends the given vertex pops what the call left
   /// on the stack, provided that the code of the function keeps its frame
-  /// pointer and what the opening saved in the frame, as code does that a
-  /// compiler makes. A function that realigns its stack saves where the stack
-  /// was, and puts it back from there as it returns, which this tells without
-  /// going through the paths in between, however large the function is.
+  /// pointer, its stack pointer, and what the opening saved in the frame, as
+  /// code that a compiler makes does. What the exit pops tells if it does not:
+  /// it is no return address then. A function that realigns its stack saves
+  /// where the stack was, and puts it back from there as it returns, which this
+  /// tells without going through the paths in between, however large the
+  /// function is.
   let private putsStackBack (ctx: CFGBuildingContext<_, _>) v =
     let g = ctx.CFG
     let env = { makeEnv ctx.BinHandle with SparesFrame = true }
