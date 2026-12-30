@@ -478,3 +478,57 @@ type TaskSchedulerTests() =
       |> Array.collect _.JumpTables
       |> Array.map _.NumEntries
     CollectionAssert.AreEqual([| 3; 3 |], counts)
+
+  (* f jumps through its table from two places, each past a call. The recovery
+     reads the jump past the callee that is done by then first, which may be the
+     other one once the table of g cuts that of f short and f builds again, when
+     both callees are done. Both jumps have their cases all the same. *)
+  [<DataRow(0x38UL, 0x3cUL)>]
+  [<DataRow(0x3cUL, 0x38UL)>]
+  [<TestMethod>]
+  member _.``Jumps share a table in whichever order they come``(first, second) =
+    let hdl =
+      load "x64"
+        [ "85f6" (* f: test esi, esi *)
+          "741a" (* je 0x1e *)
+          "e82f000000" (* call 0x38 *)
+          "488d1548000000" (* lea rdx, [rip + 0x48], the table of f *)
+          "486304ba" (* movsxd rax, dword ptr [rdx + rdi*4] *)
+          "4801d0" (* add rax, rdx *)
+          "ffe0" (* 0x17: jmp rax *)
+          "9090909090" (* nop *)
+          "e819000000" (* 0x1e: call 0x3c *)
+          "488d152e000000" (* lea rdx, [rip + 0x2e], the table of f *)
+          "486304ba" (* movsxd rax, dword ptr [rdx + rdi*4] *)
+          "4801d0" (* add rax, rdx *)
+          "ffe0" (* 0x31: jmp rax *)
+          "c3" (* 0x33: ret *)
+          "c3" (* 0x34: ret *)
+          "0f1f00" (* nop *)
+          "c3" (* 0x38: ret *)
+          "0f1f00" (* nop *)
+          "c3" (* 0x3c: ret *)
+          "0f1f00" (* nop *)
+          "488d1531000000" (* 0x40: g: lea rdx, [rip + 0x31], the table of g *)
+          "486304ba" (* movsxd rax, dword ptr [rdx + rdi*4] *)
+          "4801d0" (* add rax, rdx *)
+          "ffe0" (* jmp rax *)
+          "0f1f00" (* nop *)
+          "c3" (* 0x53: ret *)
+          "c3" (* 0x54: ret *)
+          "0f1f00" (* nop *)
+          "dbffffffdcffffff" (* 0x58: the table of f *)
+          String.replicate 6 "dbffffff"
+          "dbffffff" (* 0x78: the table of g *)
+          "00000000" ]
+    let entries = [| first; 0x0UL; second; 0x40UL; 0x54UL |]
+    let fns = recoverFrom ignore None entries hdl
+    let f = fns |> Array.find (fun fn -> fn.EntryPoint = 0x0UL)
+    let countCases jump =
+      f.CFG.Edges
+      |> Array.filter (fun e ->
+        e.Label = IndirectJmpEdge
+        && e.First.VData.Internals.LastInstruction.Address = jump)
+      |> Array.length
+    let counts = Array.map countCases [| 0x17UL; 0x31UL |]
+    CollectionAssert.AreEqual([| 2; 2 |], counts)
