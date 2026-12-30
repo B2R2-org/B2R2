@@ -450,3 +450,31 @@ type TaskSchedulerTests() =
       |> Array.map (fun tbl -> tbl.TableAddress - 0x401050UL, tbl.NumEntries)
       |> Array.sort
     CollectionAssert.AreEqual([| 0x34UL, 3; 0x40UL, 2 |], tables)
+
+  (* f and g jump through a table of functions that holds g itself. g finds its
+     own entry there, which ends the table no more than those of the others do,
+     neither for g nor for f, whichever of them builds first. *)
+  [<DataRow(0x0UL, 0x8UL)>]
+  [<DataRow(0x8UL, 0x0UL)>]
+  [<TestMethod>]
+  member _.``A table of functions may hold one that uses it``(first, second) =
+    let bytes = readZippedBinary "elf_x64_exec"
+    let code =
+      [ "ff24fd68104000" (* f: jmp qword ptr [rdi*8 + 0x401068] *)
+        "90" (* nop *)
+        "ff24fd68104000" (* 0x8: g: jmp qword ptr [rdi*8 + 0x401068] *)
+        "90" (* nop *)
+        "c3" (* 0x10: ret *)
+        "0f1f00" (* nop *)
+        "c3" (* 0x14: ret *)
+        "0f1f00" (* nop *)
+        "601040000000000058104000000000006410400000000000" (* 0x18: the table *)
+        "0000000000000000" ]
+    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x1050)
+    let hdl = BinHandle.LoadFileBytes(bytes, ISA "x64")
+    let entries = Array.map ((+) 0x401050UL) [| first; second; 0x10UL; 0x14UL |]
+    let counts =
+      recoverFrom ignore None entries hdl
+      |> Array.collect _.JumpTables
+      |> Array.map _.NumEntries
+    CollectionAssert.AreEqual([| 3; 3 |], counts)

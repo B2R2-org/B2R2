@@ -1856,6 +1856,15 @@ module internal CFGRecoveryCommon =
       scanBBLsAndConnect ctx cfgRec srcVertex dstAddr IndirectJmpEdge
       |> toCFGResult
 
+  /// Calls the function at the given target, which a table of functions holds,
+  /// as the tail of the function of the given context, by the jump that ends
+  /// the given vertex.
+  let callTableFunction ctx cfgRec rules srcVertex dstAddr =
+    let vData = (srcVertex: IVertex<LowUIRBasicBlock>).VData.Internals
+    let callsite = LeafCallSite vData.LastInstruction.Address
+    let act = MakeTlCall(callsite, dstAddr, CalleeInfo.Unknown)
+    handleCall ctx cfgRec rules srcVertex callsite dstAddr act
+
   let recoverJumpTableEntry ctx cfgRec rules idx jmptbl dstAddr =
     let callsite = LeafCallSite (jmptbl: JmpTableInfo).InsAddr
     let srcVertex = getCallerVertex ctx callsite
@@ -1884,19 +1893,18 @@ module internal CFGRecoveryCommon =
         FailStop ErrorCase.FailedToRecoverCFG
     elif liesPastTable srcVertex jmptbl idx dstAddr then
       endTableBefore ctx jmptbl idx
-    elif jmptbl.IsFunctionPointerTable then
+    elif jmptbl.IsFunctionPointerTable && dstAddr <> fnAddr then
       if not isDstFuncEntry then (* End of the table. *)
         endTableBefore ctx jmptbl idx
       else
-        let lastInsAddr = srcVertex.VData.Internals.LastInstruction.Address
-        let callsite = LeafCallSite lastInsAddr
-        let act = MakeTlCall(callsite, dstAddr, CalleeInfo.Unknown)
-        handleCall ctx cfgRec rules srcVertex callsite dstAddr act
+        callTableFunction ctx cfgRec rules srcVertex dstAddr
     elif isHoleTarget ctx rules isDstFuncEntry dstAddr then
       (* A hole in the table: it adds no edge, but the entries after it are
          still part of the table, so we move on to the next one. *)
       MoveOn
     else
+      (* A table of functions may hold the function itself, which goes back to
+         its own entry then. *)
       connectCase ctx cfgRec rules srcVertex jmptbl dstAddr
 
   let sendJmpTblRecoverySuccess ctx rules queue jmptbl idx =
