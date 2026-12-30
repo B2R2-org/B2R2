@@ -137,6 +137,7 @@ let private parseExnTable toolBox cls exnTblSection entries =
       DataAlignmentFactor = 0L
       ReturnAddressRegister = 0uy
       InitialUnwinding = CIE.emptyInitialUnwinding 0uy
+      MovesInitialCFA = false
       Augmentations = [] }
   let fdes, lsdas =
     readExnTableEntry ([], Map.empty) toolBox.Reader cls span secAddr entries

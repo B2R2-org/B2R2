@@ -102,6 +102,7 @@ type DWARFTests() =
           { Rule = Map.ofList [ ReturnAddress, Offset -8L ]
             CFARegister = 7uy
             CFA = RegPlusOffset(rsp, 8) }
+      MovesInitialCFA = false
       Augmentations = [] }
 
   /// Interprets the given call frame instructions as those of an FDE of the

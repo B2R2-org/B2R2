@@ -178,6 +178,6 @@ module internal FDE =
         PCEnd = e
         LSDAPointer = lsdaPointer
         UnwindingInfo = info
-        StartsMidFrame = startsMidFrame instrs.Span }
+        StartsMidFrame = cie.MovesInitialCFA || startsMidFrame instrs.Span }
     | None ->
       raise CIENotFoundByFDEException

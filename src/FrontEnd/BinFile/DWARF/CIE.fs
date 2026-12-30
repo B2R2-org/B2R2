@@ -57,6 +57,10 @@ and internal CIE =
     /// is lazily computed, as the initial instructions need not be interpreted
     /// unless an actual unwinding result is requested.
     InitialUnwinding: Lazy<InitialUnwindingState>
+    /// Tells whether the initial instructions move the CFA from where they
+    /// have defined it first, which is where a function entry has it, so that
+    /// the FDEs of this CIE start in the middle of a function's frame.
+    MovesInitialCFA: bool
     /// Augmentation data.
     Augmentations: Augmentation list }
 
@@ -361,6 +365,52 @@ module internal CIE =
     else
       emptyInitialUnwinding rr
 
+  let rec private skipOperands (span: ByteSpan) count =
+    if count = 0 then
+      span
+    else
+      let _, cnt = LEB128.decodeUInt64 span
+      skipOperands (span.Slice cnt) (count - 1)
+
+  /// Tells whether the given initial instructions of a CIE define the CFA and
+  /// then move it. The assembler puts in the CIE what an FDE states before it
+  /// first advances the location, which may hold the frame that a fragment of
+  /// a function starts in, such as a GCC cold part. Naming another register
+  /// alone moves nothing, as the routines of libgcc do that restore registers
+  /// for the functions of 32-bit PowerPC, which find the frame through r11. An
+  /// instruction that a CIE hardly holds ends the reading.
+  let rec private movesCFA isDefined (span: ByteSpan) =
+    if span.IsEmpty then
+      false
+    else
+      let op = span[0]
+      let op = if op &&& 0xc0uy > 0uy then op &&& 0xc0uy else op
+      let rest = span.Slice 1
+      match CFAInstruction.parse op with
+      | CFAInstruction.DW_CFA_def_cfa
+      | CFAInstruction.DW_CFA_def_cfa_sf ->
+        isDefined || movesCFA true (skipOperands rest 2)
+      | CFAInstruction.DW_CFA_def_cfa_offset
+      | CFAInstruction.DW_CFA_def_cfa_offset_sf ->
+        isDefined || movesCFA false (skipOperands rest 1)
+      | CFAInstruction.DW_CFA_def_cfa_expression ->
+        isDefined
+      | CFAInstruction.DW_CFA_def_cfa_register
+      | CFAInstruction.DW_CFA_offset
+      | CFAInstruction.DW_CFA_undefined
+      | CFAInstruction.DW_CFA_same_value ->
+        movesCFA isDefined (skipOperands rest 1)
+      | CFAInstruction.DW_CFA_offset_extended
+      | CFAInstruction.DW_CFA_offset_extended_sf
+      | CFAInstruction.DW_CFA_val_offset
+      | CFAInstruction.DW_CFA_val_offset_sf
+      | CFAInstruction.DW_CFA_register ->
+        movesCFA isDefined (skipOperands rest 2)
+      | CFAInstruction.DW_CFA_nop ->
+        movesCFA isDefined rest
+      | _ ->
+        false
+
   let parse reader mem cls isa regs sAddr offset nextOffset =
     let secChunk = (mem: ReadOnlyMemory<byte>).Span
     let version = secChunk[offset]
@@ -378,12 +428,14 @@ module internal CIE =
       let augs, offset =
         parseAugmentationData reader secChunk offset sAddr cls augstr
       let initial = parseInitialState isa regs rr cf df mem offset nextOffset
+      let instrLen = max 0 (nextOffset - offset)
       { Version = version
         AugmentationString = augstr
         CodeAlignmentFactor = cf
         DataAlignmentFactor = df
         ReturnAddressRegister = byte rr
         InitialUnwinding = initial
+        MovesInitialCFA = movesCFA false (secChunk.Slice(offset, instrLen))
         Augmentations = augs }
     else
       Terminator.futureFeature ()

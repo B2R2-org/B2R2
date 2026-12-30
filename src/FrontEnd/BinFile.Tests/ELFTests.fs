@@ -2718,6 +2718,24 @@ type ELFTests() =
     CollectionAssert.AreEqual([| 0x1020UL |], starts)
 
   [<TestMethod>]
+  member _.``[ELF] x64 a CIE that moves the CFA has mid-frame FDEs``() =
+    (* The assembler puts in the CIE what an FDE states before it first
+       advances, as for the cold parts of libffi in Chromium. Past the CFA of a
+       function entry, the CIE here moves the CFA in the first image, but only
+       finds it through another register in the second, and saves the return
+       address once more in the third. *)
+    let countMidFrame initialInstrs =
+      let patch (bytes: byte[]) = writeUInt16 bytes 0x202e initialInstrs
+      let file = parsePatchedX64FileWithCFI "elf_x64_framelesscold" patch
+      file.ExceptionFrame
+      |> List.collect (fun cfi -> List.ofArray cfi.FDEs)
+      |> List.filter _.StartsMidFrame
+      |> List.length
+    (* def_cfa_offset 16, def_cfa_register r6, and offset of r16 at cfa-8 *)
+    let actual = [ 0x100eus; 0x060dus; 0x0190us ] |> List.map countMidFrame
+    Assert.AreEqual<int list>([ 6; 0; 0 ], actual)
+
+  [<TestMethod>]
   member _.``[ELF] x64 only the PLT frame is a fragment``() =
     let fragments =
       (x64EhFrameFile :> IBinFile).ExceptionTable.Value.Frames
