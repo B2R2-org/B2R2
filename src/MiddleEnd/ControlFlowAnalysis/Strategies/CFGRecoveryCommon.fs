@@ -291,6 +291,13 @@ module internal CFGRecoveryCommon =
     let fnAddr = ctx.FunctionAddress
     addr >= fnAddr && isWithinFunction ctx fnAddr addr
 
+  /// Checks if the given address lies past the range of the function of the
+  /// given context, in a part split off a function, as IsInPartPast tells.
+  let isInPartPastRange (ctx: CFGBuildingContext<_, _>) addr =
+    match ctx.ManagerChannel.GetNextFunctionAddress ctx.FunctionAddress with
+    | Some next -> ctx.IsInPartPast(next, addr)
+    | None -> false
+
   /// Checks if the jump at jmpAddr stays within the fragments that a compiler
   /// split off the function of the given context, as the call frame
   /// information of an ELF image tells: the target lies in a part split off
@@ -363,7 +370,8 @@ module internal CFGRecoveryCommon =
       match ctx.BBLFactory.TryFind pp with
       | Ok bbl ->
         let range = bbl.Internals.Range
-        if not (isWithinFunction ctx ctx.FunctionAddress range.Max) then
+        if not (isWithinFunction ctx ctx.FunctionAddress range.Max)
+           && not (isInPartPastRange ctx range.Min) then
           ctx.NotesToUpdate.BlocksPastBoundary.Add range
           Error ErrorCase.ItemNotFound
         elif isWithinReachables ctx (pp: ProgramPoint).Address then

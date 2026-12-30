@@ -919,11 +919,25 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     | true, (sum, _) -> dict[k] <- (sum + delta, v)
     | false, _ -> dict[k] <- (delta, v)
 
+  /// Checks if the given address, past where the next function starts, lies in
+  /// a part that a compiler split off a function, as its frame starts amid
+  /// that of the function: a part may lie past its function, as lld leaves the
+  /// parts of an object file right after the functions of the file, and the
+  /// function holds it all the same.
+  member internal _.IsInPartPast(nextFnAddr: Addr, addr) =
+    match hdl.File with
+    | :? BinFile.ELFBinFile as elf ->
+      addr >= nextFnAddr && elf.IsWithinFragment addr
+    | _ ->
+      false
+
   /// Searches for the first overlapping vertex in the CFG by reverse traversing
   /// the vertices. Since there can be many vertices beyond the range of the
   /// current function, we should return the first one (with the smallest
   /// address).
   member private this.FindFunctionOverlap(lst, nextFnAddr, idx, res) =
+    let isPast (range: AddrRange) =
+      range.Max >= nextFnAddr && not (this.IsInPartPast(nextFnAddr, range.Min))
     if idx = 0 then
 #if DEBUG
       (* This is a fatal error when our function identification or noreturn
@@ -937,8 +951,10 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
 #endif
     else
       let _, v = (lst: SortedList<_, _ * IVertex<LowUIRBasicBlock>>).Values[idx]
-      if v.VData.Internals.Range.Max >= nextFnAddr then
+      if isPast v.VData.Internals.Range then
         this.FindFunctionOverlap(lst, nextFnAddr, idx - 1, Some v)
+      elif v.VData.Internals.Range.Max >= nextFnAddr then
+        this.FindFunctionOverlap(lst, nextFnAddr, idx - 1, res)
       elif Option.isNone res then
         None
       else

@@ -2826,6 +2826,29 @@ type BinaryBrewTests() =
     Assert.AreEqual<bool list>([ false; true ], actual)
 
   [<TestMethod>]
+  member _.``A function holds its part past the next function``() =
+    (* clamp (0x40103c) jumps to the code at 0x40105b, over the function at
+       0x401051. The FDE of the code starts mid-frame, so the code is a part
+       of clamp, as lld leaves the parts of an object file right after the
+       functions of the file. *)
+    let bytes = readZippedBinary "elf_x64_framelesscold"
+    let patch (offset: int) hex =
+      (ByteArray.ofHexString hex).CopyTo(bytes, offset)
+    patch 0x2088 "d3efffff06000000" (* an FDE of 0x40105b: 6 bytes *)
+    patch 0x2090 "000e0800" (* def_cfa_offset 8 *)
+    patch 0x20a0 "01000000" (* that of 0x401051: 1 byte *)
+    patch 0x103c "85ff751b31c0c3" (* test edi,edi; jne; xor eax,eax; ret *)
+    patch 0x1051 "c3cccccccccccccccccc" (* ret *)
+    patch 0x105b "b801000000c3" (* mov eax,1; ret *)
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    let blocks =
+      fns[0x40103cUL].CFG.Vertices
+      |> Array.map _.VData.Internals.PPoint.Address
+      |> Array.sort
+    CollectionAssert.AreEqual([| 0x40103cUL; 0x401040UL; 0x40105bUL |], blocks)
+    Assert.AreEqual<bool>(false, Seq.contains 0x40105bUL fns.Addresses)
+
+  [<TestMethod>]
   member _.``A function past the parts is one from the outset``() =
     (* clamp (0x40103c) jumps to the code at 0x401030, whose FDE comes right
        after its own, though the code lies below. The FDE of the part at
