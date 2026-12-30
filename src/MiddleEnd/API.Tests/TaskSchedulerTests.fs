@@ -222,3 +222,33 @@ type TaskSchedulerTests() =
       |> Array.map (fun tbl -> tbl.TableAddress - 0x401050UL, tbl.NumEntries)
       |> Array.sort
     CollectionAssert.AreEqual([| 0x3cUL, 2; 0x44UL, 2 |], tables)
+
+  (* main leaves for g and h, which both jump to f, as the functions of SHA-224
+     and SHA-256 in coreutils do: g lies right before f, whose code would lie
+     within the range of g if h did not jump there. f is a function whichever
+     of g and h builds first, as main reaches them in either order. *)
+  [<DataRow("010000ea", "060000ea")>]
+  [<DataRow("070000ea", "000000ea")>]
+  [<TestMethod>]
+  member _.``Jumps show a function whichever builds first``(jump, otherJump) =
+    let hdl =
+      load "armv7"
+        [ "000050e3" (* main: cmp r0, #0 *)
+          "0000000a" (* beq 0xc *)
+          jump (* b g, or b h *)
+          otherJump (* 0xc: b h, or b g *)
+          "1eff2fe1" (* 0x10: bx lr *)
+          "00109fe5" (* g: ldr r1, [pc, #0] *)
+          "000000ea" (* b f *)
+          "34120000" (* .word 0x1234 *)
+          "10402de9" (* f: push {r4, lr} *)
+          "0100a0e3" (* mov r0, #1 *)
+          "1080bde8" (* pop {r4, pc} *)
+          "0210a0e3" (* h: mov r1, #2 *)
+          "faffffea" (* b f *)
+          "1eff2fe1" (* 0x34: bx lr *) ]
+    let entries =
+      recoverFrom ignore None [| 0x0UL; 0x10UL; 0x34UL |] hdl
+      |> Array.map _.EntryPoint
+    let expected = [| 0x0UL; 0x10UL; 0x14UL; 0x20UL; 0x2cUL; 0x34UL |]
+    CollectionAssert.AreEqual(expected, entries)

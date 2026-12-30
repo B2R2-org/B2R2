@@ -201,8 +201,10 @@ type internal S390CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   /// startsLikeFunction tells, which leaves the function for it.
   override _.JudgeTailCall(ctx, jmpAddr, target) =
     match base.JudgeTailCall(ctx, jmpAddr, target) with
-    | NotTailCall when target <> ctx.FunctionAddress
-                       && startsLikeFunction ctx target ->
+    | EntersFragment when not (isWithinRange ctx target) ->
+      EntersFragment
+    | NotTailCall | EntersFragment
+      when target <> ctx.FunctionAddress && startsLikeFunction ctx target ->
       LeavesWithinRange
     | judgment ->
       judgment
