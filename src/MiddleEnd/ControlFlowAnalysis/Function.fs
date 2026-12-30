@@ -252,7 +252,7 @@ type Function(entryPoint,
       [||]
 
   /// Merges the given ranges, in address order, where they overlap or touch.
-  static member private Merge(ranges: AddrRange[]) =
+  static member internal Merge(ranges: AddrRange[]) =
     ranges
     |> Array.sortBy _.Min
     |> Array.fold (fun merged (range: AddrRange) ->

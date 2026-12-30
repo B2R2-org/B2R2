@@ -413,7 +413,8 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
 
   /// Returns the functions that the builders have built, in the order of their
   /// entries, each joined with the fragments that it enters, whose code its
-  /// CFG holds as well. A fragment is no function of its own.
+  /// CFG holds as well. A fragment is no function of its own, and neither is
+  /// what lies wholly within another function.
   member this.ToFunctions() =
     let tryGetFragment addr = this.TryGetFragmentContext addr
     builders.Values
@@ -428,6 +429,7 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
       | _ ->
         builder.ToFunction())
     |> Seq.toArray
+    |> FunctionContainment.dropContained
 
   /// Returns where the function at the given address starts, and notes the
   /// instruction set that the address states for the builder to come.

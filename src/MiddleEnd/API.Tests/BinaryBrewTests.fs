@@ -1719,6 +1719,21 @@ type BinaryBrewTests() =
     Assert.AreEqual<CFGEdgeKind list>(expected, actual)
 
   [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A function within another one is none``() =
+    (* The range check of pick goes to case 0 here, so only the jump table of
+       pick leads to its part at 0x401000, whose FDE looks like that of a
+       function, as for the cases that throw in DuckDB. *)
+    let bytes = readZippedBinary "elf_x64_framelesscold"
+    (ByteArray.ofHexString "0f8710000000").CopyTo(bytes, 0x1014)
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    let targets = [ 0x401000UL; 0x40102aUL; 0x401030UL; 0x401036UL ]
+    let expected = [ 0x402000UL, 4, targets ]
+    let actual = jumpTablesOf fns[0x40100eUL]
+    Assert.AreEqual<(Addr * int * Addr list) list>(expected, actual)
+    Assert.AreEqual<bool>(false, Seq.contains 0x401000UL fns.Addresses)
+
+  [<TestMethod>]
   member _.``BinaryBrew keeps a named cold part out of its functions``() =
     (* A symbol names clamp.cold a function, as GCC names every cold part, but
        the FDE of clamp.cold follows that of clamp, the part lies below clamp,

@@ -30,6 +30,7 @@
     <Compile Include="GapSearch.fs" />
     <Compile Include="CFGBuildingContext.fs" />
     <Compile Include="Function.fs" />
+    <Compile Include="FunctionContainment.fs" />
     <Compile Include="IFunctionIdentifiable.fs" />
     <Compile Include="TaskManagerCommand.fs" />
     <Compile Include="DelayedBuilderRequest.fs" />
