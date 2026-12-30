@@ -95,7 +95,7 @@ module internal ELF = begin
       NoRet
     else
       match knownCondNoReturnFuncMap.TryGetValue name with
-      | true, i -> ConditionalNoRet(cc.GetIntArgLocation i, OnNonZero)
+      | true, i -> ConditionalNoRet [ cc.GetIntArgLocation i, OnNonZero ]
       | false, _ -> NotNoRet (* For common cases. *)
 
   /// A mapping from known function names to the zero-based indices of the

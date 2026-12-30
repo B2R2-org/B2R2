@@ -387,7 +387,7 @@ type PPCBinaryBrewTests() =
             "60000000" (* nop, which no path reaches *)
             "4e800020" (* 0x10: blr *)
             "48000000" (* 0x14: b 0x14 *) ]
-      let expected = ConditionalNoRet(ArgLocation.Reg r3, OnNonZero)
+      let expected = ConditionalNoRet [ ArgLocation.Reg r3, OnNonZero ]
       Assert.AreEqual<NonReturningStatus>(expected, fns[0x0UL].NoRet)
 
   (* gnulib's verror keeps the status in r31 across its calls, moving it there
@@ -412,7 +412,7 @@ type PPCBinaryBrewTests() =
             "60000000" (* nop, which no path reaches *)
             "4e800020" (* 0x2c: blr *)
             "48000000" (* 0x30: b 0x30 *) ]
-      let expected = ConditionalNoRet(ArgLocation.Reg r3, OnNonZero)
+      let expected = ConditionalNoRet [ ArgLocation.Reg r3, OnNonZero ]
       Assert.AreEqual<NonReturningStatus>(expected, fns[0xcUL].NoRet)
 
   (* get calls code of its own, which no symbol of elf_ppc32_so names a
