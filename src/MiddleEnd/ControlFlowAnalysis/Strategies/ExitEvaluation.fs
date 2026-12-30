@@ -60,6 +60,10 @@ module internal ExitEvaluation =
     /// stack pointer points as the function is entered: the return address at
     /// zero, and the arguments above it.
     | EntrySlot of int64
+    /// The stack pointer as the function is entered, moved by the given number
+    /// of bytes and rounded down by the given mask, as a function does that
+    /// keeps on the stack what needs a larger alignment than its callers give.
+    | AlignedStack of Offset: int64 * Mask: int64
 
   /// Represents a value as a sum of entry values, each times a coefficient,
   /// and a constant, in the arithmetic of the width of the value, or a value
@@ -84,7 +88,10 @@ module internal ExitEvaluation =
   type private Env =
     { Hdl: BinHandle
       SP: RegisterID
-      WordBytes: int }
+      WordBytes: int
+      /// Whether a store to an address that the evaluation does not know is
+      /// taken to spare the frame.
+      SparesFrame: bool }
 
   /// Represents what a function leaves as it returns through its exits.
   type private ExitState =
@@ -196,17 +203,41 @@ module internal ExitEvaluation =
     | _ ->
       Unknown
 
-  /// Gets the coefficient of the entry stack pointer in the given value.
+  /// Gets the coefficient of the entry stack pointer in the given value,
+  /// whether rounded down or not.
   let private stackCoefficient env v =
     match v with
     | Linear(terms, _) ->
-      Map.tryFind (EntryReg env.SP) terms |> Option.defaultValue 0L
+      terms |> Map.fold (fun sum ev k ->
+        match ev with
+        | EntryReg rid when rid = env.SP -> sum + k
+        | AlignedStack _ -> sum + k
+        | _ -> sum) 0L
     | Unknown ->
       0L
 
   let private isStackAddress env v = stackCoefficient env v = 1L
 
-  let private evalBinOp bits op a b =
+  /// Matches the entry stack pointer moved by a number of bytes, and gives the
+  /// number.
+  [<return: Struct>]
+  let private (|EntryStack|_|) env v =
+    match v with
+    | Linear(terms, offset) when terms = Map.ofList [ EntryReg env.SP, 1L ] ->
+      ValueSome offset
+    | _ ->
+      ValueNone
+
+  /// Matches a mask that rounds down to a multiple of a power of two.
+  [<return: Struct>]
+  let private (|AlignmentMask|_|) v =
+    match v with
+    | Const mask when mask < 0L && (-mask &&& (-mask - 1L)) = 0L ->
+      ValueSome mask
+    | _ ->
+      ValueNone
+
+  let private evalBinOp env bits op a b =
     match op, a, b with
     | BinOpType.ADD, _, _ ->
       addScaled bits a 1L b
@@ -221,6 +252,9 @@ module internal ExitEvaluation =
     | BinOpType.AND, Const -1L, v
     | BinOpType.AND, v, Const -1L ->
       v
+    | BinOpType.AND, EntryStack env offset, AlignmentMask mask
+    | BinOpType.AND, AlignmentMask mask, EntryStack env offset ->
+      entryOf (AlignedStack(offset, mask))
     | BinOpType.OR, Const x, Const y ->
       constant bits (x ||| y)
     | BinOpType.OR, Const 0L, v
@@ -252,6 +286,18 @@ module internal ExitEvaluation =
     | _ ->
       Unknown
 
+  /// Checks if an access of the given size at the first given address ends at
+  /// or below the second one, as one does below where the stack pointer was
+  /// rounded down from, wherever that has left it.
+  let private endsBelow env (a, sizeA) b =
+    match a, b with
+    | Linear(terms, k), EntryStack env offset ->
+      match Map.toList terms with
+      | [ AlignedStack(from, _), 1L ] -> from + k + int64 sizeA <= offset
+      | _ -> false
+    | _ ->
+      false
+
   /// Tells whether accesses of the given sizes at the given addresses may
   /// touch a byte in common. An address on the stack and one that holds no
   /// stack pointer never do, as a function reaches the stack through its stack
@@ -262,6 +308,8 @@ module internal ExitEvaluation =
     if a = Unknown || b = Unknown then
       true
     elif (ca = 1L && cb = 0L) || (ca = 0L && cb = 1L) then
+      false
+    elif endsBelow env (a, sizeA) b || endsBelow env (b, sizeB) a then
       false
     else
       match addScaled 64 a -1L b with
@@ -278,10 +326,7 @@ module internal ExitEvaluation =
   /// word of the stack at or above where the stack pointer pointed.
   let private readEntrySlot env addr size =
     match addr with
-    | Linear(terms, k) when k >= 0L
-                            && size = env.WordBytes
-                            && terms = Map.ofList [ EntryReg env.SP,
-                                                    1L ] ->
+    | EntryStack env k when k >= 0L && size = env.WordBytes ->
       entryOf (EntrySlot k)
     | _ ->
       Unknown
@@ -316,7 +361,7 @@ module internal ExitEvaluation =
          values to evaluate. *)
       Unknown
     | BinOp(Op = op; Left = l; Right = r) ->
-      evalBinOp bits op (eval env state l) (eval env state r)
+      evalBinOp env bits op (eval env state l) (eval env state r)
     | RelOp(Op = op; Left = l; Right = r) ->
       let width = RegType.toBitWidth (Expr.typeOf l)
       evalRelOp env width op (eval env state l) (eval env state r)
@@ -375,6 +420,7 @@ module internal ExitEvaluation =
 
   let private store env state addr value size =
     match addr with
+    | Unknown when env.SparesFrame -> state
     | Unknown -> { state with Havoc = true }
     | _ -> { state with Stores = (addr, value, size) :: state.Stores }
 
@@ -398,14 +444,18 @@ module internal ExitEvaluation =
     | _ ->
       Some state
 
+  let private evalStmts env state stmts =
+    stmts
+    |> Array.fold (fun acc stmt ->
+      Option.bind (fun st -> evalStmt env st stmt) acc) (Some state)
+
   let private evalBlock env state (v: IVertex<LowUIRBasicBlock>) =
     if v.VData.Internals.IsAbstract then
       None
     else
       v.VData.Internals.LiftedInstructions
       |> Array.collect _.Stmts
-      |> Array.fold (fun acc stmt ->
-        Option.bind (fun st -> evalStmt env st stmt) acc) (Some state)
+      |> evalStmts env state
 
   /// Collects the registers that the given vertices write, and tells whether
   /// they store anything.
@@ -441,6 +491,14 @@ module internal ExitEvaluation =
     | _ ->
       st
 
+  /// Represents a path that has just entered the function.
+  let private entryState =
+    { Regs = Map.empty
+      Temps = Map.empty
+      Stores = []
+      Havoc = false
+      Target = Unknown }
+
   /// Evaluates every path from the root to the given exit, each going through
   /// a vertex once at most, giving the states that they leave the exit in, or
   /// none where a path holds what the evaluation does not follow.
@@ -466,13 +524,7 @@ module internal ExitEvaluation =
           |> Array.filter (fun w ->
             reaching.Contains w.ID && not (Set.contains w.ID visited))
           |> Array.forall (fun w -> visit (Set.add w.ID visited) v.ID st w)
-    let init =
-      { Regs = Map.empty
-        Temps = Map.empty
-        Stores = []
-        Havoc = false
-        Target = Unknown }
-    if visit (Set.singleton root.ID) (-1) init root then
+    if visit (Set.singleton root.ID) (-1) entryState root then
       Some(List.ofSeq states)
     else
       None
@@ -497,7 +549,8 @@ module internal ExitEvaluation =
   let private makeEnv (hdl: BinHandle) =
     { Hdl = hdl
       SP = hdl.RegisterFactory.StackPointer.Value
-      WordBytes = WordSize.toByteWidth hdl.ISA.WordSize }
+      WordBytes = WordSize.toByteWidth hdl.ISA.WordSize
+      SparesFrame = false }
 
   /// Evaluates the paths of the function of the given context to the given
   /// exits, unless the function is too large for it.
@@ -514,12 +567,65 @@ module internal ExitEvaluation =
     | _ ->
       None
 
+  /// Evaluates the code that every path goes through first, from the given
+  /// root on, where the function sets up its frame: up to where the control may
+  /// go two ways or come from elsewhere, or up to the given exit. Only the root
+  /// may come again on the way, as any other vertex there has one predecessor,
+  /// which came before it. A call leaves what the summary of its callee tells,
+  /// as position-independent code reads the PC by one before it saves
+  /// everything.
+  let private evaluateOpening env (g: LowUIRCFG) root exit =
+    let eval state (v: IVertex<LowUIRBasicBlock>) =
+      let blk = v.VData.Internals
+      if blk.IsAbstract then evalStmts env state blk.AbstractContent.Rundown
+      else evalBlock env state v
+    let rec go state v =
+      match eval state v with
+      | None ->
+        state
+      | Some next ->
+        match g.GetSuccs v with
+        | [| w |] when w <> root && w <> exit && (g.GetPreds w).Length = 1 ->
+          go next w
+        | _ ->
+          next
+    go entryState root
+
+  /// Forgets what every register holds that the function writes, but for the
+  /// frame pointer, as the code between the opening and an exit may leave
+  /// anything there.
+  let private forgetBody env (g: LowUIRCFG) state =
+    let ids = g.Vertices |> Array.map _.ID |> HashSet
+    let regs, _ = collectWrites env g ids
+    let isKept rid = env.Hdl.RegisterFactory.IsFramePointer rid
+    let forget regs rid = if isKept rid then regs else Map.add rid Unknown regs
+    { state with Regs = Seq.fold forget state.Regs regs }
+
+  /// Checks if the return that ends the given vertex pops what the call left
+  /// on the stack, provided that the code of the function keeps its frame
+  /// pointer and what the opening saved in the frame, as code does that a
+  /// compiler makes. A function that realigns its stack saves where the stack
+  /// was, and puts it back from there as it returns, which this tells without
+  /// going through the paths in between, however large the function is.
+  let private putsStackBack (ctx: CFGBuildingContext<_, _>) v =
+    let g = ctx.CFG
+    let env = { makeEnv ctx.BinHandle with SparesFrame = true }
+    match ctx.Vertices.TryGetValue(ProgramPoint(ctx.FunctionAddress, 0)) with
+    | true, root when root <> v ->
+      let state = evaluateOpening env g root v
+      evalBlock env (forgetBody env g state) v
+      |> Option.exists (fun st -> st.Target = entryOf (EntrySlot 0L))
+    | _ ->
+      false
+
   /// Checks if the return that ends the given vertex goes back to the caller.
   /// A return whose target the block alone cannot tell goes back to it if
-  /// every path to it pops what the call left on the stack.
+  /// every path to it pops what the call left on the stack, or if it puts back
+  /// the stack that the function realigned.
   let returnsToCaller ctx v =
     not (hasUndecidableReturnTarget ctx v)
     || (tryEvaluate ctx [ v ] |> Option.exists _.Returns)
+    || putsStackBack ctx v
 
   /// Gets the vertices that return to the caller, through a return
   /// instruction, unless a gap analysis made them.
@@ -546,6 +652,9 @@ module internal ExitEvaluation =
         hdl.RegisterFactory.GetRegVar rid
       | EntrySlot k ->
         AST.load hdl.ISA.Endian rt (AST.binop BinOpType.ADD sp (num k))
+      | AlignedStack(k, mask) ->
+        let moved = AST.binop BinOpType.ADD sp (num k)
+        AST.binop BinOpType.AND moved (num mask)
     let addTerm acc ev k =
       match k with
       | 1L ->

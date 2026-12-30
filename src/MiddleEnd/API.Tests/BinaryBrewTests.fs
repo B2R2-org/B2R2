@@ -239,6 +239,16 @@ type BinaryBrewTests() =
       | _ -> None)
     |> Set.ofArray
 
+  /// Judges whether the given code returns, laid at 0x20 and called from
+  /// address zero of an image for the given ISA.
+  let judgeCallee isa hex =
+    let code = ByteArray.ofHexString "e81b000000c3" (* call 0x20; ret *)
+    let pad = Array.create (0x20 - code.Length) 0xccuy
+    let callee = hex |> String.concat "" |> ByteArray.ofHexString
+    let image = Array.concat [ code; pad; callee ]
+    let fns = BinaryBrew(BinHandle.LoadRawImage(image, isa)).Functions
+    fns[0x20UL].NoRet
+
   /// Makes the status of an x86 function that does not return when its
   /// argument at the given offset on the stack is what the given condition
   /// tells.
@@ -3115,6 +3125,55 @@ type BinaryBrewTests() =
     let expected = NotNoRet, 0, true
     Assert.AreEqual<NonReturningStatus * int * bool>(expected,
                                                      summarizeCall fns[0UL] 5UL)
+
+  [<TestMethod>]
+  member _.``A function that puts back a realigned stack returns``() =
+    (* GCC aligns the stack in main of x86, keeping in ECX where it was, and
+       saves ECX in its frame, from where the end puts the stack back. The end
+       that puts it back a word lower returns to no caller. *)
+    let judge restore =
+      judgeCallee
+        (ISA "x86")
+        [ "8d4c240483e4f0" (* lea ecx,[esp+4]; and esp,-16 *)
+          "ff71fc5589e5" (* push dword ptr [ecx-4]; push ebp; mov ebp,esp *)
+          "5183ec14" (* push ecx; sub esp,20 *)
+          "e809000000" (* call g *)
+          "8d65fc595d" (* lea esp,[ebp-4]; pop ecx; pop ebp *)
+          restore
+          "c3" (* ret *)
+          "c3" ] (* g: ret *)
+    (* lea esp,[ecx-4], and lea esp,[ecx-8] *)
+    let actual = [ "8d61fc"; "8d61f8" ] |> List.map judge
+    Assert.AreEqual<NonReturningStatus list>([ NotNoRet; NoRet ], actual)
+
+  [<TestMethod>]
+  member _.``A function may save where the stack was past a call``() =
+    (* Position-independent code reads the PC before it saves EDI, which keeps
+       where the stack was, and which the thunk that reads the PC leaves. *)
+    let status =
+      judgeCallee
+        (ISA "x86")
+        [ "578d7c240883e4e0" (* push edi; lea edi,[esp+8]; and esp,-32 *)
+          "ff77fc5589e5" (* push dword ptr [edi-4]; push ebp; mov ebp,esp *)
+          "e81000000057" (* call thunk; push edi *)
+          "85c0740190" (* test eax,eax; je past the nop; nop *)
+          "8d65fc5f5d" (* lea esp,[ebp-4]; pop edi; pop ebp *)
+          "8d67f85fc3" (* lea esp,[edi-8]; pop edi; ret *)
+          "8b1c24c3" ] (* thunk: mov ebx,[esp]; ret *)
+    Assert.AreEqual<NonReturningStatus>(NotNoRet, status)
+
+  [<TestMethod>]
+  member _.``An x64 function that puts back a realigned stack returns``() =
+    let status =
+      judgeCallee
+        (ISA "x64")
+        [ "4c8d5424084883e4e0" (* lea r10,[rsp+8]; and rsp,-32 *)
+          "41ff72f8554889e5" (* push [r10-8]; push rbp; mov rbp,rsp *)
+          "4152e80c000000" (* push r10; call g *)
+          "488d65f8415a5d" (* lea rsp,[rbp-8]; pop r10; pop rbp *)
+          "498d62f8c3" (* lea rsp,[r10-8]; ret *)
+          "c3" ] (* g: ret *)
+    Assert.AreEqual<NonReturningStatus>(NotNoRet, status)
 
   [<TestMethod>]
   member _.``BinaryBrew takes the frame that __SEH_prolog4 sets up``() =
