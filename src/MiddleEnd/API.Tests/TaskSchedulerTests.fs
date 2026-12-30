@@ -71,12 +71,14 @@ type TaskSchedulerTests() =
       ()
 
   /// Recovers the functions of the given code of 32-bit ARM, which starts at
-  /// address zero with the entry of the binary, returning where they start.
-  let recover found guesses (code: string list) =
+  /// address zero with the entry of the binary, returning where they start. The
+  /// given function readies the table of the builders first.
+  let recoverWith ready found guesses (code: string list) =
     let bytes = code |> String.concat "" |> ByteArray.ofHexString
     let hdl = BinHandle.LoadRawImage(bytes, ISA "armv7")
     let strategy = CFGRecovery<DummyContext, DummyContext>()
     let table = CFGBuilderTable(hdl, ExceptionInfo hdl, null, strategy)
+    ready table
     let stream = TaskWorkerCommandStream<DummyContext, DummyContext>()
     let depMap = FunctionDependenceMap()
     let identification = newIdentification found guesses
@@ -88,6 +90,8 @@ type TaskSchedulerTests() =
     try work scheduler stream msgbox strategy 0
     finally cts.Cancel()
     table.ToFunctions() |> Array.map _.EntryPoint
+
+  let recover found guesses code = recoverWith ignore found guesses code
 
   (* f and g call each other, and f runs on into v, which a guess takes for a
      function while f is yet to be built. The guess waits for the worker behind
@@ -107,4 +111,21 @@ type TaskSchedulerTests() =
           "f8ffffeb" (* bl g *)
           "0100a0e3" (* 0x20: mov r0, #1 *)
           "1080bde8" (* v: pop {r4, pc} *) ]
+    CollectionAssert.AreEqual([| 0x0UL; 0x4UL; 0x10UL |], entries)
+
+  (* A guess takes f for a function in Thumb, as a word of data that looks like
+     a pointer to one says, which waits for the worker as g turns up a call to
+     f from ARM code. The call tells that f starts in ARM, so f builds again in
+     ARM once the guess fails, rather than fails along with g. *)
+  [<TestMethod>]
+  member _.``A call says how the guess that waits for the worker starts``() =
+    let readsAsThumb (table: CFGBuilderTable<_, _>) =
+      table.NoteEntryMode(0x10UL, ARM32Mode.Thumb)
+    let entries =
+      recoverWith readsAsThumb [| 0x4UL |] [| 0x10UL |]
+        [ "1eff2fe1" (* main: bx lr *)
+          "10402de9" (* g: push {r4, lr} *)
+          "000000eb" (* bl f *)
+          "1080bde8" (* pop {r4, pc} *)
+          "1eff2fe1" (* f: bx lr *) ]
     CollectionAssert.AreEqual([| 0x0UL; 0x4UL; 0x10UL |], entries)

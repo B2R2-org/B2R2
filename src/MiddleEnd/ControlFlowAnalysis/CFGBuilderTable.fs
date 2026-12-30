@@ -447,22 +447,26 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
   member internal _.NoteEntryMode(addr, mode) = noteEntryMode addr mode
 
   /// Makes a builder anew of the function at the given address, which a call
-  /// says starts in the given instruction set, in place of a builder of a
-  /// guess that failed in the other one, telling whether it did: a guess that
-  /// failed tells nothing of the code, and a call tells more than whatever
-  /// led to the guess.
-  member internal _.ReplaceFailedGuess(managerMsgbox, addr, mode) =
+  /// says starts in the given instruction set, in place of a builder that
+  /// failed in the other one, telling whether it did: a call tells more than
+  /// the guess that led to the other instruction set.
+  member internal _.ReplaceMisled(managerMsgbox, addr, mode) =
+    match tryAsBuildable builders[addr] with
+    | Some misled when misled.Context.EntryMode <> mode ->
+      entryModes[addr] <- mode
+      retired.Remove addr |> ignore
+      builders[addr] <- newInternalBuilder managerMsgbox addr
+      refreshNextAround (builders.IndexOfKey addr)
+      true
+    | _ ->
+      false
+
+  /// Replaces the builder at the given address as ReplaceMisled does, if it is
+  /// that of a guess that failed, which tells nothing of the code.
+  member internal this.ReplaceFailedGuess(managerMsgbox, addr, mode) =
     match builders.TryGetValue addr with
     | true, builder when isFailedGuess addr builder ->
-      match tryAsBuildable builder with
-      | Some failed when failed.Context.EntryMode <> mode ->
-        entryModes[addr] <- mode
-        retired.Remove addr |> ignore
-        builders[addr] <- newInternalBuilder managerMsgbox addr
-        refreshNextAround (builders.IndexOfKey addr)
-        true
-      | _ ->
-        false
+      this.ReplaceMisled(managerMsgbox, addr, mode)
     | _ ->
       false
 

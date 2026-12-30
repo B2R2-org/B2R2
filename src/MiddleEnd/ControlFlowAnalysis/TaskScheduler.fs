@@ -105,6 +105,10 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   /// after all.
   let refutedEntries = HashSet<Addr>()
 
+  /// The instruction sets that calls say the guesses start in that were being
+  /// built, or were yet to be, as the calls came to light.
+  let statedModes = Dictionary<Addr, ARM32Mode>()
+
   /// The functions that calls led to whose building failed, which bound the
   /// functions around them only while a function calls them.
   let failedCallees = HashSet<Addr>()
@@ -1481,6 +1485,31 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     else
       ()
 
+  /// Forgets what the recovery knows of the builder at the given address, which
+  /// the table has replaced with one that builds the code in another
+  /// instruction set.
+  let noteReplaced addr =
+    jumpTables.Forget addr
+    delayedRequests.Remove addr |> ignore
+    failedCallees.Remove addr |> ignore
+    fragmentWatch.NoteLosing addr
+    dependenceMap.RemoveCallEdgesFrom addr
+    noteGuessChange ()
+
+  /// Builds the function at the given address anew in the instruction set that
+  /// a call has said it starts in while a guess was building it in the other
+  /// one, telling whether it does: the function failed as the guess was wrong
+  /// about the instruction set, which tells nothing of the code, nor of the
+  /// functions that call it.
+  let rebuildAsStated addr =
+    match statedModes.TryGetValue addr with
+    | true, mode when builders.ReplaceMisled(msgbox, addr, mode) ->
+      noteReplaced addr
+      scheduleCFGBuilding addr
+      true
+    | _ ->
+      false
+
   let handleResult entryPoint result =
     let builder = builders[entryPoint]
     workingSet.Remove entryPoint |> ignore
@@ -1520,7 +1549,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       <| $"{entryPoint:x}: {ErrorCase.toMessage e}"
 #endif
       (* invalid builder will be auto-reloaded later *)
-      if builder.BuilderState = Invalid then
+      if builder.BuilderState = Invalid || rebuildAsStated entryPoint then
         ()
       else
         noteFailedCallee entryPoint
@@ -1587,14 +1616,14 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
 
   /// Notes the instruction set that a call says the function at the given
   /// address starts in, building the function anew in that set in place of a
-  /// guess that failed in the other one, which tells nothing of the code.
+  /// guess that failed in the other one, which tells nothing of the code, or
+  /// that fails later, as rebuildAsStated tells.
   let noteEntryMode addr mode =
     builders.NoteEntryMode(addr, mode)
     if builders.ReplaceFailedGuess(msgbox, addr, mode) then
-      failedCallees.Remove addr |> ignore
-      fragmentWatch.NoteLosing addr
-      dependenceMap.RemoveCallEdgesFrom addr
-      noteGuessChange ()
+      noteReplaced addr
+    elif guessedEntries.Contains addr then
+      statedModes.TryAdd(addr, mode) |> ignore
     else
       ()
 
