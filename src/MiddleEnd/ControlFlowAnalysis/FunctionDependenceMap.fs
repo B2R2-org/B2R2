@@ -293,6 +293,13 @@ type internal FunctionDependenceMap() =
   member _.ExistsConfirmedCaller(callee: Addr, pred) =
     cg.ExistsCaller(callee, fun caller -> caller <> callee && pred caller)
 
+  /// Checks if a function other than the given callee itself waits for it to
+  /// be done, as the temporary graph holds its call.
+  member _.IsAwaited(callee: Addr) =
+    match tgVertices.TryGetValue callee with
+    | true, v -> not (Array.isEmpty (tg.GetPreds v))
+    | false, _ -> false
+
   /// Checks if the given callee has an immediate caller function other than
   /// itself, whether the temporary graph or the call graph holds its call.
   member _.HasCaller(callee: Addr) =

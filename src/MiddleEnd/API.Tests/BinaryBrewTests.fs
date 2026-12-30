@@ -244,7 +244,7 @@ type BinaryBrewTests() =
   /// tells.
   let condNoRetOnStackIf condition offset =
     let loc = ArgLocation.Stack { FirstOffset = offset; SlotSize = 4 }
-    ConditionalNoRet(loc, condition)
+    ConditionalNoRet [ loc, condition ]
 
   /// Makes the status of an x86 function that does not return when its
   /// argument at the given offset on the stack is non-zero.
@@ -3139,7 +3139,7 @@ type BinaryBrewTests() =
     (* The x86-64 wrap hands error the status it gets in RDI, untouched. *)
     let fn = (recoverFunctions "elf_x64_condnoret")[0x2013e1UL]
     let rdi = Intel.Register.toRegID Intel.Register.RDI
-    let expected = ConditionalNoRet(ArgLocation.Reg rdi, OnNonZero)
+    let expected = ConditionalNoRet [ ArgLocation.Reg rdi, OnNonZero ]
     Assert.AreEqual<NonReturningStatus>(expected, fn.NoRet)
 
   [<TestMethod>]
@@ -3189,7 +3189,7 @@ type BinaryBrewTests() =
        gnulib does, and returns only once it finds the status zero. *)
     let fn = (recoverFunctions "elf_x86_condnoret")[0x4012d0UL]
     let ecx = Intel.Register.toRegID Intel.Register.ECX
-    let expected = ConditionalNoRet(ArgLocation.Reg ecx, OnNonZero)
+    let expected = ConditionalNoRet [ ArgLocation.Reg ecx, OnNonZero ]
     Assert.AreEqual<NonReturningStatus>(expected, fn.NoRet)
 
   [<TestMethod>]
@@ -3197,7 +3197,7 @@ type BinaryBrewTests() =
     (* fail passes tail a status of one, so tail never returns to it. *)
     let fn = (recoverFunctions "elf_x86_condnoret")[0x4012e9UL]
     let ecx = Intel.Register.toRegID Intel.Register.ECX
-    let expected = ConditionalNoRet(ArgLocation.Reg ecx, OnNonZero), 0, false
+    let expected = ConditionalNoRet [ ArgLocation.Reg ecx, OnNonZero ], 0, false
     let actual = summarizeCall fn 0x4012eeUL
     Assert.AreEqual<NonReturningStatus * int * bool>(expected, actual)
 
@@ -3243,7 +3243,7 @@ type BinaryBrewTests() =
     let bytes = code |> String.concat "" |> ByteArray.ofHexString
     let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
     let rdi = Intel.Register.toRegID Intel.Register.RDI
-    let status = ConditionalNoRet(ArgLocation.Reg rdi, OnZero)
+    let status = ConditionalNoRet [ ArgLocation.Reg rdi, OnZero ]
     let expected = [ status; status; NoRet; NotNoRet ]
     let actual =
       [ 0x30UL; 0x50UL; 0x10UL; 0x20UL ] |> List.map (fun a -> fns[a].NoRet)
@@ -3281,7 +3281,7 @@ type BinaryBrewTests() =
        keeping it in EBX across a call. *)
     let fn = (recoverFunctions "elf_x64_condnoret")[0x2013f6UL]
     let rdi = Intel.Register.toRegID Intel.Register.RDI
-    let expected = ConditionalNoRet(ArgLocation.Reg rdi, OnNonZero)
+    let expected = ConditionalNoRet [ ArgLocation.Reg rdi, OnNonZero ]
     Assert.AreEqual<NonReturningStatus>(expected, fn.NoRet)
 
   [<TestMethod>]
@@ -3290,7 +3290,7 @@ type BinaryBrewTests() =
        the call, whose block sets none, so the call never returns. *)
     let fn = (recoverFunctions "elf_x64_sharednoret")[0x201389UL]
     let rdi = Intel.Register.toRegID Intel.Register.RDI
-    let expected = ConditionalNoRet(ArgLocation.Reg rdi, OnNonZero), 0, false
+    let expected = ConditionalNoRet [ ArgLocation.Reg rdi, OnNonZero ], 0, false
     let actual = summarizeCall fn 0x201394UL
     Assert.AreEqual<NonReturningStatus * int * bool>(expected, actual)
 
@@ -3301,7 +3301,7 @@ type BinaryBrewTests() =
        returns. *)
     let fn = (recoverFunctions "elf_x64_sharednoret")[0x2013a3UL]
     let rdi = Intel.Register.toRegID Intel.Register.RDI
-    let expected = ConditionalNoRet(ArgLocation.Reg rdi, OnNonZero), 0, true
+    let expected = ConditionalNoRet [ ArgLocation.Reg rdi, OnNonZero ], 0, true
     let actual = summarizeCall fn 0x2013aeUL
     Assert.AreEqual<NonReturningStatus * int * bool>(expected, actual)
 
@@ -3406,6 +3406,25 @@ type BinaryBrewTests() =
     let actual = builders |> Array.map (fun b -> b.CalleeInfo) |> Array.toList
     Assert.AreNotEqual<int>(0, builders.Length)
     Assert.AreEqual<CalleeInfo list>(expected, actual)
+
+  [<TestMethod>]
+  member _.``A function that calls itself clobbers what it writes``() =
+    (* The function counts EDI down to zero by calling itself, and touches no
+       other register that a callee may modify, so its callers may keep what
+       they have in R11 over a call to it, as GCC does. *)
+    let code =
+      [ "85ff" (* 0x0: test edi,edi *)
+        "7407" (* je 0xb *)
+        "ffcf" (* dec edi *)
+        "e8f5ffffff" (* call 0x0 *)
+        "c3" (* 0xb: ret *) ]
+      |> String.concat ""
+      |> ByteArray.ofHexString
+    let brew = brewCodeWith code (CFGRecovery())
+    let clobbered = Set.ofSeq brew.Builders[0x0UL].Context.ClobberedRegs
+    let clobbers = Intel.Register.toRegID >> clobbered.Contains
+    Assert.AreEqual<bool>(true, clobbers Intel.Register.RDI)
+    Assert.AreEqual<bool>(false, clobbers Intel.Register.R11)
 
   [<TestMethod>]
   member _.``Recovery Starts Each Analysis From The Current Graph``() =
@@ -3584,3 +3603,83 @@ type BinaryBrewTests() =
            Target = 0x201400UL
            Kind = ReferenceKind.Read } |]
     CollectionAssert.AreEqual(expected, fn.References)
+
+  [<TestMethod>]
+  member _.``BinaryBrew keeps either argument that prevents returning``() =
+    let reg r = ArgLocation.Reg(Intel.Register.toRegID r)
+    let tests =
+      [ reg Intel.Register.RDI, OnZero; reg Intel.Register.RSI, OnNonZero ]
+    let check a b expected =
+      let code =
+        [ $"bf{a}000000be{b}000000" (* mov edi,a; mov esi,b *)
+          "e801000000c3" (* call p; ret *)
+          "4885ff7506e816000000c3" (* p: if !a die *)
+          "85f67405e80c000000c3" (* if b die *)
+          String.replicate 12 "cc"
+          "0f0b" ] (* die: ud2 *)
+      let bytes = code |> String.concat "" |> ByteArray.ofHexString
+      let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+      let status = ConditionalNoRet(List.sort tests)
+      Assert.AreEqual<NonReturningStatus>(status, fns[0x10UL].NoRet)
+      Assert.AreEqual<NonReturningStatus>(expected, fns[0UL].NoRet)
+    check "00" "00" NoRet
+    check "00" "01" NoRet
+    check "01" "00" NotNoRet
+    check "01" "01" NoRet
+
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``BinaryBrew relaxes a recursive disjunction and keeps null``() =
+    let code =
+      [ "85d27406e817000000c385c97406e81d" (* dispatch to wants, nulls, f *)
+        "000000c3e867000000c3cccccccccccc"
+        "bf01000000be01000000e811000000c3" (* wants: p(1, 1) *)
+        "31ff31f6e807000000c3cccccccccccc" (* nulls: p(NULL, 0) *)
+        "4885ff7506e826000000c385f67405e8" (* p: if !a die; if b q *)
+        "0c000000c3cccccccccccccccccccccc"
+        "31f6e8d9ffffffc3cccccccccccccccc" (* q: p(a, 0) *)
+        "0f0bcccccccccccccccccccccccccccc" (* die: ud2 *)
+        "85d2750f4885ff750a31ff31f6e8aeff" (* f: p(NULL, 0) or g(y, x) *)
+        "ffffc34887f7e805000000c3cccccccc"
+        "e8dbffffffc3" ] (* g: f(x, y) *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let rdi = Intel.Register.toRegID Intel.Register.RDI
+    let expected =
+      [ ConditionalNoRet [ ArgLocation.Reg rdi, OnZero ]
+        NotNoRet
+        NoRet
+        NoRet
+        NoRet ]
+    let actual =
+      [ 0x40UL; 0x20UL; 0x30UL; 0x80UL; 0xa0UL ]
+      |> List.map (fun a -> fns[a].NoRet)
+    Assert.AreEqual<NonReturningStatus list>(expected, actual)
+
+  [<TestMethod>]
+  member _.``No-return joins only remove published conditions``() =
+    let reg r = ArgLocation.Reg(Intel.Register.toRegID r)
+    let x = reg Intel.Register.RDI
+    let y = reg Intel.Register.RSI
+    let z = reg Intel.Register.RDX
+    let a = ConditionalNoRet [ x, OnZero ]
+    let b = ConditionalNoRet [ y, OnNonZero ]
+    let ab = NoRetGuards.ofTerms [ x, OnZero; y, OnNonZero ]
+    let bc = NoRetGuards.ofTerms [ y, OnNonZero; z, OnZero ]
+    let join = NoRetGuards.join
+    let check expected actual =
+      Assert.AreEqual<NonReturningStatus>(expected, actual)
+    check ab (join UnknownNoRet ab)
+    check ab (join NoRet ab)
+    check a (join ab a)
+    check a (join a ab)
+    check b (join ab bc)
+    check NotNoRet (join a b)
+    check NotNoRet (join NotNoRet ab)
+    let statuses = [ UnknownNoRet; NoRet; a; b; ab; bc; NotNoRet ]
+    for i in statuses do
+      check i (join i i)
+      for j in statuses do
+        check (join i j) (join j i)
+        for k in statuses do
+          check (join (join i j) k) (join i (join j k))

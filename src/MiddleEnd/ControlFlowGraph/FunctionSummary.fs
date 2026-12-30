@@ -90,9 +90,9 @@ and NonReturningStatus =
   | NoRet
   /// Regular case: *not* no-return (i.e., this is a returning function).
   | NotNoRet
-  /// Conditionally no-return; function does not return if the argument at the
-  /// given location is what the given condition tells.
-  | ConditionalNoRet of ArgLocation * NoRetCondition
+  /// Any one of these argument tests suffices to prevent a return.
+  /// Store distinct tests in sorted order. An empty disjunction is NotNoRet.
+  | ConditionalNoRet of (ArgLocation * NoRetCondition) list
   /// We don't know yet: we need further analyses.
   | UnknownNoRet
 

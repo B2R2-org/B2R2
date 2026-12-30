@@ -711,7 +711,7 @@ type M68KBinaryBrewTests() =
     let hdl = BinHandle.LoadRawImage(bytes, isa, 0x80000000UL, OS.Linux)
     let fns = BinaryBrew(hdl).Functions
     let loc = ArgLocation.Stack { FirstOffset = 4; SlotSize = 4 }
-    let expected = [ NoRet; ConditionalNoRet(loc, OnZero); NotNoRet ]
+    let expected = [ NoRet; ConditionalNoRet [ loc, OnZero ]; NotNoRet ]
     let actual =
       [ 0x8000003aUL; 0x8000002eUL; 0x8000001cUL ]
       |> List.map (fun addr -> fns[addr].NoRet)

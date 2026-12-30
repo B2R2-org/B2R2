@@ -1236,9 +1236,11 @@ module internal CFGRecoveryCommon =
         connectCallWithoutFT ctx cfgRec rules caller callee calleeInfo
       | NotNoRet ->
         connectCallWithFT ctx cfgRec rules caller callee calleeInfo
-      | ConditionalNoRet(loc, cond) ->
+      | ConditionalNoRet tests ->
         let hdl, g = ctx.BinHandle, ctx.CFG
-        if CondAwareNoretAnalysis.neverReturns hdl g caller loc cond then
+        let blocks (loc, cond) =
+          CondAwareNoretAnalysis.neverReturns hdl g caller loc cond
+        if List.exists blocks tests then
           connectCallWithoutFT ctx cfgRec rules caller callee calleeInfo
         else
           connectCallWithFT ctx cfgRec rules caller callee calleeInfo
@@ -1253,10 +1255,11 @@ module internal CFGRecoveryCommon =
     match ctx.Vertices.TryGetValue absPp with
     | true, absV ->
       match absV.VData.Internals.AbstractContent.ReturningStatus with
-      | ConditionalNoRet(loc, cond) ->
+      | ConditionalNoRet tests ->
         let hdl, g = ctx.BinHandle, ctx.CFG
         g.GetSuccEdges absV |> Array.forall (fun e -> e.Label <> RetEdge)
-        && not (CondAwareNoretAnalysis.neverReturns hdl g caller loc cond)
+        && (tests |> List.forall (fun (loc, cond) ->
+          not (CondAwareNoretAnalysis.neverReturns hdl g caller loc cond)))
       | _ ->
         false
     | false, _ ->
@@ -1801,9 +1804,12 @@ module internal CFGRecoveryCommon =
   /// more cases than that.
   let underestimatesReturn calleeInfo (absV: IVertex<LowUIRBasicBlock>) =
     match absV.VData.Internals.AbstractContent.ReturningStatus with
-    | NoRet -> true
-    | ConditionalNoRet _ -> calleeInfo.Status = NotNoRet
-    | _ -> false
+    | NoRet ->
+      true
+    | ConditionalNoRet _ as prev ->
+      NoRetGuards.isRelaxation prev calleeInfo.Status
+    | _ ->
+      false
 
   let updateCallEdgesForEachCallsite ctx
                                      cfgRec
@@ -1904,14 +1910,16 @@ module internal CFGRecoveryCommon =
     connectDelayedJumpTableEdges ctx cfgRec
     let oldNoRetStatus = ctx.NonReturningStatus
     runPostAnalysis ctx rules postAnalysis
-    let newNoRetStatus = ctx.NonReturningStatus
+    (* Keep every previously admitted return path. The scheduler can still
+       roll back a provisional result before publishing it to callers. *)
+    let newNoRetStatus = NoRetGuards.join oldNoRetStatus ctx.NonReturningStatus
+    ctx.NonReturningStatus <- newNoRetStatus
     ctx.UnwindingBytes <- cfgRec.Summarizer.ComputeUnwindingAmount ctx
     ctx.ExitDefs <- ExitEvaluation.computeExitDefs ctx
-    match oldNoRetStatus, newNoRetStatus with
-    | NoRet, NotNoRet
-    | NoRet, ConditionalNoRet _
-    | ConditionalNoRet _, NotNoRet -> MoveOnButReloadCallers oldNoRetStatus
-    | _ -> MoveOn
+    if oldNoRetStatus <> UnknownNoRet && oldNoRetStatus <> newNoRetStatus then
+      MoveOnButReloadCallers oldNoRetStatus
+    else
+      MoveOn
 
   /// Finds the blocks of the function that start before the given block and
   /// run into it.

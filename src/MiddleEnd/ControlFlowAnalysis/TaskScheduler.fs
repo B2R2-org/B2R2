@@ -170,6 +170,13 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   /// whose return its callers wait on.
   let isDormant addr = builders.IsRetired addr && builders.IsFragment addr
 
+  /// Checks if building the function of the given builder is urgent: the
+  /// builder has built a part of it, which it holds until it is done, or
+  /// another function waits for it, holding a part of its own.
+  let isUrgent (builder: ICFGBuildable<_, _>) =
+    builder.Context.CFG.VertexCount > 0
+    || dependenceMap.IsAwaited builder.EntryPoint
+
   /// Builds the function of the given builder, unless it is dormant, as
   /// isDormant tells.
   let assignCFGBuildingTaskNow (builder: ICFGBuildable<_, _>) =
@@ -181,7 +188,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       tailCallsCache.Remove builder.EntryPoint |> ignore
       noteChange builder
       builder.Authorize()
-      taskStream.Post <| BuildCFG builder
+      taskStream.Post(BuildCFG builder, isUrgent builder)
 
   let isBuilderFinished (builder: IFunctionBuilder) =
     builder.BuilderState = Finished || builder.BuilderState = ForceFinished
@@ -1593,6 +1600,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     | _ ->
       scheduleCFGBuilding callee
       dependenceMap.AddDependency(caller, callee, not <| isFinished callee)
+      taskStream.MakeUrgent callee
     toCalleeStatus builder
 
   /// Brings back the given retired fragment, as a function or a fragment leaves
