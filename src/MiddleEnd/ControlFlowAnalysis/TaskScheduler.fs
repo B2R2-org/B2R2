@@ -231,6 +231,12 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   let isKnownFunctionEntry addr =
     isFunctionEntry addr && not (builders.IsPresumed addr)
 
+  /// Checks if a function is known to start at the given callee, which a
+  /// function other than itself and the given caller calls.
+  let isCalledByOther callee caller =
+    isKnownFunctionEntry callee
+    && not (dependenceMap.AllCallersSatisfy(callee, fun addr -> addr = caller))
+
   let terminateWorkers () = taskStream.Close()
 
   /// Aborts the whole recovery, as the scheduler state can no longer be
@@ -889,6 +895,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
           builders.TryGetBuilder addr |> toCalleeStatus
         member _.IsFunctionEntry addr = isFunctionEntry addr
         member _.IsKnownFunctionEntry addr = isKnownFunctionEntry addr
+        member _.IsCalledByOther(callee, caller) = isCalledByOther callee caller
         member _.GetFragmentEntriesWithin addr = findFragmentEntriesWithin addr
         member _.GetExternalCalleeStatus(_, _) = invalidOp changes
         member _.GetNextFunctionAddress addr = findNextFunctionAddress addr
@@ -1713,6 +1720,8 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
         isFunctionEntry addr |> ch.Reply
       | IsKnownFunctionEntry(addr, ch) ->
         isKnownFunctionEntry addr |> ch.Reply
+      | IsCalledByOther(callee, caller, ch) ->
+        isCalledByOther callee caller |> ch.Reply
       | GetFragmentEntriesWithin(addr, ch) ->
         findFragmentEntriesWithin addr |> ch.Reply
       | GetExternalCalleeStatus(reference, name, ch) ->

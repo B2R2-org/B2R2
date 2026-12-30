@@ -305,11 +305,13 @@ module internal CFGRecoveryCommon =
   /// whose frame starts amid that of a function, or in the part that the jump
   /// itself runs in. Such a part runs within the frame of the function, apart
   /// from its contiguous code, which the CFG of the function holds all the
-  /// same.
+  /// same. Where a part lies tells nothing of code that another function
+  /// calls, as a part belongs to one function alone.
   let staysInFragment (ctx: CFGBuildingContext<_, _>) jmpAddr target =
     match ctx.BinHandle.File with
     | :? ELFBinFile as elf ->
-      elf.IsWithinSplitOffPart(jmpAddr, target)
+      (elf.IsWithinSplitOffPart(jmpAddr, target)
+       && not (ctx.ManagerChannel.IsCalledByOther(target, ctx.FunctionAddress)))
       || elf.IsWithinFragment target
       || (not (isWithinRange ctx jmpAddr)
           && Option.exists (fun (r: AddrRange) -> r.IsIncluding target)

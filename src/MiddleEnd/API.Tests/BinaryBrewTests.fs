@@ -1740,6 +1740,26 @@ type BinaryBrewTests() =
     Assert.AreEqual<CFGEdgeKind list>([ InterJmpEdge ], edgesFrom fn 0x40104cUL)
 
   [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A function that others call is no part of one``() =
+    (* The code at 0x401006 lies where a part of clamp would, and clamp jumps
+       there, but _start calls it here instead of pick, so it is a function that
+       clamp calls as its tail, as png_default_warning of libpng is. *)
+    let bytes = readZippedBinary "elf_x64_framelesscold"
+    (ByteArray.ofHexString "e8abffffff").CopyTo(bytes, 0x1056)
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    let clamp = fns[0x40103cUL]
+    let holdsPart =
+      clamp.CFG.Vertices
+      |> Array.exists (fun v ->
+        let bbl = v.VData.Internals
+        not bbl.IsAbstract && bbl.PPoint.Address = 0x401006UL)
+    Assert.AreEqual<bool>(true, Seq.contains 0x401006UL fns.Addresses)
+    Assert.AreEqual<bool>(false, holdsPart)
+    Assert.AreEqual<CFGEdgeKind list>([ TailCallEdge ],
+                                      edgesFrom clamp 0x40104cUL)
+
+  [<TestMethod>]
   member _.``A call does not return past its cold part``() =
     (* die returns here, as errfinish of PostgreSQL does on a mere warning, and
        the cold part of pick calls it last. The cold part of clamp follows, so

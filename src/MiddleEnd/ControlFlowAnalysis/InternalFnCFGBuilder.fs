@@ -72,6 +72,9 @@ type internal ManagerChannel<'FnCtx, 'GlCtx>
     member _.IsKnownFunctionEntry(addr) =
       manager.PostAndReply(fun _ ch -> IsKnownFunctionEntry(addr, ch))
 
+    member _.IsCalledByOther(callee, caller) =
+      manager.PostAndReply(fun _ ch -> IsCalledByOther(callee, caller, ch))
+
     member _.GetFragmentEntriesWithin(addr) =
       manager.PostAndReply(fun _ ch -> GetFragmentEntriesWithin(addr, ch))
 

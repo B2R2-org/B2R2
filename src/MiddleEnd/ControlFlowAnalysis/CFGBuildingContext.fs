@@ -1138,6 +1138,10 @@ and IManagerAccessible<'FnCtx, 'GlCtx> =
   /// presumed to as a jump there shows.
   abstract IsKnownFunctionEntry: addr: Addr -> bool
 
+  /// Checks if a function is known to start at the callee, which a function
+  /// other than itself and the one at the caller calls.
+  abstract IsCalledByOther: callee: Addr * caller: Addr -> bool
+
   /// Returns where the fragments start, but those that have retired, within
   /// the range of the builder at the given address, past the address, in
   /// order.
