@@ -72,14 +72,17 @@ type TaskSchedulerTests() =
     | NotAvailable ->
       ()
 
-  /// Recovers the functions of the given code of the given ISA, which starts at
-  /// address zero, from the given entries on. The given function readies the
-  /// table of the builders first.
-  let recoverFrom isa ready identification entries (code: string list) =
+  /// Loads the given code of the given ISA, which starts at address zero.
+  let load isa (code: string list) =
     let bytes = code |> String.concat "" |> ByteArray.ofHexString
-    let hdl = BinHandle.LoadRawImage(bytes, ISA(isa: string))
+    BinHandle.LoadRawImage(bytes, ISA(isa: string))
+
+  /// Recovers the functions of the given binary from the given entries on. The
+  /// given function readies the table of the builders first.
+  let recoverFrom ready identification entries hdl =
     let strategy = CFGRecovery<DummyContext, DummyContext>()
-    let table = CFGBuilderTable(hdl, ExceptionInfo hdl, null, strategy)
+    let exnInfo = ExceptionInfo(hdl: BinHandle)
+    let table = CFGBuilderTable(hdl, exnInfo, null, strategy)
     ready table
     let stream = TaskWorkerCommandStream<DummyContext, DummyContext>()
     let depMap = FunctionDependenceMap()
@@ -97,7 +100,7 @@ type TaskSchedulerTests() =
   /// given function readies the table of the builders first.
   let recoverWith ready found guesses code =
     let identification = Some(newIdentification found guesses)
-    recoverFrom "armv7" ready identification [| 0x0UL |] code
+    recoverFrom ready identification [| 0x0UL |] (load "armv7" code)
     |> Array.map _.EntryPoint
 
   let recover found guesses code = recoverWith ignore found guesses code
@@ -145,8 +148,8 @@ type TaskSchedulerTests() =
      that starts with the nops now holds the other case, too. *)
   [<TestMethod>]
   member _.``A gap without code may hold some as its function starts over``() =
-    let fns =
-      recoverFrom "x64" ignore None [| 0x0UL; 0x20UL; 0x38UL |]
+    let hdl =
+      load "x64"
         [ "488d1535000000" (* f: lea rdx, [rip + 0x35], the table of f *)
           "486304ba" (* movsxd rax, dword ptr [rdx + rdi*4] *)
           "4801d0" (* add rax, rdx *)
@@ -167,6 +170,7 @@ type TaskSchedulerTests() =
           "d4ffffffd4ffffffd4ffffffd4ffffffd4ffffff" (* 0x3c: the table of f *)
           "e0ffffff" (* 0x50: the table of g *)
           "00000000" ]
+    let fns = recoverFrom ignore None [| 0x0UL; 0x20UL; 0x38UL |] hdl
     let f = fns |> Array.find (fun fn -> fn.EntryPoint = 0x0UL)
     let holdsOtherCase (v: IVertex<LowUIRBasicBlock>) =
       let bbl = v.VData.Internals
@@ -174,3 +178,47 @@ type TaskSchedulerTests() =
     Assert.HasCount(1, f.JumpTables)
     Assert.AreEqual<int>(5, f.JumpTables[0].NumEntries)
     Assert.HasCount(1, Array.filter holdsOtherCase f.CFG.Vertices)
+
+  (* The range check of f admits 33 entries, while its table has two, as when
+     the compiler knows that the index takes no other value. The table of g
+     lies within what the check admits, right past the second entry, and stays
+     a table whichever of f and g builds first. *)
+  [<DataRow(0x0UL, 0x20UL)>]
+  [<DataRow(0x20UL, 0x0UL)>]
+  [<TestMethod>]
+  member _.``A loose range check takes no table from others``(first, second) =
+    let bytes = readZippedBinary "elf_x64_exec"
+    let code =
+      [ "81ff20000000" (* f: cmp edi, 0x20 *)
+        "7712" (* ja 0x1a *)
+        "89ff" (* mov edi, edi *)
+        "488d152b000000" (* lea rdx, [rip + 0x2b], the table of f *)
+        "486304ba" (* movsxd rax, dword ptr [rdx + rdi*4] *)
+        "4801d0" (* add rax, rdx *)
+        "ffe0" (* jmp rax *)
+        "c3" (* 0x1a: ret *)
+        "90" (* nop *)
+        "c3" (* 0x1c: ret *)
+        "0f1f00" (* nop *)
+        "488d151d000000" (* g: lea rdx, [rip + 0x1d], the table of g *)
+        "486304ba" (* movsxd rax, dword ptr [rdx + rdi*4] *)
+        "4801d0" (* add rax, rdx *)
+        "ffe0" (* jmp rax *)
+        "c3" (* 0x30: ret *)
+        "0f1f00" (* nop *)
+        "c3" (* 0x34: ret *)
+        "0f1f00" (* nop *)
+        "c3" (* 0x38: ret *)
+        "0f1f00" (* nop *)
+        "deffffffe0ffffff" (* 0x3c: the table of f *)
+        "ecfffffff0ffffff" (* 0x44: the table of g *)
+        "00000000" ]
+    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x1050)
+    let hdl = BinHandle.LoadFileBytes(bytes, ISA "x64")
+    let entries = Array.map ((+) 0x401050UL) [| first; second; 0x38UL |]
+    let tables =
+      recoverFrom ignore None entries hdl
+      |> Array.collect _.JumpTables
+      |> Array.map (fun tbl -> tbl.TableAddress - 0x401050UL, tbl.NumEntries)
+      |> Array.sort
+    CollectionAssert.AreEqual([| 0x3cUL, 2; 0x44UL, 2 |], tables)

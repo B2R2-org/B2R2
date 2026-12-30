@@ -1527,6 +1527,16 @@ module internal CFGRecoveryCommon =
        || rules.EndsJumpTableBefore(ctx, jmptbl, idx) then None
     else JmpTableInfo.tryReadTarget ctx.BinHandle jmptbl idx
 
+  /// Reads the target of the first entry of the given table, from the given
+  /// index on, that the rules of the architecture take for no empty one, as
+  /// the table goes on past its empty entries only to such an entry.
+  let rec tryReadFilledTarget ctx (rules: ICFGRecoveryRules<_, _>) jmptbl idx =
+    match tryReadTableTarget ctx rules jmptbl idx with
+    | Some target when rules.IsEmptyJumpTableEntry(ctx, jmptbl, target) ->
+      tryReadFilledTarget ctx rules jmptbl (idx + 1)
+    | target ->
+      target
+
   /// Starts recovering the given table from its first entry, unless the slot
   /// of that entry holds none, or the rules of the architecture end the table
   /// before it, in which case no table starts there.
@@ -1538,6 +1548,34 @@ module internal CFGRecoveryCommon =
       let fnAddr, tblAddr = ctx.FunctionAddress, jmptbl.TableAddress
       ctx.JumpTableChannel.CancelRecovery(fnAddr, jmptbl.InsAddr, tblAddr)
       MoveOn (* We ignore this indirect branch. *)
+
+  /// Checks if the function of the given context, which the given address
+  /// bounds, may have a case of the given table at the given target: the target
+  /// lies within its range, or right past it, as a hole of the table does, or
+  /// in a fragment that the function goes on into.
+  let mayHoldCase ctx next (jmptbl: JmpTableInfo) target =
+    findTableFloor ctx < target && Option.forall (fun n -> target <= n) next
+    || (ctx: CFGBuildingContext<_, _>).EntersFragmentAt target
+    || staysInFragment ctx jmptbl.InsAddr target
+
+  /// Counts the entries that the given table keeps from other tables: those
+  /// that its range check admits, up to one that leads out of the function,
+  /// where the recovery ends the table. The check may admit many more, as when
+  /// the compiler knows that the index takes none of the values past there. If
+  /// even the first entry leads out, as in a table of functions, the entries
+  /// tell nothing.
+  let countHeldEntries ctx rules (jmptbl: JmpTableInfo) =
+    let fnAddr = (ctx: CFGBuildingContext<_, _>).FunctionAddress
+    let next = ctx.ManagerChannel.GetNextFunctionAddress fnAddr
+    let leadsToCase idx =
+      tryReadFilledTarget ctx rules jmptbl idx
+      |> Option.exists (mayHoldCase ctx next jmptbl)
+    let rec count admitted idx =
+      if idx = admitted || not (leadsToCase idx) then idx
+      else count admitted (idx + 1)
+    match jmptbl.GuardBoundedEntryCount with
+    | Some admitted when leadsToCase 0 -> Some(count admitted 1)
+    | admitted -> admitted
 
   /// Notifies the manager of the given jump table, and follows its decision.
   /// When the table starts within the entries of another, its code may have
@@ -1597,8 +1635,12 @@ module internal CFGRecoveryCommon =
       <| $"{insAddr:x}: [{jmptbl.TableAddress:x}] w/ base {jmptbl.JumpBase:x}"
 #endif
       match tryFindSelfDefeatingEntry ctx analysis jmptbl with
-      | Some entry -> blameEntry ctx entry
-      | None -> notifyRecovery ctx rules jmptblAnalysis queue jmptbl true
+      | Some entry ->
+        blameEntry ctx entry
+      | None ->
+        let held = countHeldEntries ctx rules jmptbl
+        let jmptbl = { jmptbl with GuardBoundedEntryCount = held }
+        notifyRecovery ctx rules jmptblAnalysis queue jmptbl true
     | Error _ ->
 #if CFGDEBUG
       dbglog ctx.ThreadID "JumpTable" $"{insAddr:x} unknown pattern"
@@ -1794,16 +1836,6 @@ module internal CFGRecoveryCommon =
       MoveOn
     else
       connectCase ctx cfgRec rules srcVertex jmptbl dstAddr
-
-  /// Reads the target of the first entry of the given table, from the given
-  /// index on, that the rules of the architecture take for no empty one, as
-  /// the table goes on past its empty entries only to such an entry.
-  let rec tryReadFilledTarget ctx (rules: ICFGRecoveryRules<_, _>) jmptbl idx =
-    match tryReadTableTarget ctx rules jmptbl idx with
-    | Some target when rules.IsEmptyJumpTableEntry(ctx, jmptbl, target) ->
-      tryReadFilledTarget ctx rules jmptbl (idx + 1)
-    | target ->
-      target
 
   let sendJmpTblRecoverySuccess ctx rules queue jmptbl idx =
     let fnAddr = (ctx: CFGBuildingContext<_, _>).FunctionAddress
