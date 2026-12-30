@@ -406,3 +406,47 @@ type TaskSchedulerTests() =
       |> Array.map (fun tbl -> tbl.TableAddress - 0x401050UL, tbl.NumEntries)
       |> Array.sort
     CollectionAssert.AreEqual([| 0x40UL, 2; 0x48UL, 2 |], tables)
+
+  (* The code of f folds the smallest index, two, into the address of its table
+     and checks no range, as the compiler knows that the index takes no smaller
+     value, so the address lies within the table of g. The table of f starts
+     with the first entry past there that leads into f, and g keeps its own,
+     whichever of them builds first. *)
+  [<DataRow(0x0UL, 0x1cUL)>]
+  [<DataRow(0x1cUL, 0x0UL)>]
+  [<TestMethod>]
+  member _.``A folded table starts at its first case``(first, second) =
+    let bytes = readZippedBinary "elf_x64_exec"
+    let code =
+      [ "83ff02" (* g: cmp edi, 2 *)
+        "7714" (* ja 0x19 *)
+        "89ff" (* mov edi, edi *)
+        "488d1526000000" (* lea rdx, [rip + 0x26], the table of g *)
+        "486304ba" (* movsxd rax, dword ptr [rdx + rdi*4] *)
+        "4801d0" (* add rax, rdx *)
+        "ffe0" (* jmp rax *)
+        "c3" (* 0x17: ret *)
+        "c3" (* 0x18: ret *)
+        "c3" (* 0x19: ret *)
+        "6690" (* nop *)
+        "488d1511000000" (* 0x1c: f: lea rdx, [rip + 0x11], the table of g *)
+        "486344ba04" (* movsxd rax, dword ptr [rdx + rdi*4 + 4] *)
+        "4801d0" (* add rax, rdx *)
+        "ffe0" (* jmp rax *)
+        "c3" (* 0x2d: ret *)
+        "c3" (* 0x2e: ret *)
+        "90" (* nop *)
+        "c3" (* 0x30: ret *)
+        "0f1f00" (* nop *)
+        "e3ffffffe4ffffffe5ffffff" (* 0x34: the table of g *)
+        "f9fffffffaffffff" (* 0x40: the table of f *)
+        "00000000" ]
+    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x1050)
+    let hdl = BinHandle.LoadFileBytes(bytes, ISA "x64")
+    let entries = Array.map ((+) 0x401050UL) [| first; second; 0x30UL |]
+    let tables =
+      recoverFrom ignore None entries hdl
+      |> Array.collect _.JumpTables
+      |> Array.map (fun tbl -> tbl.TableAddress - 0x401050UL, tbl.NumEntries)
+      |> Array.sort
+    CollectionAssert.AreEqual([| 0x34UL, 3; 0x40UL, 2 |], tables)

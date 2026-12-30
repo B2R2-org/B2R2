@@ -166,3 +166,14 @@ module JmpTableInfo =
       | Error _ -> tryReadEntry hdl jmptbl addr
     else
       tryReadEntry hdl jmptbl addr
+
+  /// Returns the given table without the given number of its first entries, for
+  /// a table that turns out to start past them.
+  let startPast count (jmptbl: JmpTableInfo) =
+    let countRest = Option.map (fun n -> max 0 (n - count))
+    { jmptbl with
+        TableAddress = jmptbl.TableAddress + uint64 (count * jmptbl.EntrySize)
+        AdmittedEntryCount = countRest jmptbl.AdmittedEntryCount
+        GuardBoundedEntryCount = countRest jmptbl.GuardBoundedEntryCount
+        MaskedEntries = countRest jmptbl.MaskedEntries
+        EntriesBeforeData = countRest jmptbl.EntriesBeforeData }

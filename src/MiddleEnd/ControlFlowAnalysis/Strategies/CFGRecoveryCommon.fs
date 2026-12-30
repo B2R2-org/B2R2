@@ -1558,6 +1558,67 @@ module internal CFGRecoveryCommon =
     || (ctx: CFGBuildingContext<_, _>).EntersFragmentAt target
     || staysInFragment ctx jmptbl.InsAddr target
 
+  /// Checks if the entry at the given index of the given table sends the jump
+  /// to code that the function of the given context, which the given address
+  /// bounds, holds no case in, as mayHoldCase tells.
+  let leadsElsewhere ctx next jmptbl idx =
+    let hdl = (ctx: CFGBuildingContext<_, _>).BinHandle
+    match JmpTableInfo.tryReadTarget hdl jmptbl idx with
+    | Some target ->
+      isExecutableAddr ctx target && not (mayHoldCase ctx next jmptbl target)
+    | None ->
+      false
+
+  /// Checks if the call frame information of an ELF image covers the given jump
+  /// but not the given target, as when the entry of a case that never comes
+  /// goes to the end of the part that GCC split off the function.
+  let leavesFrames (ctx: CFGBuildingContext<_, _>) jmpAddr target =
+    match ctx.BinHandle.File with
+    | :? ELFBinFile as elf ->
+      (elf.TryFindFDERange target).IsNone
+      && (elf.TryFindFDERange jmpAddr).IsSome
+    | _ ->
+      false
+
+  /// Checks if the entry at the given index of the given table, which leads
+  /// elsewhere, as leadsElsewhere tells, is a case of another function: no
+  /// function starts there, as those of a table of handlers do, nor is the
+  /// entry a hole or an empty one.
+  let isOthersCase ctx (rules: ICFGRecoveryRules<_, _>) jmptbl idx =
+    let hdl = (ctx: CFGBuildingContext<_, _>).BinHandle
+    match JmpTableInfo.tryReadTarget hdl jmptbl idx with
+    | Some target ->
+      not (isFuncEntryPoint ctx target)
+      && not (leavesFrames ctx jmptbl.InsAddr target)
+      && not (rules.IsJumpTableHole(ctx, target))
+      && not (rules.IsEmptyJumpTableEntry(ctx, jmptbl, target))
+    | None ->
+      false
+
+  /// Moves the start of the given table to its first entry that leads into the
+  /// function of the given context, if those before it all lead elsewhere, as
+  /// cases of other functions do. The compiler checks no range if it knows
+  /// which values the index takes, and folds the smallest one into the address
+  /// of the table, which then lies amid the tables of the functions before.
+  let skipOthersCases ctx rules (jmptbl: JmpTableInfo) =
+    let fnAddr = (ctx: CFGBuildingContext<_, _>).FunctionAddress
+    let next = ctx.ManagerChannel.GetNextFunctionAddress fnAddr
+    let rec skip hasSkippedCase idx =
+      if leadsElsewhere ctx next jmptbl idx then
+        skip (hasSkippedCase || isOthersCase ctx rules jmptbl idx) (idx + 1)
+      else
+        hasSkippedCase, idx
+    match jmptbl.AdmittedEntryCount with
+    | Some _ ->
+      jmptbl
+    | None ->
+      let hasSkippedCase, start = skip false 0
+      match JmpTableInfo.tryReadTarget ctx.BinHandle jmptbl start with
+      | Some target when hasSkippedCase && isWithinRange ctx target ->
+        JmpTableInfo.startPast start jmptbl
+      | _ ->
+        jmptbl
+
   /// Counts the entries that the given table keeps from other tables: those
   /// that its range check admits, up to one that leads out of the function,
   /// where the recovery ends the table. The check may admit many more, as when
@@ -1626,7 +1687,8 @@ module internal CFGRecoveryCommon =
   /// learn returns.
   let recoverJumpTable ctx rules jmptblAnalysis queue insAddr =
     let analysis: IJmpTableAnalyzable<_, _> = jmptblAnalysis
-    match analysis.Identify(ctx, insAddr) with
+    let identified = analysis.Identify(ctx, insAddr)
+    match Result.map (skipOthersCases ctx rules) identified with
     | Ok(jmptbl) when isTakenUp ctx jmptbl ->
       MoveOn
     | Ok(jmptbl) ->
