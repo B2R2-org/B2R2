@@ -86,6 +86,17 @@ type FunctionDependenceMapTests() =
     CollectionAssert.AreEqual(expected, map.GetConfirmedCallers 0x100UL)
 
   [<TestMethod>]
+  member _.``A callee is awaited until it is confirmed``() =
+    let map = FunctionDependenceMap()
+    map.AddDependency(0x10UL, 0x100UL, true)
+    map.AddDependency(0x100UL, 0x100UL, true)
+    map.AddDependency(0x10UL, 0x200UL, false)
+    let isAwaited () = List.map map.IsAwaited [ 0x10UL; 0x100UL; 0x200UL ]
+    Assert.AreEqual<bool list>([ false; true; false ], isAwaited ())
+    map.Confirm 0x100UL |> ignore
+    Assert.AreEqual<bool list>([ false; false; false ], isAwaited ())
+
+  [<TestMethod>]
   member _.``Callees are gone through whether confirmed or not``() =
     let map = FunctionDependenceMap()
     map.AddDependency(0x10UL, 0x100UL, true)
