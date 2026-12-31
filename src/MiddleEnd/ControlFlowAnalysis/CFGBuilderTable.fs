@@ -28,6 +28,7 @@ open System.Collections.Generic
 open B2R2
 open B2R2.FrontEnd
 open B2R2.FrontEnd.BinFile
+open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.MiddleEnd.ControlFlowAnalysis.ExternalFunctionLoader
 
 /// Represents the table of the function builders that the CFG recovery keeps,
@@ -294,8 +295,18 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
     | FileFormat.MachBinary -> Mach.getNoReturnStatusFromKnownFunc symbol
     | _ -> ELF.getNoReturnStatusFromKnownFunc hdl.Conventions.Calling symbol
 
+  /// The imports that never return as far as the code that calls them tells,
+  /// of those that no name tells anything of.
+  let nonReturningImports =
+    NonReturningImports.findIn hdl (fun symbol ->
+      getNoReturnStatusFromKnownFunc symbol = NotNoRet)
+
+  let getNoReturnStatus symbol =
+    if nonReturningImports.Contains symbol then NoRet
+    else getNoReturnStatusFromKnownFunc symbol
+
   let addExternalBuilder (reference: ExternalFunctionReference) symbol name =
-    let isNoRet = getNoReturnStatusFromKnownFunc symbol
+    let isNoRet = getNoReturnStatus symbol
     let builder = ExternalFnCFGBuilder(hdl, reference, name, isNoRet)
     builders[reference.ReferenceAddress] <- builder
     builder :> IFunctionBuilder
