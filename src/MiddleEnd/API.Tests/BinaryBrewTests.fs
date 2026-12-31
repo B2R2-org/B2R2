@@ -4087,3 +4087,20 @@ type BinaryBrewTests() =
         check (join i j) (join j i)
         for k in statuses do
           check (join (join i j) k) (join i (join j k))
+
+  /// Checks that a call of the function itself leads to the handler of the
+  /// exceptions that it may raise, as any other call does: main of
+  /// elf_x64_eh_frame calls risky at 0x123b, which is made to call main here,
+  /// and catches what comes of it at 0x1247, where nothing else leads.
+  [<TestMethod>]
+  member _.``A recursive call leads to its exception handler``() =
+    let bytes = readZippedBinary "elf_x64_eh_frame"
+    (ByteArray.ofHexString "e8e9ffffff").CopyTo(bytes, 0x123b) (* call main *)
+    let brew = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64"))
+    let cfg = brew.Functions[0x1229UL].CFG
+    let kinds =
+      cfg.Vertices
+      |> Array.filter (fun v -> v.VData.Internals.PPoint.Address = 0x1247UL)
+      |> Array.collect cfg.GetPredEdges
+      |> Array.map _.Label
+    CollectionAssert.AreEqual([| ExceptionFallThroughEdge |], kinds)

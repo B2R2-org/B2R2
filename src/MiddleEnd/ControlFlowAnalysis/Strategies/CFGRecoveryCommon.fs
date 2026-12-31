@@ -1251,6 +1251,7 @@ module internal CFGRecoveryCommon =
       cfgRec.Summarizer.Summarize(ctx, callee, selfInfo, lastIns)
       |> connectAbsVertex ctx cfgRec caller callee false
       |> connectRet ctx cfgRec
+      |> Result.bind (fun _ -> connectExnEdge ctx cfgRec rules lastIns.Address)
       |> toCFGResult
     elif rules.RefutesReturn(ctx, caller) then
       connectCallWithoutFT ctx cfgRec rules caller callee calleeInfo
