@@ -625,9 +625,12 @@ type internal ARM32EntryEvidence(memo, recovered, toCalleeAddr, argJumpsOf) =
 
   /// Tells whether a function likely starts where the pointer leads: at code
   /// in the instruction set that its lowest bit names, which no function that
-  /// the recovery has built covers, and which shows a function starting.
+  /// the recovery has built covers or loads as a literal, and which shows a
+  /// function starting.
   member this.IsLikelyEntry(pointer: Addr) =
-    not (AddrRangeUnion.containsAddr (pointer &&& ~~~1UL) covered)
+    let addr = pointer &&& ~~~1UL
+    not (AddrRangeUnion.containsAddr addr covered)
+    && not (AddrRangeUnion.containsAddr addr literals)
     && this.ShowsEntry pointer
 
   /// Tells whether the code where the pointer leads, in the instruction set

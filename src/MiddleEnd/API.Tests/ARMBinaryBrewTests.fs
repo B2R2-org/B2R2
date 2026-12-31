@@ -2346,6 +2346,27 @@ type ARMBinaryBrewTests() =
     let fns = recoverStripped (BinHandle.LoadFileBytes(bytes, ISA "armv7"))
     CollectionAssert.Contains(Seq.toArray fns.Addresses, 0x103fcUL)
 
+  (* main loads two literals that lie right past it, and a word of .rodata
+     holds the address of the second one with its lowest bit set, next to one
+     that holds main, as a table of numbers may in a binary that has code
+     there. The word reads as a function in Thumb, right past a literal, where
+     functions start, but a literal that code loads is data. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A Thumb pointer to a loaded literal is no function``() =
+    let bytes = readZippedBinary "elf_arm32"
+    let code =
+      [ "10402de9" (* main: push {r4, lr} *)
+        "04009fe5" (* ldr r0, [pc, #4] *)
+        "04109fe5" (* ldr r1, [pc, #4] *)
+        "1080bde8" (* pop {r4, pc} *)
+        "c12e0c00" (* .word 0xc2ec1, loaded at 0x10334 *)
+        "a12e7047" (* 0x10344: .word 0x47702ea1, loaded at 0x10338 *) ]
+    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x330)
+    (ByteArray.ofHexString "4503010030030100").CopyTo(bytes, 0x428)
+    let fns = recoverStripped (BinHandle.LoadFileBytes(bytes, ISA "armv7"))
+    CollectionAssert.DoesNotContain(Seq.toArray fns.Addresses, 0x10344UL)
+
   (* With .fini_array pointing at 0x685 instead, the pointer names the bx lr
      that follows a bx r3 in deregister_tm_clones, as Clang lays out a label
      that returns right after the dispatch of the one above it. *)
