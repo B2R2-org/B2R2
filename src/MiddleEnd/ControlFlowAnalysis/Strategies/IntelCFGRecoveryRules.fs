@@ -241,7 +241,9 @@ module private IntelCFGRecoveryRules =
 /// __try block may raise an exception that the filter and the __except block,
 /// or the __finally block, of the block handle, that a gap
 /// that starts with int3 or with data that its function reads holds no code,
-/// that an entry of a jump table of a PE image that holds nothing is empty,
+/// that an entry of a jump table of a PE image that holds nothing is empty, as
+/// is one of an ELF image that leads to where an empty part split off its
+/// function would lie,
 /// that a jump from code that a frame of a PE image covers to code that none
 /// covers calls the code there as its tail, as the x64 ABI makes a frame cover
 /// all the code of a function that has one, that a function that starts
@@ -322,7 +324,16 @@ type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
   /// Takes an entry that holds nothing, so that it leads to the base of its
   /// table, for an empty one in a PE image, as MSVC leaves the entries of the
-  /// cases that a switch never takes empty when it checks no range.
+  /// cases that a switch never takes empty when it checks no range. Takes one
+  /// for empty in an ELF image, too, that leads to where an empty part of the
+  /// function would lie, as IsAtEmptyPart tells, as GCC points the entries of
+  /// such cases there, unless the table is one of functions.
   override _.IsEmptyJumpTableEntry(ctx, jmptbl, target) =
-    ctx.BinHandle.File.Format = FileFormat.PEBinary
-    && target = jmptbl.JumpBase
+    match ctx.BinHandle.File with
+    | :? PEBinFile ->
+      target = jmptbl.JumpBase
+    | :? ELFBinFile as elf ->
+      not jmptbl.IsFunctionPointerTable
+      && elf.IsAtEmptyPart(jmptbl.InsAddr, target)
+    | _ ->
+      false

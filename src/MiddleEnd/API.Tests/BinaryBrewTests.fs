@@ -1707,6 +1707,64 @@ type BinaryBrewTests() =
     let actual = jumpTablesOf fns[0x40100eUL]
     Assert.AreEqual<(Addr * int * Addr list) list>(expected, actual)
 
+  (* The case that never comes goes to 0x401006 here, where a cold part of pick
+     without any code would lie, which clamp.cold, the cold part of clamp,
+     starts at. It is no code of pick, so the entry adds no edge, wherever it
+     comes in the table, and the table goes on past it. *)
+  [<DataRow(0)>]
+  [<DataRow(2)>]
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A jump table goes on past the cold part of another``(hole) =
+    let bytes = readZippedBinary "elf_x64_framelesscold"
+    let entry = 0x2000 + hole * 4 (* in the table at 0x402000 *)
+    (ByteArray.ofHexString "06f0ffff").CopyTo(bytes, entry)
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    let targets = [ 0x40102aUL; 0x401000UL; 0x401030UL; 0x401036UL ]
+    let expected = [ 0x402000UL, 4, List.removeAt hole targets |> List.sort ]
+    let actual = jumpTablesOf fns[0x40100eUL]
+    Assert.AreEqual<(Addr * int * Addr list) list>(expected, actual)
+
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A folded table starts past an empty entry of another``() =
+    (* The code of pick checks no range, and folds the smallest index, two, into
+       the address of its table, so the address lies two entries before it, in
+       that of another function: an entry that goes to the cold part of clamp,
+       at 0x401006, whose FDE starts mid-frame here, and one that goes amid
+       clamp. *)
+    let bytes = readZippedBinary "elf_x64_framelesscold"
+    let patch (offset: int) hex =
+      (ByteArray.ofHexString hex).CopyTo(bytes, offset)
+    patch 0x100e (String.replicate 12 "90") (* pick: no range check *)
+    patch 0x2000 "06f0ffff44f0ffff" (* 0x401006 and 0x401044 *)
+    patch 0x2008 "2af0ffff30f0ffff" (* cases 2 and 3: 0x40102a and 0x401030 *)
+    patch 0x2010 "36f0ffff" (* case 4: 0x401036 *)
+    patch 0x2091 "0e10" (* the FDE of clamp.cold: def_cfa_offset 16 *)
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    let targets = [ 0x40102aUL; 0x401030UL; 0x401036UL ]
+    let expected = [ 0x402008UL, 3, targets ]
+    let actual = jumpTablesOf fns[0x40100eUL]
+    Assert.AreEqual<(Addr * int * Addr list) list>(expected, actual)
+
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A jump table goes on past where the cold parts end``() =
+    (* As above, but the entry goes to where the last cold part, clamp.cold,
+       ends, at 0x40100c: only a nop lies there, as die starts past it here. *)
+    let bytes = readZippedBinary "elf_x64_framelesscold"
+    let patch (offset: int) hex =
+      (ByteArray.ofHexString hex).CopyTo(bytes, offset)
+    patch 0x2008 "0cf0ffff" (* case 3 of pick: 0x40100c, less 0x402000 *)
+    patch 0x1002 "07000000" (* the call of die, at 0x40100d now *)
+    patch 0x100c "90f4" (* nop; die: hlt *)
+    patch 0x2038 "d5efffff01000000" (* the FDE of die: one byte *)
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    let targets = [ 0x401000UL; 0x40102aUL; 0x401036UL ]
+    let expected = [ 0x402000UL, 4, targets ]
+    let actual = jumpTablesOf fns[0x40100eUL]
+    Assert.AreEqual<(Addr * int * Addr list) list>(expected, actual)
+
   [<TestMethod>]
   member _.``BinaryBrew keeps a frameless cold part in its function``() =
     (* The cold part of pick is no function of its own, though its FDE looks

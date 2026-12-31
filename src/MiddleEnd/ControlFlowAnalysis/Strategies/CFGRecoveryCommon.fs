@@ -1558,26 +1558,25 @@ module internal CFGRecoveryCommon =
     || (ctx: CFGBuildingContext<_, _>).EntersFragmentAt target
     || staysInFragment ctx jmptbl.InsAddr target
 
+  /// Checks if the function of the given context, which the given address
+  /// bounds, may have a case of the given table, as mayHoldCase tells, at the
+  /// first entry from the given index on that is not empty.
+  let mayGoOnToCase ctx rules next jmptbl idx =
+    tryReadFilledTarget ctx rules jmptbl idx
+    |> Option.exists (mayHoldCase ctx next jmptbl)
+
   /// Checks if the entry at the given index of the given table sends the jump
   /// to code that the function of the given context, which the given address
-  /// bounds, holds no case in, as mayHoldCase tells.
-  let leadsElsewhere ctx next jmptbl idx =
+  /// bounds, holds no case in, as mayHoldCase tells, or as the entry is empty,
+  /// whichever function it is of.
+  let leadsElsewhere ctx (rules: ICFGRecoveryRules<_, _>) next jmptbl idx =
     let hdl = (ctx: CFGBuildingContext<_, _>).BinHandle
     match JmpTableInfo.tryReadTarget hdl jmptbl idx with
     | Some target ->
-      isExecutableAddr ctx target && not (mayHoldCase ctx next jmptbl target)
+      isExecutableAddr ctx target
+      && (rules.IsEmptyJumpTableEntry(ctx, jmptbl, target)
+          || not (mayHoldCase ctx next jmptbl target))
     | None ->
-      false
-
-  /// Checks if the call frame information of an ELF image covers the given jump
-  /// but not the given target, as when the entry of a case that never comes
-  /// goes to the end of the part that GCC split off the function.
-  let leavesFrames (ctx: CFGBuildingContext<_, _>) jmpAddr target =
-    match ctx.BinHandle.File with
-    | :? ELFBinFile as elf ->
-      (elf.TryFindFDERange target).IsNone
-      && (elf.TryFindFDERange jmpAddr).IsSome
-    | _ ->
       false
 
   /// Checks if the entry at the given index of the given table, which leads
@@ -1589,7 +1588,6 @@ module internal CFGRecoveryCommon =
     match JmpTableInfo.tryReadTarget hdl jmptbl idx with
     | Some target ->
       not (isFuncEntryPoint ctx target)
-      && not (leavesFrames ctx jmptbl.InsAddr target)
       && not (rules.IsJumpTableHole(ctx, target))
       && not (rules.IsEmptyJumpTableEntry(ctx, jmptbl, target))
     | None ->
@@ -1604,7 +1602,7 @@ module internal CFGRecoveryCommon =
     let fnAddr = (ctx: CFGBuildingContext<_, _>).FunctionAddress
     let next = ctx.ManagerChannel.GetNextFunctionAddress fnAddr
     let rec skip hasSkippedCase idx =
-      if leadsElsewhere ctx next jmptbl idx then
+      if leadsElsewhere ctx rules next jmptbl idx then
         skip (hasSkippedCase || isOthersCase ctx rules jmptbl idx) (idx + 1)
       else
         hasSkippedCase, idx
@@ -1628,9 +1626,7 @@ module internal CFGRecoveryCommon =
   let countHeldEntries ctx rules (jmptbl: JmpTableInfo) =
     let fnAddr = (ctx: CFGBuildingContext<_, _>).FunctionAddress
     let next = ctx.ManagerChannel.GetNextFunctionAddress fnAddr
-    let leadsToCase idx =
-      tryReadFilledTarget ctx rules jmptbl idx
-      |> Option.exists (mayHoldCase ctx next jmptbl)
+    let leadsToCase = mayGoOnToCase ctx rules next jmptbl
     let rec count admitted idx =
       if idx = admitted || not (leadsToCase idx) then idx
       else count admitted (idx + 1)
@@ -1818,10 +1814,15 @@ module internal CFGRecoveryCommon =
     || (rules: ICFGRecoveryRules<_, _>).IsJumpTableHole(ctx, dstAddr)
 
   /// Checks if the entry at the given index of the given table, which holds
-  /// the given target, is an empty one that the table goes on past, which
-  /// its first entry never is.
+  /// the given target, is an empty one that the table goes on past, which its
+  /// first entry is only if a case of the function follows.
   let isEmptyEntry ctx (rules: ICFGRecoveryRules<_, _>) jmptbl idx target =
-    idx > 0 && rules.IsEmptyJumpTableEntry(ctx, jmptbl, target)
+    let startsTable () =
+      let fnAddr = (ctx: CFGBuildingContext<_, _>).FunctionAddress
+      let next = ctx.ManagerChannel.GetNextFunctionAddress fnAddr
+      mayGoOnToCase ctx rules next jmptbl 1
+    rules.IsEmptyJumpTableEntry(ctx, jmptbl, target)
+    && (idx > 0 || startsTable ())
 
   /// Checks if the given target lies in the bytes of the given table up to
   /// the entry at the given index, which holds the target. No case starts
