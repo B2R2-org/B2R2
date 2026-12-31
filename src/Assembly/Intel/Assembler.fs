@@ -108,7 +108,7 @@ type Assembler(isa: ISA, baseAddr: Addr) =
     (Enum.GetNames typeof<Opcode>)
     |> Array.map (fun s ->
       attempt (pstringCI s .>> endOfMnemonic)
-      |>> fun name -> Enum.Parse(typeof<Opcode>, name.ToUpper()) :?> Opcode
+      |>> fun name -> Enum.Parse(typeof<Opcode>, name, true) :?> Opcode
     )
     |> choice
     (* Since far calls, jmps, and rets are unnatural they are ignored *)
@@ -140,7 +140,7 @@ type Assembler(isa: ISA, baseAddr: Addr) =
   let pReg =
     registersList |> choice
     |>> (fun regName ->
-          Enum.Parse(typeof<Register>, regName.ToUpper())
+          Enum.Parse(typeof<Register>, regName, true)
           :?> Register)
 
   let pPrefix =
