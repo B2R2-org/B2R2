@@ -24,6 +24,7 @@
 
 namespace B2R2.Assembly.Tests
 
+open System.Globalization
 open Microsoft.VisualStudio.TestTools.UnitTesting
 open B2R2
 open B2R2.Assembly.BinLowerer
@@ -33,6 +34,17 @@ open B2R2.Assembly.Intel
 type IntelTests() =
   let isa = ISA(Architecture.Intel, WordSize.Bit32)
   let asm = Assembler(isa, 0UL) :> ILowerable
+
+  [<TestMethod>]
+  member _.``Intel names ignore the current culture``() =
+    let saved = CultureInfo.CurrentCulture
+    CultureInfo.CurrentCulture <- CultureInfo "tr-TR"
+    try
+      match asm.Lower "inc esi" with
+      | Ok [ _, bytes ] -> CollectionAssert.AreEqual([| 0x46uy |], bytes)
+      | _ -> Assert.Fail "Expected a single increment instruction"
+    finally
+      CultureInfo.CurrentCulture <- saved
 
   [<TestMethod>]
   member _.``Basic Test``() =
