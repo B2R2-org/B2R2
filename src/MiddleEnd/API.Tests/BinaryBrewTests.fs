@@ -1162,6 +1162,42 @@ type BinaryBrewTests() =
     check (brewOf [ "e806000000"; "e811000000" ]) (* call h; call j *)
     check (brewOf [ "e816000000"; "e801000000" ]) (* call j; call h *)
 
+  /// Checks that a conditional jump keeps its false edge where the code past it
+  /// is a fragment: h jumps past g with rbx still pushed, to A and past k to B,
+  /// and B jumps back to C, which A runs on into past its conditional jump.
+  [<TestMethod>]
+  member _.``A fragment past a conditional jump gets its false edge``() =
+    let code =
+      [ "e80b000000" (* 0x00: main: call h *)
+        "e826000000" (* call g *)
+        "e841000000" (* call k *)
+        "c3" (* ret *)
+        "fff3" (* 0x10: h: push rbx *)
+        "85ff" (* test edi,edi *)
+        "752a" (* jne A *)
+        "eb48" (* jmp B *)
+        String.replicate 24 "cc" (* int3 *)
+        "c3" (* 0x30: g: ret *)
+        String.replicate 15 "cc" (* int3 *)
+        "85f6" (* 0x40: A: test esi,esi *)
+        "7404" (* je D *)
+        "ffc8" (* 0x44: C: dec eax *)
+        "5b" (* pop rbx *)
+        "c3" (* ret *)
+        "5b" (* 0x48: D: pop rbx *)
+        "c3" (* ret *)
+        String.replicate 6 "cc" (* int3 *)
+        "c3" (* 0x50: k: ret *)
+        String.replicate 15 "cc" (* int3 *)
+        "31c0" (* 0x60: B: xor eax,eax *)
+        "ebe0" ] (* jmp C *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let brew = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64"))
+    let kinds = edgesFrom brew.Functions[0x10UL] 0x42UL
+    let expected = List.sort [ InterCJmpTrueEdge; InterCJmpFalseEdge ]
+    Assert.AreEqual<bool>(true, brew.Builders.IsLiveFragment 0x44UL)
+    Assert.AreEqual<CFGEdgeKind list>(expected, kinds)
+
   /// Checks that the recovery ends where fragments on either side of a
   /// function jump to each other: f branches to A past g, A runs on into B,
   /// which branches to C past h, and C jumps back to B. Only B and C leave
