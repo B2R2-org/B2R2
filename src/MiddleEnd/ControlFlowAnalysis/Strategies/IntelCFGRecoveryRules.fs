@@ -121,6 +121,15 @@ module private IntelCFGRecoveryRules =
     | _ ->
       false
 
+  /// Checks if the conditional jump at jmpAddr never comes in an ELF image, as
+  /// it goes to the given target, where GCC would have split a part off its
+  /// function, had the part held any code, as IsAtEmptyPart tells. The code
+  /// there is of another function.
+  let neverComes (ctx: CFGBuildingContext<_, _>) jmpAddr target =
+    match ctx.BinHandle.File with
+    | :? ELFBinFile as elf -> elf.IsAtEmptyPart(jmpAddr, target)
+    | _ -> false
+
   /// Checks if the call that ends the given block reads the PC, as 32-bit x86
   /// code does by calling the instruction right after the call, which pops the
   /// address that the call pushes.
@@ -252,7 +261,8 @@ module private IntelCFGRecoveryRules =
 /// one, unless the frames of the binary cover its code, leaves for the code
 /// there, though it lies within the range of its function, and that a
 /// conditional jump of leaf code of a PE image to code below its function,
-/// right past int3 or a ret, may call a function there as its tail.
+/// right past int3 or a ret, may call a function there as its tail, while one
+/// of an ELF image never comes that goes to where such a part would lie.
 type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
@@ -274,9 +284,12 @@ type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   /// Judges a conditional jump as every architecture does, but for one that
   /// may call a function as its tail in a PE image, as mayCallAsCondTail
   /// tells, as write_reloc of BFD jumps to bfd_putb24 on a condition and to
-  /// bfd_putl24 otherwise.
+  /// bfd_putl24 otherwise, and one of an ELF image that never comes, as
+  /// neverComes tells.
   override _.JudgeCondTailCall(ctx, jmpAddr, target) =
     match base.JudgeCondTailCall(ctx, jmpAddr, target) with
+    | NotTailCall | EntersFragment when neverComes ctx jmpAddr target ->
+      Unfollowed
     | EntersFragment when mayCallAsCondTail ctx jmpAddr target ->
       CallsOnCondition
     | judgment ->

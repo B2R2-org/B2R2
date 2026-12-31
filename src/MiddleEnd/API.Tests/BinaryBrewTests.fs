@@ -1766,6 +1766,24 @@ type BinaryBrewTests() =
     Assert.AreEqual<(Addr * int * Addr list) list>(expected, actual)
 
   [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A jump to the cold part of another never comes``() =
+    (* The range check of pick goes to 0x401006 here, where clamp.cold, the cold
+       part of clamp, starts, as if the values out of the range never came, so
+       pick only goes on past the jump. clamp jumps there all the same. *)
+    let bytes = readZippedBinary "elf_x64_framelesscold"
+    (ByteArray.ofHexString "0f87ecffffff").CopyTo(bytes, 0x1014)
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    let holdsPart (fn: Function) =
+      fn.CFG.Vertices
+      |> Array.exists (fun v -> v.VData.Internals.PPoint.Address = 0x401006UL)
+    let pick, clamp = fns[0x40100eUL], fns[0x40103cUL]
+    Assert.AreEqual<CFGEdgeKind list>([ InterCJmpFalseEdge ],
+                                      edgesFrom pick 0x401014UL)
+    Assert.AreEqual<bool>(false, holdsPart pick)
+    Assert.AreEqual<bool>(true, holdsPart clamp)
+
+  [<TestMethod>]
   member _.``BinaryBrew keeps a frameless cold part in its function``() =
     (* The cold part of pick is no function of its own, though its FDE looks
        like that of one, so the range check of pick enters it rather than
