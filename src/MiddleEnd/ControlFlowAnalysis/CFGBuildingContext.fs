@@ -1015,8 +1015,9 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
         | null -> GapSearch(hdl, entryPoint, bblFactory)
         | search -> search
       let scan addr = Result.isOk (this.ScanBBLs [ addr ])
+      let isFragment = this.IsFragmentUnit
       gapSearch <- search
-      search.FindGaps(cfg, this.JumpTables, nextFnAddr, scan)
+      search.FindGaps(cfg, this.JumpTables, nextFnAddr, isFragment, scan)
     | None ->
       [||]
 

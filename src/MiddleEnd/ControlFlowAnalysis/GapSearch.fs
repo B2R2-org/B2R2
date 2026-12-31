@@ -183,9 +183,14 @@ type internal GapSearch(hdl: BinHandle, entryPoint: Addr, factory: BBLFactory) =
   /// Finds every gap between the entry of the function and the given one of the
   /// next function, in the order of their addresses, given the CFG and the
   /// jump tables of the function, and how to scan the code at an address, which
-  /// tells whether all of it parses.
-  member _.FindGaps(cfg, jmptbls, nextFnAddr, scan) =
+  /// tells whether all of it parses. A fragment may have blocks past that end,
+  /// where the next fragment starts, but no gaps, as other fragments may hold
+  /// the code there. Code between two blocks of a function is its own instead,
+  /// even past a fragment, which may start where a far part of the function
+  /// jumps back into it.
+  member _.FindGaps(cfg, jmptbls, nextFnAddr, isFragment, scan) =
     let fnEnd = nextFnAddr - 1UL
+    let limit = if isFragment then nextFnAddr else System.UInt64.MaxValue
     let allTables = findTables jmptbls fnEnd
     update cfg allTables
 #if DEBUG
@@ -200,7 +205,8 @@ type internal GapSearch(hdl: BinHandle, entryPoint: Addr, factory: BBLFactory) =
         ()
     let mutable addr = entryPoint
     for r in ranges do
-      if addr < r.Range.Min then check addr (r.Range.Min - 1UL) else ()
+      let gapEnd = min r.Range.Min limit
+      if addr < gapEnd then check addr (gapEnd - 1UL) else ()
       addr <- max addr (r.Range.Max + 1UL)
     if addr < fnEnd then check addr fnEnd else ()
     gaps.ToArray()
