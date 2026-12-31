@@ -1162,6 +1162,44 @@ type BinaryBrewTests() =
     check (brewOf [ "e806000000"; "e811000000" ]) (* call h; call j *)
     check (brewOf [ "e816000000"; "e801000000" ]) (* call j; call h *)
 
+  /// Checks that code where two fragments meet is a fragment of its own rather
+  /// than code of both: h branches to A and jumps to B, both past g with rbx
+  /// still pushed, A jumps to C, and B runs on into C, where nothing else tells
+  /// that a fragment starts.
+  [<TestMethod>]
+  member _.``Fragments that meet share a fragment from there on``() =
+    let code =
+      [ "e80b000000" (* 0x00: main: call h *)
+        "e826000000" (* call g *)
+        "c3" (* ret *)
+        String.replicate 5 "cc" (* int3 *)
+        "fff3" (* 0x10: h: push rbx *)
+        "85ff" (* test edi,edi *)
+        "752a" (* jne A *)
+        "eb38" (* jmp B *)
+        String.replicate 24 "cc" (* int3 *)
+        "c3" (* 0x30: g: ret *)
+        String.replicate 15 "cc" (* int3 *)
+        "31c0" (* 0x40: A: xor eax,eax *)
+        "eb11" (* jmp C *)
+        String.replicate 12 "cc" (* int3 *)
+        "b801000000" (* 0x50: B: mov eax,1 *)
+        "83c001" (* 0x55: C: add eax,1 *)
+        "5b" (* pop rbx *)
+        "c3" ] (* ret *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let brew = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64"))
+    let h = brew.Functions[0x10UL]
+    let blocks =
+      h.CFG.Vertices
+      |> Array.map (fun v -> v.VData.Internals.PPoint.Address)
+      |> Array.sort
+    let expected = [| 0x10UL; 0x16UL; 0x40UL; 0x50UL; 0x55UL |]
+    CollectionAssert.AreEqual(expected, blocks)
+    Assert.AreEqual<bool>(true, brew.Builders.IsLiveFragment 0x55UL)
+    Assert.AreEqual<CFGEdgeKind list>([ InterJmpEdge ], edgesFrom h 0x42UL)
+    Assert.AreEqual<CFGEdgeKind list>([ FallThroughEdge ], edgesFrom h 0x50UL)
+
   /// Checks that a conditional jump keeps its false edge where the code past it
   /// is a fragment: h jumps past g with rbx still pushed, to A and past k to B,
   /// and B jumps back to C, which A runs on into past its conditional jump.
@@ -1197,6 +1235,50 @@ type BinaryBrewTests() =
     let expected = List.sort [ InterCJmpTrueEdge; InterCJmpFalseEdge ]
     Assert.AreEqual<bool>(true, brew.Builders.IsLiveFragment 0x44UL)
     Assert.AreEqual<CFGEdgeKind list>(expected, kinds)
+
+  /// Checks that fragments meet at the head of a loop as well: h jumps past g
+  /// with rbx still pushed to B, which runs on into C, and C branches back to
+  /// A, below B, which jumps to C in turn. Only C leads to A, but A would hold
+  /// the code of C just as B would.
+  [<TestMethod>]
+  member _.``Fragments may meet at the head of a loop``() =
+    let code =
+      [ "e80b000000" (* 0x00: main: call h *)
+        "e826000000" (* call g *)
+        "c3" (* ret *)
+        String.replicate 5 "cc" (* int3 *)
+        "fff3" (* 0x10: h: push rbx *)
+        "85ff" (* test edi,edi *)
+        "753a" (* jne B *)
+        "5b" (* pop rbx *)
+        "c3" (* ret *)
+        String.replicate 24 "cc" (* int3 *)
+        "c3" (* 0x30: g: ret *)
+        String.replicate 15 "cc" (* int3 *)
+        "31c0" (* 0x40: A: xor eax,eax *)
+        "eb11" (* jmp C *)
+        String.replicate 12 "cc" (* int3 *)
+        "b801000000" (* 0x50: B: mov eax,1 *)
+        "ffcf" (* 0x55: C: dec edi *)
+        "75e7" (* jne A *)
+        "5b" (* pop rbx *)
+        "c3" ] (* ret *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let brew = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64"))
+    let h = brew.Functions[0x10UL]
+    let ranges =
+      h.CFG.Vertices
+      |> Array.map (fun v -> v.VData.Internals.Range)
+      |> Array.map (fun range -> range.Min, range.Max)
+      |> Array.sort
+    let expected =
+      [| 0x10UL, 0x15UL
+         0x16UL, 0x17UL
+         0x40UL, 0x43UL
+         0x50UL, 0x54UL
+         0x55UL, 0x58UL
+         0x59UL, 0x5aUL |]
+    CollectionAssert.AreEqual(expected, ranges)
 
   /// Checks that the recovery ends where fragments on either side of a
   /// function jump to each other: f branches to A past g, A runs on into B,

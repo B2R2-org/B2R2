@@ -45,6 +45,7 @@
     <Compile Include="FunctionDependenceMap.fs" />
     <Compile Include="FunctionCollection.fs" />
     <Compile Include="FragmentPromotion.fs" />
+    <Compile Include="FragmentOverlap.fs" />
     <Compile Include="FragmentWatch.fs" />
     <Compile Include="TaskWorkerCommand.fs" />
     <Compile Include="TaskWorkerCommandStream.fs" />

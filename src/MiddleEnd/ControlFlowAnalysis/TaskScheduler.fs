@@ -118,6 +118,12 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   /// The watch over the ways into the fragments and the presumed functions.
   let fragmentWatch = FragmentWatch(builders, dependenceMap)
 
+  /// The fragments built since the check for those that overlap.
+  let builtFragments = HashSet<Addr>()
+
+  /// Where fragments started to overlap, each the entry of a fragment since.
+  let overlapStarts = HashSet<Addr>()
+
   /// The presumed functions that turned out none, which stay fragments from
   /// then on, whatever jump shows a function there again, unless a call or
   /// the identification proves one.
@@ -1263,11 +1269,60 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   /// left its range for one builds again in a range that has changed since: a
   /// fragment that nothing reaches stops no fragment, and the identification
   /// reads none of it, so that what is left is what the recovery builds had
-  /// the fragment never come to light.
+  /// the fragment never come to light. Any fragment around one where others
+  /// have met may have a part in that, so this checks those each time.
   let retireUnreachedFragments () =
+    for entry in overlapStarts do fragmentWatch.Note entry
     let unreached = fragmentWatch.TakeUnreached()
     for entry in unreached do builders.Retire entry
     for entry in unreached do restartFragmentsEntering entry
+
+  /// Returns where the given fragments start to overlap, but those that failed
+  /// to build.
+  let findOverlapStarts fragments =
+    fragments
+    |> Array.choose builders.TryGetFragmentContext
+    |> Array.map _.CFG
+    |> FragmentOverlap.findStarts
+
+  /// Lets a fragment start at the given address, where others start to overlap,
+  /// and builds those again, which go on into it from then on. It gets the
+  /// entry mode of the given fragment around it.
+  let startFragmentAtOverlap around addr =
+    builders.TryGetOrCreateFragmentBuilder(msgbox, addr, around) |> ignore
+    if builders.IsRetired addr then builders.Revive addr else ()
+    tryGetBuildable addr |> Option.iter restartBuilderIfNotInProgress
+    fragmentWatch.Note addr
+    restartFragmentsHolding addr
+
+  /// Splits the fragments that overlap amid their ranges, as FragmentOverlap
+  /// tells, once every builder is done, so that no two hold the same code, but
+  /// that in a part that a compiler split off, out of their ranges, and that
+  /// which a call returns to, as a fragment ends at no entry past a call. This
+  /// looks around the fragments alone that have been built since the last time,
+  /// and starts a fragment at the same address only once, lest one that retires
+  /// come back forever.
+  let splitOverlappingFragments () =
+    let around =
+      builtFragments
+      |> Seq.sort
+      |> Seq.map builders.FindFragmentsAround
+      |> Seq.distinct
+      |> Seq.toArray
+    builtFragments.Clear()
+    for fragments in around do
+      if fragments.Length > 1 then
+        let start = fragments[0]
+        let next = findNextFunctionAddress start
+        for addr in findOverlapStarts fragments do
+          if addr > start
+             && Option.forall (fun next -> addr < next) next
+             && not (builders.IsLiveFragment addr)
+             && overlapStarts.Add addr
+          then startFragmentAtOverlap start addr
+          else ()
+      else
+        ()
 
   /// Retires the builders of the functions that calls led to whose building
   /// failed, once every builder is done, if no function calls them any
@@ -1343,6 +1398,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       if hasUnsettled () then () else doubtUnfoundedPresumptions ()
       if hasUnsettled () then () else retireUnreachedFragments ()
       if hasUnsettled () then () else giveUpReachedGuesses ()
+      if hasUnsettled () then () else splitOverlappingFragments ()
       if hasUnsettled () then ()
       elif not (rebuildRevised ()) then buildMoreOrTerminate ()
       else ()
@@ -1469,6 +1525,8 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       ()
 #endif
     builder.Finalize()
+    if not builder.Context.IsFragmentUnit then ()
+    else builtFragments.Add entryPoint |> ignore
     dependenceMap.Confirm entryPoint
     |> Array.iter (notifySuccessToCaller entryPoint builder.CalleeInfo)
 

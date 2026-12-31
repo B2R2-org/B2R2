@@ -543,6 +543,14 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
       idx <- idx + 1
     entries.ToArray()
 
+  /// Returns where the fragments that have not retired start between the
+  /// closest function below the one at the given address and the next function,
+  /// in order.
+  member internal this.FindFragmentsAround(addr: Addr) =
+    let next = builders[addr].NextFunctionAddress
+    this.FindFragmentEntriesWithin(addr, next)
+    |> Array.append (this.FindFragmentsBefore(addr + 1UL))
+
   /// Takes the fragment at the given address for a function from now on, as
   /// a function proves to start there, so that it bounds the functions around
   /// it, even if the fragment had retired, telling whether it was a fragment,
