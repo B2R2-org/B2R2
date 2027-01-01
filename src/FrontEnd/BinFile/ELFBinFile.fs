@@ -754,6 +754,13 @@ type ELFBinFile(path, bytes: byte[], baseAddrOpt, rfOpt) =
   /// List of dynamic section entries.
   member internal _.DynamicArrayEntries with get() = dynamicArray.Value
 
+  /// The address that DT_PLTGOT gives, as loaded, if the file has the tag. What
+  /// lies there is up to the ABI of the architecture, e.g., $global$ on
+  /// PA-RISC, which the code reaches its data from.
+  member _.PLTGOTAddress with get(): Addr option =
+    DynamicArray.tryFindValue dynamicArray.Value DTag.DT_PLTGOT
+    |> Option.map (fun addr -> addr + toolBox.BaseAddress)
+
   /// ELF program headers.
   member internal _.ProgramHeaders with get() = phdrs.Value
 

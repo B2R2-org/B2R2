@@ -877,6 +877,41 @@ type DataFlowTests() =
     let v = cp.State.GetAbsValue(irReg 0xaUL 1 Register.RAX)
     Assert.AreEqual<_>(mkConst 1u 64<rt>, v)
 
+  /// The startup code of a RISC-V program loads the global pointer into gp
+  /// first, or calls the function that does.
+  [<TestMethod>]
+  member _.``The startup code tells the RISCV global pointer``() =
+    let readGP (code: string list) =
+      let brew = Binaries.loadRISCVAt 0x10000UL (String.concat "" code)
+      let provider = RegisterInitialValueProvider.create brew.BinHandle
+      FrontEnd.RISCV.Register.toRegID FrontEnd.RISCV.Register.X3
+      |> provider.TryGetInitialValue
+    let load =
+      [ "97210000" (* auipc gp, 2 *)
+        "938101ff" (* addi gp, gp, -0x10 *)
+        "67800000" (* ret *) ]
+    let call =
+      [ "ef008000" (* jal ra, 0x10008 *)
+        "67800000" (* ret *) ]
+    Assert.AreEqual<_>(Some(BitVector(0x11ff0UL, 64<rt>)), readGP load)
+    Assert.AreEqual<_>(Some(BitVector(0x11ff8UL, 64<rt>)), readGP (call @ load))
+    Assert.AreEqual<_>(None, readGP call)
+
+  /// PA-RISC code reaches its data from DP, which holds the address that
+  /// DT_PLTGOT gives throughout, while GR19 does only on entry to a function.
+  [<TestMethod>]
+  member _.``DT_PLTGOT tells the PA-RISC data pointers``() =
+    let hdl = Binaries.loadPARISC "elf_parisc"
+    let throughout = RegisterInitialValueProvider.create hdl
+    let onEntry = RegisterInitialValueProvider.createForFunction hdl 0x10000UL
+    let pltgot = Some(BitVector(0x12000UL, 32<rt>))
+    let valueOf (provider: IRegisterInitialValueProvider) r =
+      FrontEnd.PARISC.Register.toRegID r |> provider.TryGetInitialValue
+    let dp, gr19 = FrontEnd.PARISC.Register.GR27, FrontEnd.PARISC.Register.GR19
+    let both = [ dp; gr19 ]
+    Assert.AreEqual<_>([ pltgot; None ], List.map (valueOf throughout) both)
+    Assert.AreEqual<_>([ pltgot; pltgot ], List.map (valueOf onEntry) both)
+
   /// A callee may write through the address of a slot that its caller hands
   /// it, so the caller no longer knows what it stored in the bytes that the
   /// callee writes there, though it does know what it stored past them.
