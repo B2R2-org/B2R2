@@ -780,6 +780,89 @@ type DataFlowTests() =
       let writers = operands |> Seq.map _.ProgramPoint.Address |> Seq.sort
       Assert.AreEqual<_>([ 0x0UL; 0x13UL ], List.ofSeq writers)
 
+  /// Any function may write a global variable, with no pointer to it from its
+  /// caller, so a call leaves nothing known of it.
+  [<TestMethod>]
+  member _.``Constant Propagation forgets a global across a call``() =
+    [ "c7050050000001000000" (* mov dword ptr [0x5000], 1 *)
+      "e806000000" (* call 0x15 *)
+      "a100500000" (* mov eax, [0x5000] *)
+      "c3" (* ret *)
+      "c3" (* ret *) ]
+    |> computeX86
+    |> readEAXAt 0xfUL
+    |> fun v -> Assert.AreEqual<_>(ConstantDomain.NotAConst, v)
+
+  /// What only the loader writes stays as it is across a call, as a raw image
+  /// does, which is code as a whole.
+  [<TestMethod>]
+  member _.``Constant Propagation keeps read-only memory across a call``() =
+    [ "a100000000" (* mov eax, [0] *)
+      "e806000000" (* call 0x10 *)
+      "a100000000" (* mov eax, [0] *)
+      "c3" (* ret *)
+      "c3" (* ret *) ]
+    |> computeX86
+    |> readEAXAt 0xaUL
+    |> fun v -> Assert.AreEqual<_>(mkConst 0xa1u 32<rt>, v)
+
+  [<TestMethod>]
+  member _.``Constant Propagation forgets a global at a store anywhere``() =
+    [ "c7050050000001000000" (* mov dword ptr [0x5000], 1 *)
+      "c70102000000" (* mov dword ptr [ecx], 2 *)
+      "a100500000" (* mov eax, [0x5000] *)
+      "c3" (* ret *) ]
+    |> computeX86
+    |> readEAXAt 0x10UL
+    |> fun v -> Assert.AreEqual<_>(ConstantDomain.NotAConst, v)
+
+  [<TestMethod>]
+  member _.``Constant Propagation keeps a global past a store on the stack``() =
+    [ "c7050050000001000000" (* mov dword ptr [0x5000], 1 *)
+      "c74424fc02000000" (* mov dword ptr [esp-4], 2 *)
+      "a100500000" (* mov eax, [0x5000] *)
+      "c3" (* ret *) ]
+    |> computeX86
+    |> readEAXAt 0x12UL
+    |> fun v -> Assert.AreEqual<_>(mkConst 1u 32<rt>, v)
+
+  /// A block that writes anywhere leaves nothing known of a global variable
+  /// even where the analysis meets it only after it has read the variable.
+  [<TestMethod>]
+  member _.``Constant Propagation forgets a global at a late store``() =
+    let code =
+      [ "c7050050000001000000" (* mov dword ptr [0x5000], 1 *)
+        "85c0" (* test eax, eax *)
+        "7406" (* je 0x14 *)
+        "c70102000000" (* mov dword ptr [ecx], 2 *)
+        "a100500000" (* mov eax, [0x5000] *)
+        "c3" (* ret *) ]
+      |> String.concat ""
+      |> ByteArray.ofHexString
+    let brew =
+      Binaries.Binary(code, Architecture.Intel, WordSize.Bit32)
+      |> Binaries.loadOne
+    let v = computeWithLateVertex brew 0xeUL |> readEAXAt 0x14UL
+    Assert.AreEqual<_>(ConstantDomain.NotAConst, v)
+
+  [<TestMethod>]
+  member _.``Full maps link a global to the call that may write it``() =
+    [ "c7050050000001000000" (* mov dword ptr [0x5000], 1 *)
+      "e806000000" (* call 0x15 *)
+      "a100500000" (* mov eax, [0x5000] *)
+      "c3" (* ret *)
+      "c3" (* ret *) ]
+    |> computeX86
+    |> fun state ->
+      let kind = Global(32<rt>, 0x5000UL)
+      let def = state.UseDefMap[{ ProgramPoint = ProgramPoint(0xfUL, 1)
+                                  VarKind = kind }]
+      Assert.AreEqual<bool>(true, def.ProgramPoint.HasCallSite)
+      let reader =
+        state.PerVertexIncomingDefs.Keys
+        |> Seq.find (fun v -> v.VData.Internals.PPoint.Address = 0xfUL)
+      Assert.AreEqual<VarPoint>(def, state.PerVertexIncomingDefs[reader][kind])
+
   /// A callee may write through the address of a slot that its caller hands
   /// it, so the caller no longer knows what it stored in the bytes that the
   /// callee writes there, though it does know what it stored past them.

@@ -729,7 +729,9 @@ type State<'Lattice when 'Lattice: equality>
   /// through the pointers that the call hands it, as the summary of the callee
   /// tells. It holds unless a client turns it off, which keeps every slot
   /// across every call. A slot that a callee writes then has no definition in
-  /// the function, so it holds whatever it held on entry.
+  /// the function, so it holds whatever it held on entry. A call defines every
+  /// global variable that the code may change either way, as any function may
+  /// write it with no pointer from its caller.
   member val TracksCallClobbers = true with get, set
 
   /// Maps an SSA variable to its corresponding variable point.
@@ -901,9 +903,10 @@ type State<'Lattice when 'Lattice: equality>
       let stmt, v = (tables ()).StmtCache.StmtOfBBLs[pp]
       match this.ClassifyDefSite(v, pp) with
       | StatementDef ->
-        (* A call can define a stack slot at a statement defining another
-           variable, and so can a store that overlaps a global variable.
-           Treat what they define as coming from outside. *)
+        (* A call can define a stack slot or a global variable at a statement
+           defining another variable, and so can a store that overlaps a
+           global variable or writes anywhere. Treat what they define as
+           coming from outside. *)
         match translateToSSAStmt pp stmt with
         | SSA.Def(defined, _) as s when defined = var -> Some s
         | _ -> None
@@ -1439,6 +1442,8 @@ module internal AnalysisCore = begin
     | Some offsets, StackLocal n when Array.contains n offsets ->
       let rt = WordSize.toRegType state.BinHandle.ISA.WordSize
       state.Scheme.EvalExpr(pp, AST.undef rt "clobbered")
+    | _, Global(rt, _) when pp.HasCallSite ->
+      state.Scheme.EvalExpr(pp, AST.undef rt "clobbered")
     | _ ->
       match stmt with
       | Put(Dst = dst; Src = src) when VarKind.ofIRExpr dst = vp.VarKind ->
@@ -1449,6 +1454,8 @@ module internal AnalysisCore = begin
           state.Scheme.EvalExpr(pp, value)
         | Some kind when VarKind.overlaps kind vp.VarKind ->
           evalOverlap state pp endian value (kind, vp.VarKind)
+        | None when vp.VarKind.IsGlobal ->
+          state.Scheme.EvalExpr(pp, AST.undef (Expr.typeOf value) "clobbered")
         | _ ->
           state.Lattice.Bottom
       | _ ->
@@ -1661,7 +1668,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
 
   /// Indexes, for each block, the statements that define each stack slot and
   /// those that write global variables in each line of memory, which their
-  /// addresses tell.
+  /// addresses tell, and as Memory those whose addresses tell nothing.
   let memDefs = Dictionary<IVertex<LowUIRBasicBlock>, Dictionary<_, _>>()
 
   /// Counts the blocks whose statements write global variables in each line.
@@ -1671,6 +1678,9 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
   /// the blocks whose lookups found so, which a block that comes to write in
   /// the line undoes.
   let undefinedGlobals = Dictionary<VarKind, HashSet<IVertex<_>>>()
+
+  /// Tells whether the code may change each global variable looked up so far.
+  let changeable = Dictionary<VarKind, bool>()
 
   let key (v: IVertex<LowUIRBasicBlock>) kind =
     { ProgramPoint = v.VData.Internals.PPoint; VarKind = kind }
@@ -1729,7 +1739,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
         match tryGetMemoryVarKind state (snd stmts[i]) rt addr with
         | Some(Global(rt, addr)) -> for l in linesOf rt addr do add l i
         | Some kind -> add kind i
-        | None -> ()
+        | None -> add Memory i
       | _ ->
         ()
     idx
@@ -1775,20 +1785,37 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
         ()
     found
 
+  /// Checks if the code may change the given global variable, so that a call
+  /// or a store at an address that is not known may write it.
+  let mayChange kind =
+    match changeable.TryGetValue kind, kind with
+    | (true, answer), _ ->
+      answer
+    | _, Global(_, addr) ->
+      let answer = LoaderOnlyMemory.mayChange state.BinHandle.File addr
+      changeable[kind] <- answer
+      answer
+    | _ ->
+      false
+
   /// Finds the index of the last statement of the block at or before limit
-  /// that defines the given kind, or -1 if none does.
+  /// that defines the given kind, or -1 if none does. A store at an address
+  /// that is not known defines every global variable that may change.
   let lastDefAtOrBefore v kind stmts limit =
     let idx = defIndexOf v kind stmts
-    match kind with
-    | Global(rt, addr) ->
-      lastOverlapAtOrBefore idx kind (linesOf rt addr) stmts limit
-    | _ ->
+    let lastOf kind =
       match idx.TryGetValue kind with
       | true, defs ->
         let at = findLastUpTo limit defs
         if at >= 0 then defs[at] else -1
       | _ ->
         -1
+    match kind with
+    | Global(rt, addr) ->
+      lastOverlapAtOrBefore idx kind (linesOf rt addr) stmts limit
+      |> max (if mayChange kind then lastOf Memory else -1)
+    | _ ->
+      lastOf kind
 
   /// Finds the index of the last statement at or before limit that puts a
   /// value in the given register or temporary, or -1 if none does. A
@@ -1830,6 +1857,20 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
       | true, pi when pi.Defines kind -> Some(key v kind)
       | _ -> None
 
+  /// Finds where the call at the given vertex defines the given kind: a stack
+  /// slot that its callee may write, or a global variable that may change, as
+  /// any function may write it.
+  let tryFindCallDef (v: IVertex<LowUIRBasicBlock>) kind =
+    match kind with
+    | StackLocal off ->
+      match tryGetCallClobbers state v with
+      | Some(pp, offsets) when Array.contains off offsets -> Some pp
+      | _ -> None
+    | Global _ when v.VData.Internals.IsAbstract && mayChange kind ->
+      state.GetStmtInfos v |> Array.tryLast |> Option.map snd
+    | _ ->
+      None
+
   let findLocal v kind =
     let id = key v kind
     match lastLocalDefs.TryGetValue id with
@@ -1837,10 +1878,10 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
       def
     | _ ->
       let def =
-        match kind, tryGetCallClobbers state v with
-        | StackLocal off, Some(pp, offsets) when Array.contains off offsets ->
+        match tryFindCallDef v kind with
+        | Some pp ->
           Some { ProgramPoint = pp; VarKind = kind }
-        | _ ->
+        | None ->
           let stmts = state.GetStmtInfos v
           let last = stmts.Length - 1
           let addr = if last < 0 then 0UL else (snd stmts[last]).Address
@@ -2013,10 +2054,12 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     not (Array.exists globalDefiners.ContainsKey lines)
 
   /// Resolves the entry of the given block, where a global variable that no
-  /// block defines holds what it holds on entry, without walking the graph.
+  /// one may change, nor any block defines, holds what it holds on entry,
+  /// without walking the graph.
   let solve g root kind =
     match kind with
-    | Global(rt, addr) when isNeverWritten g (linesOf rt addr) ->
+    | Global(rt, addr) when not (mayChange kind)
+                            && isNeverWritten g (linesOf rt addr) ->
       let id = key root kind
       recordCachedVar root id
       incoming[id] <- getFakeVarPoint kind
@@ -2137,8 +2180,8 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
 
   /// Adds the definitions of the given global variable to those that the full
   /// scans found, which note each store for the variable that it names alone,
-  /// not for the others that it overlaps.
-  let addOverlaps (g: IDiGraph<_, _>) kind =
+  /// not for the others that it may write, nor for those that a call may.
+  let addGlobalDefs (g: IDiGraph<_, _>) kind =
     for v in g.Vertices do
       findLocal v kind
       |> Option.iter (fun def -> scanned[v] <- Map.add kind def scanned[v])
@@ -2255,7 +2298,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     for v in g.Vertices do scanBlock g v
     for kind in everUsed do
       match kind with
-      | Global _ -> addOverlaps g kind
+      | Global _ -> addGlobalDefs g kind
       | _ -> ()
     if state.NeedsBlockMaps then buildBlockMaps g else ()
 
@@ -2440,7 +2483,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     let ready = state.NeedsBlockMaps && scanned.Count = g.VertexCount
     if ready && everUsed.Add kind then
       match kind with
-      | Global _ -> addOverlaps g kind
+      | Global _ -> addGlobalDefs g kind
       | _ -> ()
       buildBlockMaps g
     else
