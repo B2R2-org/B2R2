@@ -231,6 +231,20 @@ let private canTell (hdl: BinHandle) lo hi =
   | Architecture.Intel, _ -> not (Array.exists isNear (gotBasesOf hdl.File))
   | _ -> false
 
+/// Finds the places in the code of the given binary that may name an address
+/// from lo up to hi, in order, or None if its bytes do not tell.
+let tryFindWithin hdl lo hi =
+  if canTell hdl lo hi then
+    let mentions = mentionsOf hdl
+    let places = HashSet<Addr>()
+    if mentions.Low <= lo && hi <= mentions.High then
+      collectPlaces mentions lo hi places
+    else
+      scan hdl lo hi (fun _ place -> places.Add place |> ignore)
+    Some(places |> Seq.toArray |> Array.sort)
+  else
+    None
+
 /// Finds the places in the code of the given binary that may name one of the
 /// given variables, in order, or None if its bytes do not tell.
 let tryFindAny hdl (addrs: Addr[]) =

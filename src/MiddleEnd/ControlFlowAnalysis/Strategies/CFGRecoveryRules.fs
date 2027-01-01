@@ -322,7 +322,9 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
   /// Judges by the call frame information.
   default _.TryJudgeIndirectReturn(ctx, caller) =
-    tryJudgeReturnByCFA ctx caller.VData.Internals.LastInstruction
+    let ins = caller.VData.Internals.LastInstruction
+    if ctx.NeverReturningCalls.Contains ins.Address then Some(NoRet, 0)
+    else tryJudgeReturnByCFA ctx ins
 
   /// Takes no indirect jump for a return, as a return instruction tells one.
   default _.ReturnsThroughLink(_, _) = false

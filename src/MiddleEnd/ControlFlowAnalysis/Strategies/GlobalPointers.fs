@@ -68,6 +68,7 @@ let private tryFindCall (hdl: BinHandle) cfg constants v =
     |> Option.filter (LoaderOnlyMemory.mayChange hdl.File)
     |> Option.map (fun slot ->
       { Slot = slot
+        IsAssumed = false
         Instruction = ins.Address
         Kind = GlobalPointerUseKind.Call })
   else
@@ -107,7 +108,7 @@ let private findKinds (hdl: BinHandle) constants tryFindArgument pp src =
 /// from the GOT, which the code holds the address of in a register. It tells
 /// where the data flow loses the register, as past a call that turns out never
 /// to return.
-let private tryCountFromGOT (hdl: BinHandle) expr =
+let tryCountFromGOT (hdl: BinHandle) expr =
   match expr with
   | BinOp(Op = BinOpType.ADD; Left = Var _; Right = Num(Value = disp))
     when hdl.ISA.Arch = Architecture.Intel && disp.Length = 32<rt> ->
@@ -118,19 +119,20 @@ let private tryCountFromGOT (hdl: BinHandle) expr =
     None
 
 /// Finds the address that the given store goes to, if the code determines it,
-/// or may go to. The address domain tells most of them, at less cost than the
-/// constant propagation does, which follows them through memory as well.
+/// or may go to, along with whether that is only assumed. The address domain
+/// tells most of them, at less cost than the constant propagation does, which
+/// follows them through memory as well.
 let private tryFindAddress hdl (constants: Constants) pp dst =
   let state = constants.Value
   match state.EvaluateAddressExpr(pp, dst) with
   | AddressDomain.Const addr | AddressDomain.Offset addr ->
-    Some(addr.ToUInt64())
+    Some(struct (addr.ToUInt64(), false))
   | AddressDomain.OnStack _ ->
     None
   | _ ->
     match state.Scheme.EvalExpr(pp, dst) with
-    | ConstantDomain.Const addr -> Some(addr.ToUInt64())
-    | _ -> tryCountFromGOT hdl dst
+    | ConstantDomain.Const addr -> Some(struct (addr.ToUInt64(), false))
+    | _ -> tryCountFromGOT hdl dst |> Option.map (fun a -> struct (a, true))
 
 /// Checks if the given statement may store an address anywhere but where the
 /// stack pointer tells.
@@ -170,12 +172,14 @@ let collectStores hdl constants (untouched: Lazy<UntouchedValueAnalysis>) cfg =
     match stmt with
     | Store(Addr = dst; Value = src) when mayStore hdl wordType stmt ->
       match tryFindAddress hdl constants pp dst with
-      | Some addr when LoaderOnlyMemory.mayChange hdl.File addr ->
+      | Some struct (addr, isAssumed)
+        when LoaderOnlyMemory.mayChange hdl.File addr ->
         findKinds hdl constants tryFindArgument pp src
         |> Array.mapi (fun i kind ->
           kind
           |> Option.map (fun kind ->
             { Slot = addr + uint64 i * width
+              IsAssumed = isAssumed
               Instruction = pp.Address
               Kind = kind }))
         |> Array.choose id

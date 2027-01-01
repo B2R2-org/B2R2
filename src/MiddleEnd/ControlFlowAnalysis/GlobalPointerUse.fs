@@ -35,6 +35,9 @@ open B2R2.MiddleEnd.DataFlow
 type internal GlobalPointerUse =
   { /// The address of the variable.
     Slot: Addr
+    /// Whether the code leaves the address of the variable open, which is then
+    /// what it would be if the code counted from the GOT.
+    IsAssumed: bool
     /// The address of the instruction.
     Instruction: Addr
     /// What the instruction does to the variable.

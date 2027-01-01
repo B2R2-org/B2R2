@@ -308,6 +308,15 @@ type CFGRecovery<'FnCtx, 'GlCtx
       | _ ->
         pastNewNext
 
+  interface ICFGRejudgingStrategy<'FnCtx, 'GlCtx> with
+    member _.FindNeverReturningCalls(built, neverReturns) =
+      match Array.tryHead built with
+      | Some b ->
+        let hdl = b.Context.BinHandle
+        PointedCalls.findNeverReturning hdl built neverReturns
+      | None ->
+        [||]
+
   interface ICFGSelectiveRevisingStrategy<'FnCtx, 'GlCtx> with
     member _.TryFindRevisionInputs builder =
       if options.UseTailcallHeuristic then

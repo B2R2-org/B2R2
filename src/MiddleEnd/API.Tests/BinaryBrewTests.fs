@@ -4163,3 +4163,36 @@ type BinaryBrewTests() =
     CollectionAssert.Contains(entriesWith callSlot, 0x1132UL)
     CollectionAssert.Contains(entriesWith callUnlessNull, 0x1132UL)
     CollectionAssert.DoesNotContain(entriesWith nop6, 0x1132UL)
+
+  (* die ends with a call through the variable at 0x4030, which only set stores
+     in: its argument, which is h, which never returns, so neither does die.
+     Nothing tells once init stores two words at once from 0x4028 on. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A call through a variable ends unless a wide store sets it``() =
+    let statusWith init =
+      let fns =
+        recoverFramelessOnX64
+          [ "488d3d39000000" (* main: lea rdi, [h] *)
+            "e824000000" (* call set *)
+            "e83f000000" (* call init *)
+            "e84a000000" (* call die *)
+            "c3" (* ret *)
+            String.replicate 25 "90" (* nops *)
+            "48893df92e0000" (* 0x1130: set: mov [0x4030], rdi *)
+            "c3" (* ret *)
+            "9090909090909090" (* nops *)
+            "ebfe" (* 0x1140: h: jmp h *)
+            "9090909090909090909090909090" (* nops *)
+            init (* 0x1150: init *)
+            "c3" (* ret *)
+            "9090909090909090" (* nops *)
+            "4883ec08" (* 0x1160: die: sub rsp, 8 *)
+            "ff15c62e0000" (* call [0x4030] *)
+            "4883c408" (* add rsp, 8 *)
+            "c3" (* ret *) ]
+      fns[0x1160UL].NoRet
+    let nop7 = "0f1f8000000000"
+    let movups = "0f1105d12e0000" (* movups [0x4028], xmm0 *)
+    Assert.AreEqual<NonReturningStatus>(NoRet, statusWith nop7)
+    Assert.AreEqual<NonReturningStatus>(NotNoRet, statusWith movups)

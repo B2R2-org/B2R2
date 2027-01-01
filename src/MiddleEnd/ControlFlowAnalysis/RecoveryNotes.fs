@@ -52,6 +52,10 @@ type internal RecoveryNotes() =
   /// function loads, which never return.
   member val CallsBeforeLiterals = HashSet<Addr>()
 
+  /// Gets the addresses of the indirect calls through global variables that
+  /// only ever point to functions that never return.
+  member val NeverReturningCalls = HashSet<Addr>()
+
   /// Gets the addresses of the indirect jumps that return to the caller.
   member val LinkReturns = HashSet<Addr>()
 

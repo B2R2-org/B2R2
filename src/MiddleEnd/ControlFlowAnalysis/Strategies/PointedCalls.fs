@@ -57,6 +57,8 @@ type private PointerFacts =
     Stores: Dictionary<Addr, List<struct (Addr * GlobalPointerUseKind)>>
     /// The variables that the code calls through.
     Called: HashSet<Addr>
+    /// The variables that the code names, rather than reaches by a pointer.
+    Named: SortedSet<Addr>
     /// The functions, each by its entry and its CFG.
     Functions: struct (Addr * LowUIRCFG)[]
     /// Maps each function that stores an argument in a variable to the
@@ -101,7 +103,11 @@ let private mapCallers stores fns =
         ()
   callers
 
+/// Notes a use of a global variable by the function at the given entry. One
+/// whose variable is only assumed tells of a variable that the code calls
+/// through, but does not tell where other variables lie.
 let private noteUse facts entry (use': GlobalPointerUse) =
+  if use'.IsAssumed then () else facts.Named.Add use'.Slot |> ignore
   match use'.Kind with
   | GlobalPointerUseKind.Call ->
     facts.Called.Add use'.Slot |> ignore
@@ -178,6 +184,7 @@ let private gatherFacts (hdl: BinHandle) fns =
   let facts =
     { Stores = stores
       Called = HashSet()
+      Named = SortedSet()
       Functions = fns |> Array.map (fun fn -> struct (fn.Entry, fn.CFG))
       Callers = lazy mapCallers stores fns }
   for fn in fns do
@@ -187,6 +194,70 @@ let private gatherFacts (hdl: BinHandle) fns =
   else
     ()
   facts
+
+/// Reads the addresses that the data of the binary holds: wherever a relocation
+/// writes one if the loader relocates the binary, or else every word that names
+/// one.
+let private readDataPointers (hdl: BinHandle) =
+  let file = hdl.File
+  let size = WordSize.toByteWidth hdl.ISA.WordSize
+  let wordsOf (section: BinSection) =
+    if section.Size < uint64 size then
+      Seq.empty
+    else
+      let last = section.Address + section.Size - uint64 size
+      seq { section.Address .. uint64 size .. last }
+      |> Seq.choose (fun addr ->
+        match hdl.TryReadUInt(addr, size) with
+        | Ok value when value <> 0UL && file.IsValidAddr value -> Some value
+        | _ -> None)
+  if file.IsBaseRelative then
+    relocatedValues file
+  else
+    BinFileOps.getSections file
+    |> Seq.filter (fun s -> s.Kind <> CodeSection)
+    |> Seq.collect wordsOf
+
+/// The addresses that the data of each binary holds.
+let private dataPointers = ConditionalWeakTable<BinHandle, Lazy<_>>()
+
+let private dataPointersOf hdl: SortedSet<Addr> =
+  let make hdl = lazy (readDataPointers hdl |> SortedSet)
+  dataPointers.GetValue(hdl, make).Value
+
+/// Checks if the code or the data of the binary holds an address from lo up to
+/// hi for others to reach what lies there.
+let private isHeld hdl facts lo hi =
+  (dataPointersOf hdl).GetViewBetween(lo, hi).Count > 0
+  || TakenAddresses.isAnyWithin hdl facts.Functions lo hi
+
+/// Finds the lowest address at which an object that holds the given variable
+/// may start: past the variable that the code names right below it, or else
+/// where the section starts.
+let private findLowestStart (hdl: BinHandle) facts slot =
+  let below = facts.Named.GetViewBetween(0UL, slot - 1UL)
+  let start =
+    match BinFileOps.tryFindSectionByAddr hdl.File slot with
+    | Ok section -> section.Address
+    | Error _ -> slot
+  if below.Count > 0 then max start (below.Max + 1UL) else start
+
+/// Checks if another binary may name the given variable, as the symbols of the
+/// binary export it.
+let private isExported (hdl: BinHandle) slot =
+  match hdl.File.SymbolTable with
+  | Some table ->
+    match table.TryFindSymbolByAddr slot with
+    | Ok symbol -> symbol.Binding <> LocalBinding
+    | Error _ -> false
+  | None ->
+    false
+
+/// Checks if others than the instructions that name the given variable may
+/// write it: through a pointer to it, or to the object that holds it, or from
+/// another binary.
+let private isReachable hdl facts slot =
+  isExported hdl slot || isHeld hdl facts (findLowestStart hdl facts slot) slot
 
 /// Reads what each call in the given function passes the one at the given entry
 /// in the given variable, if the code of the caller alone tells.
@@ -321,3 +392,55 @@ let findFunctions hdl (fns: Function[]) =
   { Entries = entries
     Places = findPlaces hdl facts
     Setters = findSetters facts.Stores }
+
+/// Checks if nothing but what findValues finds may end up in the given
+/// variable: no one else writes it, nor calls a function that stores its
+/// argument there.
+/// This goes through what functions do with the addresses that they hold, so it
+/// is worth asking only of a variable whose values never return.
+let private holdsNothingElse hdl facts slot =
+  let setters =
+    match facts.Stores.TryGetValue slot with
+    | true, stores ->
+      stores.ToArray()
+      |> Array.choose (fun struct (entry, kind) ->
+        if kind.IsStoreArgument then Some entry else None)
+    | _ ->
+      [||]
+  not (Array.exists (fun entry -> isHeld hdl facts entry entry) setters)
+  && not (isReachable hdl facts slot)
+
+/// Finds the calls through global variables that never return, by the entries
+/// of the functions of the given builders that hold them, given which functions
+/// never return.
+let findNeverReturning hdl (built: ICFGBuildable<_, _>[]) neverReturns =
+  let facts =
+    built
+    |> Array.map (fun b ->
+      { Entry = b.EntryPoint
+        CFG = b.Context.CFG
+        Callees = b.Context.IntraCallTable.Callees
+        Uses = b.Context.GlobalPointerUses })
+    |> gatherFacts hdl
+  let verdicts = Dictionary<Addr, bool>()
+  let judge slot =
+    match verdicts.TryGetValue slot with
+    | true, verdict ->
+      verdict
+    | _ ->
+      let verdict =
+        match findValues hdl facts slot with
+        | [||] ->
+          false
+        | values ->
+          Array.forall (Option.exists neverReturns) values
+          && holdsNothingElse hdl facts slot
+      verdicts[slot] <- verdict
+      verdict
+  built
+  |> Array.choose (fun b ->
+    let calls =
+      b.Context.GlobalPointerUses
+      |> Array.filter (fun u -> u.Kind.IsCall && judge u.Slot)
+      |> Array.map _.Instruction
+    if Array.isEmpty calls then None else Some(b.EntryPoint, calls))

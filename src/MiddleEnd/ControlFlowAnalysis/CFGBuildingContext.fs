@@ -404,6 +404,12 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   member internal _.CallsBeforeLiterals
     with get(): IReadOnlySet<Addr> = (notesSoFar ()).CallsBeforeLiterals
 
+  /// Addresses of the indirect calls through global variables that only ever
+  /// point to functions that never return, as every function that stores in the
+  /// variables tells. Finding one rebuilds the function, which keeps them.
+  member internal _.NeverReturningCalls
+    with get(): IReadOnlySet<Addr> = (notesSoFar ()).NeverReturningCalls
+
   /// Addresses of the indirect jumps that return to the caller, as they go
   /// back to the address that the caller left in its link register, which no
   /// instruction tells by itself on an architecture such as S390.

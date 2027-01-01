@@ -357,6 +357,34 @@ type M68KBinaryBrewTests() =
     CollectionAssert.Contains(entriesWith "4e90" (* jsr (a0) *), 0x24UL)
     CollectionAssert.DoesNotContain(entriesWith "4e71" (* nop *), 0x24UL)
 
+  (* die ends with a call through a variable that set stores its argument in,
+     as set_die_routine of git does. If main passes set nothing but h, which
+     never returns, neither does die, which nothing else tells. It may return
+     once main passes r as well. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A call through a variable ends if all that it holds do``() =
+    let statusWith other =
+      let code =
+        [ "487a0022" (* main: pea h(pc) *)
+          "61000012" (* bsr.w set *)
+          "487a" + other (* 0x8: pea h(pc) or pea r(pc) *)
+          "6100000a" (* bsr.w set *)
+          "504f" (* addq.w #8,sp *)
+          "61000018" (* bsr.w die *)
+          "4e75" (* rts *)
+          "23ef000400005000" (* 0x18: set: move.l 4(sp),0x5000.l *)
+          "4e754e71" (* rts; nop *)
+          "60fe4e71" (* 0x24: h: bra.s h; nop *)
+          "4e754e71" (* 0x28: r: rts; nop *)
+          "207900005000" (* 0x2c: die: movea.l 0x5000.l,a0 *)
+          "4e90" (* jsr (a0) *)
+          "70014e75" (* 0x34: moveq #1,d0; rts *) ]
+      let fns = recoverCode code
+      fns[0x2cUL].NoRet
+    Assert.AreEqual<NonReturningStatus>(NoRet, statusWith "001a")
+    Assert.AreEqual<NonReturningStatus>(NotNoRet, statusWith "001e")
+
   (* frame_dummy pushes a number that names register_tm_clones this time, but
      the loader may place the library anywhere, so its code holds no address
      as an immediate. The code above runs into register_tm_clones. *)
