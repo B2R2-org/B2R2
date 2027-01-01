@@ -69,6 +69,8 @@ type internal TaskManagerCommand<'FnCtx, 'GlCtx> =
   /// Check if a function is known to start at the given address, rather than
   /// presumed to.
   | IsKnownFunctionEntry of Addr * AgentReplyChannel<bool>
+  /// Check if a function other than the given caller calls the given callee.
+  | IsCalledByOther of callee: Addr * caller: Addr * AgentReplyChannel<bool>
   /// Retrieve where the fragments start within the range of a builder.
   | GetFragmentEntriesWithin of Addr * AgentReplyChannel<Addr[]>
   /// Retrieve the status of an external function, creating its builder if

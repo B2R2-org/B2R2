@@ -58,3 +58,28 @@ let isInLaterFrame (hdl: BinHandle) fnAddr addr =
     |> Option.exists (fun range -> range.Min > fnAddr)
   | _ ->
     false
+
+/// Checks if the given address lies in a part that a compiler split off the
+/// function at the given entry, as the call frame information of an ELF image
+/// tells: in the frame that comes where that of such a part does, or in one
+/// that starts amid the frame of a function, other than that of the function
+/// itself.
+let isInPart (elf: ELFBinFile) fnAddr addr =
+  elf.IsWithinSplitOffPart(fnAddr, addr)
+  || (elf.IsWithinFragment addr
+      && elf.TryFindFDERange addr <> elf.TryFindFDERange fnAddr)
+
+/// Finds where the code of a part that a compiler split off the function at
+/// the given entry has to end, given an address in the part or past its end,
+/// if the part lies below the function: where the next frame starts, as each
+/// part has a frame of its own. A part may end without a jump or a return,
+/// where the compiler finds its code unreachable. This reads no end of a frame,
+/// which a linker may leave wrong, as tryFindFrameAround tells.
+let tryFindPartLimit (hdl: BinHandle) fnAddr addr =
+  match hdl.File with
+  | :? ELFBinFile as elf when addr < fnAddr && not hdl.ISA.IsARM32 ->
+    match elf.TryFindFDEStartsAround addr with
+    | Some(struct (start, next)) when isInPart elf fnAddr start -> Some next
+    | _ -> None
+  | _ ->
+    None

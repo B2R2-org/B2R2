@@ -68,7 +68,7 @@ type GapSearchTests() =
 
   /// Finds the gaps up to the end of the image, as pairs of addresses.
   let findGaps () =
-    search.FindGaps(cfg, jmptbls, 0x10UL, scan)
+    search.FindGaps(cfg, jmptbls, 0x10UL, false, scan)
     |> Array.map _.ToTuple()
     |> Array.toList
 
@@ -150,7 +150,7 @@ type GapSearchTests() =
     |> List.filter factory.Contains
     |> List.iter (fun pp -> cfg.AddVertex(factory.Find pp) |> ignore)
     let search = GapSearch(hdl, 0x0UL, factory)
-    let gaps = search.FindGaps(cfg, jmptbls, 0x8UL, scan)
+    let gaps = search.FindGaps(cfg, jmptbls, 0x8UL, false, scan)
     Assert.AreEqual<bool>(true, cfg.Vertices.Length > 3)
     CollectionAssert.AreEqual([| AddrRange.create 0x5UL 0x6UL |], gaps)
 
@@ -160,9 +160,22 @@ type GapSearchTests() =
   member _.``A block ahead of the entry does not end the search``() =
     for addr in [ 0x0UL; 0x4UL; 0x8UL ] do add addr |> ignore
     let search = GapSearch(hdl, 0x4UL, factory)
-    let gaps = search.FindGaps(cfg, jmptbls, 0x10UL, scan)
+    let gaps = search.FindGaps(cfg, jmptbls, 0x10UL, false, scan)
     let expected = [| 0x5UL, 0x7UL; 0x9UL, 0xfUL |]
     CollectionAssert.AreEqual(expected, gaps |> Array.map _.ToTuple())
+
+  /// Checks that no gap of a fragment lies past the end of the search, whether
+  /// a block starts there or past it, as another fragment may hold the code
+  /// there, while a function has every gap between its blocks.
+  [<TestMethod>]
+  member _.``Gaps of a fragment end where the search does``() =
+    for addr in [ 0x0UL; 0x4UL; 0x8UL; 0xcUL ] do add addr |> ignore
+    let check addr isFragment expected =
+      let gaps = search.FindGaps(cfg, jmptbls, addr, isFragment, scan)
+      CollectionAssert.AreEqual(expected, gaps |> Array.map _.ToTuple())
+    check 0x8UL true [| 0x1UL, 0x3UL; 0x5UL, 0x7UL |]
+    check 0x6UL true [| 0x1UL, 0x3UL; 0x5UL, 0x5UL |]
+    check 0x6UL false [| 0x1UL, 0x3UL; 0x5UL, 0x7UL; 0x9UL, 0xbUL |]
 
   /// Checks that the block before a gap is the one that takes up the address
   /// right before it.

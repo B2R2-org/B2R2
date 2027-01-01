@@ -174,14 +174,17 @@ type ELFTests() =
     (expected: Result<BinRelocationValue, ErrorCase>) actual =
     Assert.AreEqual<Result<BinRelocationValue, ErrorCase>>(expected, actual)
 
-  /// Parses the given x86-64 fixture along with its DWARF CFI, which exception
-  /// parsing reads only with a register factory.
-  static let parsePatchedX64FileWithCFI fileName patch =
+  /// Parses the given Intel fixture of the given word size along with its DWARF
+  /// CFI, which exception parsing reads only with a register factory.
+  static let parsePatchedIntelFileWithCFI wordSize fileName patch =
     let bytes = ZIPReader.readBytes ELFBinary (fileName + ".zip") fileName
     patch bytes
-    let isa = ISA(Architecture.Intel, Endian.Little, WordSize.Bit64)
+    let isa = ISA(Architecture.Intel, Endian.Little, wordSize)
     let regFactory = FrontEnd.Intel.RegisterFactory isa :> IRegisterFactory
     ELFBinFile(fileName, bytes, None, Some regFactory)
+
+  static let parsePatchedX64FileWithCFI fileName patch =
+    parsePatchedIntelFileWithCFI WordSize.Bit64 fileName patch
 
   static let parseX64FileWithCFI fileName =
     parsePatchedX64FileWithCFI fileName ignore
@@ -2644,6 +2647,32 @@ type ELFTests() =
     Assert.AreEqual<bool>(false, isSplitOff 0x401028UL 0x40102aUL)
 
   [<TestMethod>]
+  member _.``[ELF] x64 parts tell where an empty one would lie``() =
+    (* The parts of pick (0x40100e) and of clamp (0x40103c) lie at 0x401000 and
+       0x401006, so an empty part of pick would lie at the latter or where it
+       ends, and that of clamp at the former. die (0x40100d) and _start
+       (0x401051) are functions, and nothing starts amid the parts. *)
+    let patch bytes =
+      writeUInt32 bytes 0x2038 0xffffefd5u (* die: 0x40100d, less 0x402038 *)
+      writeUInt32 bytes 0x203c 1u
+    let file = parsePatchedX64FileWithCFI "elf_x64_framelesscold" patch
+    let isAtEmptyPart addr target = file.IsAtEmptyPart(addr, target)
+    let others = [ 0x401000UL; 0x401003UL; 0x401007UL; 0x40100dUL; 0x401051UL ]
+    Assert.AreEqual<bool>(true, isAtEmptyPart 0x401028UL 0x401006UL)
+    Assert.AreEqual<bool>(true, isAtEmptyPart 0x401028UL 0x40100cUL)
+    Assert.AreEqual<bool>(true, isAtEmptyPart 0x40103eUL 0x401000UL)
+    Assert.AreEqual<bool>(false, List.exists (isAtEmptyPart 0x401028UL) others)
+    Assert.AreEqual<bool>(false, isAtEmptyPart 0x401007UL 0x401006UL)
+
+  [<TestMethod>]
+  member _.``[ELF] x86 frames tell nothing of a part without its function``() =
+    (* The FDE of the cold part of pick, which starts mid-frame, precedes that
+       of pick (0x401176), so it does not tell which function it is of. *)
+    let file =
+      parsePatchedIntelFileWithCFI WordSize.Bit32 "elf_x86_coldjmptbl" ignore
+    Assert.AreEqual<bool>(false, file.IsAtEmptyPart(0x40117dUL, 0x401174UL))
+
+  [<TestMethod>]
   member _.``[ELF] x64 split-off part lookup finds no function past parts``() =
     (* The FDE after that of clamp (0x40103c) now covers the code at 0x401030,
        where that of pick now ends, rather than clamp.cold. It lies below clamp
@@ -2716,6 +2745,24 @@ type ELFTests() =
       |> List.map (fun fde -> fde.PCBegin)
       |> List.toArray
     CollectionAssert.AreEqual([| 0x1020UL |], starts)
+
+  [<TestMethod>]
+  member _.``[ELF] x64 a CIE that moves the CFA has mid-frame FDEs``() =
+    (* The assembler puts in the CIE what an FDE states before it first
+       advances, as for the cold parts of libffi in Chromium. Past the CFA of a
+       function entry, the CIE here moves the CFA in the first image, but only
+       finds it through another register in the second, and saves the return
+       address once more in the third. *)
+    let countMidFrame initialInstrs =
+      let patch (bytes: byte[]) = writeUInt16 bytes 0x202e initialInstrs
+      let file = parsePatchedX64FileWithCFI "elf_x64_framelesscold" patch
+      file.ExceptionFrame
+      |> List.collect (fun cfi -> List.ofArray cfi.FDEs)
+      |> List.filter _.StartsMidFrame
+      |> List.length
+    (* def_cfa_offset 16, def_cfa_register r6, and offset of r16 at cfa-8 *)
+    let actual = [ 0x100eus; 0x060dus; 0x0190us ] |> List.map countMidFrame
+    Assert.AreEqual<int list>([ 6; 0; 0 ], actual)
 
   [<TestMethod>]
   member _.``[ELF] x64 only the PLT frame is a fragment``() =

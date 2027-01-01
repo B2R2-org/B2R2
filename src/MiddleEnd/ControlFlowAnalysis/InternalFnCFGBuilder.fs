@@ -72,6 +72,9 @@ type internal ManagerChannel<'FnCtx, 'GlCtx>
     member _.IsKnownFunctionEntry(addr) =
       manager.PostAndReply(fun _ ch -> IsKnownFunctionEntry(addr, ch))
 
+    member _.IsCalledByOther(callee, caller) =
+      manager.PostAndReply(fun _ ch -> IsCalledByOther(callee, caller, ch))
+
     member _.GetFragmentEntriesWithin(addr) =
       manager.PostAndReply(fun _ ch -> GetFragmentEntriesWithin(addr, ch))
 
@@ -155,7 +158,7 @@ type internal InternalFnCFGBuilder<'FnCtx, 'GlCtx>
       match BinFileOps.tryResolveName (hdl: BinHandle).File entryPoint with
       | Ok name -> name
       | Error _ -> null
-    let factory = BBLFactory source
+    let factory = BBLFactory(source, entryPoint)
     let strategy = strategy :> ICFGBuildingStrategy<'FnCtx, 'GlCtx>
     let fnCtx = strategy.CreateFunctionContext()
     let prio = strategy.ActionPrioritizer

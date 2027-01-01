@@ -117,20 +117,39 @@ type internal FragmentWatch<'FnCtx, 'GlCtx>
     else
       isBuiltFunction addr
 
+  /// Checks if fragments meet at the given entry, as FragmentOverlap tells of
+  /// those around it that a function reaches, as isCodeReached tells: two that
+  /// it takes to hold their code go on into the entry, so that both would hold
+  /// the code there if no fragment started there.
+  let startsOverlap entry =
+    let around = builders.FindFragmentsAround entry
+    let isAround caller = System.Array.BinarySearch(around, caller) >= 0
+    let findCallers entry =
+      dependenceMap.GetConfirmedCallers entry
+      |> Array.filter (fun caller -> hasBuilt caller && isCodeReached caller)
+    let isEntered entry =
+      findCallers entry
+      |> Array.exists (fun caller ->
+        not (isAround caller) || leavesWithinRangeFor caller entry)
+    let callersOf = findCallers >> Array.filter isAround
+    let needed = FragmentOverlap.findNeeded around callersOf isEntered
+    needed.Contains entry
+
   /// Checks if a function reaches the fragment at the given entry, as code that
   /// it reaches, as isCodeReached tells, leaves its range for the fragment, as
   /// entersIndependently tells, or leaves for it within the range, as
-  /// leavesWithinRangeFor tells. A fragment that only fragments enter, where
-  /// they reach its entry amid their ranges, is reached by none of them. It
-  /// makes no difference whether the code that leaves for the fragment is
-  /// itself reached amid a range, as it would leave that range just as well if
-  /// no fragment started where it does.
+  /// leavesWithinRangeFor tells, or as fragments meet there. A fragment that
+  /// only another one enters, where it reaches the entry amid its range, is
+  /// reached by none. It makes no difference whether the code that leaves for
+  /// the fragment is itself reached amid a range, as it would leave that range
+  /// just as well if no fragment started where it does.
   let isReached entry =
     dependenceMap.ExistsConfirmedCaller(entry, fun caller ->
       hasBuilt caller
       && (entersIndependently caller entry
           || leavesWithinRangeFor caller entry)
       && isCodeReached caller)
+    || startsOverlap entry
 
   /// Checks if the function at the given caller address jumps to the given
   /// entry as code of another function: from past the entry, or over the

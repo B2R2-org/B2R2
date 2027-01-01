@@ -445,7 +445,10 @@ type internal ARM32CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   override _.JudgeTailCall(ctx, jmpAddr, target) =
     let judgment =
       match base.JudgeTailCall(ctx, jmpAddr, target) with
-      | NotTailCall when leavesWithinRange ctx jmpAddr target ->
+      | EntersFragment when not (isWithinRange ctx target) ->
+        EntersFragment
+      | NotTailCall | EntersFragment
+        when leavesWithinRange ctx jmpAddr target ->
         LeavesWithinRange
       | judgment ->
         judgment

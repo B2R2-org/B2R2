@@ -176,6 +176,12 @@ type internal JmpTableRecoveryNotebook() =
       | None ->
         registerAnew fnAddr jmptbl
 
+  /// Leaves the note of the given table, which another jump of the same
+  /// function registered, to the jump of the table.
+  member _.HandOver(jmptbl: JmpTableInfo) =
+    let tblAddr = jmptbl.TableAddress
+    notes[tblAddr] <- { notes[tblAddr] with InsAddr = jmptbl.InsAddr }
+
   /// Finds where the entries that the range check of the table before the
   /// given one admits end, if the given table starts within them, past the
   /// first, without a range check of its own. Such a table does not start

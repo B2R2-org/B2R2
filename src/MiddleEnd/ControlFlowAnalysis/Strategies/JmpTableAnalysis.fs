@@ -1776,8 +1776,9 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
 
   /// Counts the consecutive entries that the range check admits. The count
   /// can limit reads, and can hold space for the table if the check explicitly
-  /// rejects the next entry. The first slot beyond the section must be denied
-  /// or unknown.
+  /// rejects the next entry and does not admit the one after it, as comparing
+  /// the index with a single value does, which tells nothing of where the table
+  /// ends. The first slot beyond the section must be denied or unknown.
   let countAdmittedEntries file (jmptbl: JmpTableInfo) origin =
     let size = uint64 jmptbl.EntrySize
     let admitsEntry n = origin.Admits(int64 (jmptbl.TableAddress + n * size))
@@ -1787,10 +1788,10 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
         count (n + 1UL)
       | _ when n = 0UL ->
         None, None
-      | Some false ->
+      | Some false when admitsEntry (n + 1UL) <> Some true ->
         let entries = Some(int n)
         entries, entries
-      | None ->
+      | _ ->
         Some(int n), None
     match countFittingEntries file jmptbl with
     | fits when fits > 0UL && admitsEntry fits <> Some true ->

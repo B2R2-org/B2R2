@@ -396,12 +396,6 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
       | notes ->
         notes
 
-  /// Gap addresses, which have been identified as data. By adding these
-  /// addresses to this blacklist, we prevent performing gap analysis on
-  /// these addresses again.
-  member internal _.GapBlacklist
-    with get(): IReadOnlySet<Addr> = (notesSoFar ()).GapBlacklist
-
   /// Addresses of the indirect calls right before a literal that the function
   /// loads, which never return. Finding one rebuilds the function, which
   /// keeps them, as the load that tells may again come after the call.
@@ -919,11 +913,25 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     | true, (sum, _) -> dict[k] <- (sum + delta, v)
     | false, _ -> dict[k] <- (delta, v)
 
+  /// Checks if the given address, past where the next function starts, lies in
+  /// a part that a compiler split off a function, as its frame starts amid
+  /// that of the function: a part may lie past its function, as lld leaves the
+  /// parts of an object file right after the functions of the file, and the
+  /// function holds it all the same.
+  member internal _.IsInPartPast(nextFnAddr: Addr, addr) =
+    match hdl.File with
+    | :? BinFile.ELFBinFile as elf ->
+      addr >= nextFnAddr && elf.IsWithinFragment addr
+    | _ ->
+      false
+
   /// Searches for the first overlapping vertex in the CFG by reverse traversing
   /// the vertices. Since there can be many vertices beyond the range of the
   /// current function, we should return the first one (with the smallest
   /// address).
   member private this.FindFunctionOverlap(lst, nextFnAddr, idx, res) =
+    let isPast (range: AddrRange) =
+      range.Max >= nextFnAddr && not (this.IsInPartPast(nextFnAddr, range.Min))
     if idx = 0 then
 #if DEBUG
       (* This is a fatal error when our function identification or noreturn
@@ -937,8 +945,10 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
 #endif
     else
       let _, v = (lst: SortedList<_, _ * IVertex<LowUIRBasicBlock>>).Values[idx]
-      if v.VData.Internals.Range.Max >= nextFnAddr then
+      if isPast v.VData.Internals.Range then
         this.FindFunctionOverlap(lst, nextFnAddr, idx - 1, Some v)
+      elif v.VData.Internals.Range.Max >= nextFnAddr then
+        this.FindFunctionOverlap(lst, nextFnAddr, idx - 1, res)
       elif Option.isNone res then
         None
       else
@@ -1005,8 +1015,9 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
         | null -> GapSearch(hdl, entryPoint, bblFactory)
         | search -> search
       let scan addr = Result.isOk (this.ScanBBLs [ addr ])
+      let isFragment = this.IsFragmentUnit
       gapSearch <- search
-      search.FindGaps(cfg, this.JumpTables, nextFnAddr, scan)
+      search.FindGaps(cfg, this.JumpTables, nextFnAddr, isFragment, scan)
     | None ->
       [||]
 
@@ -1018,7 +1029,10 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
     if this.JumpTables.Count = 0 then
       None
     else
-      let isWorthy (gap: AddrRange) = not (this.GapBlacklist.Contains gap.Min)
+      let notes = notesSoFar ()
+      let isWorthy (gap: AddrRange) =
+        not (notes.GapBlacklist.Contains gap.Min)
+        && not (notes.GapsWithoutCode.Contains gap.Min)
       match this.AnalyzeGap gapEnd |> Array.tryFind isWorthy with
       | Some gap ->
         Some gap.Min
@@ -1121,6 +1135,10 @@ and IManagerAccessible<'FnCtx, 'GlCtx> =
   /// Checks if a function is known to start at the given address, rather than
   /// presumed to as a jump there shows.
   abstract IsKnownFunctionEntry: addr: Addr -> bool
+
+  /// Checks if a function is known to start at the callee, which a function
+  /// other than itself and the one at the caller calls.
+  abstract IsCalledByOther: callee: Addr * caller: Addr -> bool
 
   /// Returns where the fragments start, but those that have retired, within
   /// the range of the builder at the given address, past the address, in

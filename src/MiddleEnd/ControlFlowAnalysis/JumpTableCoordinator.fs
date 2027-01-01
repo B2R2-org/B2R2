@@ -147,9 +147,12 @@ type internal JumpTableCoordinator<'FnCtx, 'GlCtx>
       else
         ownerTbl.WaitingInstructions <-
           jmptbl.InsAddr :: ownerTbl.WaitingInstructions
+      StopRecoveryAndContinue
     | false, _ ->
-      ()
-    StopRecoveryAndContinue
+      (* The note tells of an earlier build, which read the other instruction
+         first, while this one is the first to come this time. *)
+      notes.HandOver jmptbl
+      GoRecovery
 
   /// Ends the table of the given note before the given table, which starts
   /// within it. The functions recovering the old table start over if a walk of

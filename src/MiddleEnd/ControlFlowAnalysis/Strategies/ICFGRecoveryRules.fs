@@ -60,7 +60,8 @@ type internal TailCallJudgment =
   /// on its own as a fragment, as EntersFragment does. The promotion of
   /// fragments takes the jump for one that goes there on no condition.
   | CallsOnCondition
-  /// The jump is data that decodes as one, so the recovery follows it nowhere.
+  /// The jump is data that decodes as one, or never comes, so the recovery
+  /// follows it nowhere.
   | Unfollowed
 
 /// Represents what a call to a fixed address does with the code there: it

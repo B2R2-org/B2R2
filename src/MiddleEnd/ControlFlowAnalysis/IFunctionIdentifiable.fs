@@ -87,6 +87,19 @@ and IGuessingFunctionIdentifiable =
   /// the call.
   abstract GuessMore: recovered: Function[] -> Addr[]
 
+/// Represents a guessing function identification strategy that also tells which
+/// of its guesses are wrong in what the recovery has built since, such as one
+/// at what turns out to be data that a function reads. The recovery gives such
+/// a guess up as it does one whose code a function runs on into.
+and IRefutingFunctionIdentifiable =
+  inherit IGuessingFunctionIdentifiable
+
+  /// Finds those of the given guesses where no function starts, as the given
+  /// functions tell, which the recovery has built and none of which is a guess
+  /// itself, as a wrong guess may read data as code that tells anything. The
+  /// functions are valid only during the call.
+  abstract RefuteGuesses: proven: Function[] * guesses: Addr[] -> Addr[]
+
 /// Represents an incremental function identification strategy that reads what
 /// it needs of a function as soon as the recovery has built it, while the
 /// blocks of the function still hold their instructions and statements. The

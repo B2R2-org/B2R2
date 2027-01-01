@@ -80,14 +80,17 @@ module private FragmentJoin =
       not bbl.IsAbstract && bbl.PPoint = ProgramPoint(entry, 0))
     |> Option.map (fun (KeyValue(_, copy)) -> copy)
 
-  /// Returns the kind of the edge from the given vertex into the fragment that
-  /// it enters: the true edge of a conditional jump, the edge of an indirect
-  /// jump to one of its cases, the edge of a jump, or the edge on into the
-  /// code past the vertex, which runs on into the fragment as it ends where
-  /// the fragment starts.
-  let edgeKindInto (v: IVertex<LowUIRBasicBlock>) =
+  /// Returns the kind of the edge from the given vertex into the fragment at
+  /// the given entry, which it enters: the true edge of a conditional jump to
+  /// it, the edge of an indirect jump to one of its cases, the edge of a jump,
+  /// or the edge on into the code past the vertex, which runs on into the
+  /// fragment as it ends where the fragment starts, the false edge if it ends
+  /// in a conditional jump.
+  let edgeKindInto entry (v: IVertex<LowUIRBasicBlock>) =
     let ins = v.VData.Internals.LastInstruction
+    let runsOn = ins.Address + uint64 ins.Extent = entry
     if not ins.IsBranch then FallThroughEdge
+    elif ins.IsCondBranch && runsOn then InterCJmpFalseEdge
     elif ins.IsCondBranch then InterCJmpTrueEdge
     elif ins.IsIndirectBranch then IndirectJmpEdge
     else InterJmpEdge
@@ -110,10 +113,11 @@ module private FragmentJoin =
       |> Option.iter (fun root -> roots[entry] <- root)
     let isJump = isFragmentJump roots.ContainsKey joined
     for jump in joined.Vertices |> Array.filter isJump do
-      let root = roots[jump.VData.Internals.PPoint.Address]
+      let entry = jump.VData.Internals.PPoint.Address
+      let root = roots[entry]
       for e in joined.GetPredEdges jump do
         if joined.HasEdge(e.First, root) then ()
-        else joined.AddEdge(e.First, root, edgeKindInto e.First)
+        else joined.AddEdge(e.First, root, edgeKindInto entry e.First)
       joined.RemoveVertex jump
     LowUIRCFG.trimExcess joined
     joined, Seq.toArray fragments.Values
@@ -239,11 +243,7 @@ type Function(entryPoint,
   static member private FindFragments(ctx: CFGBuildingContext<_, _>) =
     match ctx.BinHandle.File with
     | :? ELFBinFile as elf ->
-      let isPart addr =
-        elf.IsWithinSplitOffPart(ctx.FunctionAddress, addr)
-        || (elf.IsWithinFragment addr
-            && elf.TryFindFDERange addr
-               <> elf.TryFindFDERange ctx.FunctionAddress)
+      let isPart = FrameEvidence.isInPart elf ctx.FunctionAddress
       ctx.CFG.Vertices
       |> Array.choose (fun v ->
         let bbl = v.VData.Internals
@@ -272,7 +272,10 @@ type Function(entryPoint,
   /// one empty array among the functions without any.
   static member private CollectJumpTables(ctx: CFGBuildingContext<_, _>) =
     let tables = ctx.JumpTables
-    if tables.Count = 0 then [||] else Seq.toArray tables.Values
+    if tables.Count = 0 then
+      [||]
+    else
+      tables.Values |> Seq.map JmpTableInfo.leadByLowestJump |> Seq.toArray
 
   /// Creates a function of what the given context has built so far.
   static member internal OfContext(ctx: CFGBuildingContext<_, _>) =
@@ -310,10 +313,8 @@ type Function(entryPoint,
           if callees.ContainsKey callsite then ()
           else callees.Add(callsite, callee)
       let jmptbls =
-        fragments
-        |> Seq.collect (fun f -> f.JumpTables.Values)
-        |> Seq.append ctx.JumpTables.Values
-        |> Seq.toArray
+        Array.append [| ctx |] fragments
+        |> Array.collect Function.CollectJumpTables
       let fn =
         Function(ctx.FunctionAddress,
                  ctx.KnownName,

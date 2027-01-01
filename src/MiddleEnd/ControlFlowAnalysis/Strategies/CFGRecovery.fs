@@ -148,7 +148,7 @@ module private CFGRecovery =
          back, as a failed gap analysis does. *)
       assert (ctx.GapToAnalyze.IsNone)
       ctx.GapToAnalyze <- Some(addr)
-      ctx.NotesToUpdate.GapBlacklist.Add addr |> ignore
+      ctx.NotesToUpdate.GapsWithoutCode.Add addr |> ignore
       MoveOn
     | StartGapAnalysis(addr) ->
       assert (ctx.GapToAnalyze.IsNone)

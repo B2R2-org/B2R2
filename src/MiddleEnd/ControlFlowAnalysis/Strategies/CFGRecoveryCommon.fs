@@ -291,6 +291,13 @@ module internal CFGRecoveryCommon =
     let fnAddr = ctx.FunctionAddress
     addr >= fnAddr && isWithinFunction ctx fnAddr addr
 
+  /// Checks if the given address lies past the range of the function of the
+  /// given context, in a part split off a function, as IsInPartPast tells.
+  let isInPartPastRange (ctx: CFGBuildingContext<_, _>) addr =
+    match ctx.ManagerChannel.GetNextFunctionAddress ctx.FunctionAddress with
+    | Some next -> ctx.IsInPartPast(next, addr)
+    | None -> false
+
   /// Checks if the jump at jmpAddr stays within the fragments that a compiler
   /// split off the function of the given context, as the call frame
   /// information of an ELF image tells: the target lies in a part split off
@@ -298,17 +305,27 @@ module internal CFGRecoveryCommon =
   /// whose frame starts amid that of a function, or in the part that the jump
   /// itself runs in. Such a part runs within the frame of the function, apart
   /// from its contiguous code, which the CFG of the function holds all the
-  /// same.
+  /// same. Where a part lies tells nothing of code that another function
+  /// calls, as a part belongs to one function alone.
   let staysInFragment (ctx: CFGBuildingContext<_, _>) jmpAddr target =
     match ctx.BinHandle.File with
     | :? ELFBinFile as elf ->
-      elf.IsWithinSplitOffPart(jmpAddr, target)
+      (elf.IsWithinSplitOffPart(jmpAddr, target)
+       && not (ctx.ManagerChannel.IsCalledByOther(target, ctx.FunctionAddress)))
       || elf.IsWithinFragment target
       || (not (isWithinRange ctx jmpAddr)
           && Option.exists (fun (r: AddrRange) -> r.IsIncluding target)
                            (elf.TryFindFDERange jmpAddr))
     | _ ->
       false
+
+  /// Checks if the control that runs on to the given next address leaves the
+  /// part of the function that the given address lies in, which it never does,
+  /// as FrameEvidence tells: the code before is unreachable, or ends in a call
+  /// that does not return.
+  let runsOutOfPart (ctx: CFGBuildingContext<_, _>) addr next =
+    FrameEvidence.tryFindPartLimit ctx.BinHandle ctx.FunctionAddress addr
+    |> Option.exists (fun limit -> next >= limit)
 
   /// Checks if the jump at jmpAddr to the given target leaves the function of
   /// the given context: the target lies out of its range, as isWithinRange
@@ -363,7 +380,8 @@ module internal CFGRecoveryCommon =
       match ctx.BBLFactory.TryFind pp with
       | Ok bbl ->
         let range = bbl.Internals.Range
-        if not (isWithinFunction ctx ctx.FunctionAddress range.Max) then
+        if not (isWithinFunction ctx ctx.FunctionAddress range.Max)
+           && not (isInPartPastRange ctx range.Min) then
           ctx.NotesToUpdate.BlocksPastBoundary.Add range
           Error ErrorCase.ItemNotFound
         elif isWithinReachables ctx (pp: ProgramPoint).Address then
@@ -777,11 +795,14 @@ module internal CFGRecoveryCommon =
   /// context reaches the entry of another one, as reachesFragment tells,
   /// returning what entering it results in.
   let connectFalseTarget ctx cfgRec rules queue useTCHeuristic srcVertex fpp =
-    if useTCHeuristic && reachesFragment ctx (fpp: ProgramPoint).Address then
+    let next = (fpp: ProgramPoint).Address
+    if runsOutOfPart ctx (next - 1UL) next then
+      MoveOn
+    elif useTCHeuristic && reachesFragment ctx next then
       let bbl = (srcVertex: IVertex<LowUIRBasicBlock>).VData.Internals
       let jmpAddr = bbl.LastInstruction.Address
       let kind = FragmentWayKind.RunOn
-      enterFragment ctx cfgRec rules srcVertex kind jmpAddr fpp.Address
+      enterFragment ctx cfgRec rules srcVertex kind jmpAddr next
     else
       connectEdgeIfValid ctx cfgRec queue srcVertex InterCJmpFalseEdge fpp
       MoveOn
@@ -887,7 +908,9 @@ module internal CFGRecoveryCommon =
         | IEMark _ ->
           let last = srcData.LastInstruction
           let nextAddr = last.Address + uint64 last.Length
-          if useTailcallHeuristic && runsIntoOtherFunction ctx nextAddr then
+          if runsOutOfPart ctx last.Address nextAddr then
+            ()
+          elif useTailcallHeuristic && runsIntoOtherFunction ctx nextAddr then
             result <- handleRunInto ctx cfgRec rules srcVertex nextAddr
           elif useTailcallHeuristic && reachesFragment ctx nextAddr then
             let kind = FragmentWayKind.RunOn
@@ -1133,7 +1156,8 @@ module internal CFGRecoveryCommon =
     callee, ReturnAddress.ofCall callIns
 
   let connectRet ctx cfgRec (callee, fallthroughAddr) =
-    scanBBLsAndConnect ctx cfgRec callee fallthroughAddr RetEdge |> ignore
+    if runsOutOfPart ctx (fallthroughAddr - 1UL) fallthroughAddr then ()
+    else scanBBLsAndConnect ctx cfgRec callee fallthroughAddr RetEdge |> ignore
     (* Depending on the correctness of the noret analysis, there can always be
        an invalid returning edge. In such cases, we won't connect the edge, but
        we don't have to signal an error here. The rest of the process should
@@ -1227,6 +1251,7 @@ module internal CFGRecoveryCommon =
       cfgRec.Summarizer.Summarize(ctx, callee, selfInfo, lastIns)
       |> connectAbsVertex ctx cfgRec caller callee false
       |> connectRet ctx cfgRec
+      |> Result.bind (fun _ -> connectExnEdge ctx cfgRec rules lastIns.Address)
       |> toCFGResult
     elif rules.RefutesReturn(ctx, caller) then
       connectCallWithoutFT ctx cfgRec rules caller callee calleeInfo
@@ -1503,6 +1528,16 @@ module internal CFGRecoveryCommon =
        || rules.EndsJumpTableBefore(ctx, jmptbl, idx) then None
     else JmpTableInfo.tryReadTarget ctx.BinHandle jmptbl idx
 
+  /// Reads the target of the first entry of the given table, from the given
+  /// index on, that the rules of the architecture take for no empty one, as
+  /// the table goes on past its empty entries only to such an entry.
+  let rec tryReadFilledTarget ctx (rules: ICFGRecoveryRules<_, _>) jmptbl idx =
+    match tryReadTableTarget ctx rules jmptbl idx with
+    | Some target when rules.IsEmptyJumpTableEntry(ctx, jmptbl, target) ->
+      tryReadFilledTarget ctx rules jmptbl (idx + 1)
+    | target ->
+      target
+
   /// Starts recovering the given table from its first entry, unless the slot
   /// of that entry holds none, or the rules of the architecture end the table
   /// before it, in which case no table starts there.
@@ -1514,6 +1549,91 @@ module internal CFGRecoveryCommon =
       let fnAddr, tblAddr = ctx.FunctionAddress, jmptbl.TableAddress
       ctx.JumpTableChannel.CancelRecovery(fnAddr, jmptbl.InsAddr, tblAddr)
       MoveOn (* We ignore this indirect branch. *)
+
+  /// Checks if the function of the given context, which the given address
+  /// bounds, may have a case of the given table at the given target: the target
+  /// lies within its range, or right past it, as a hole of the table does, or
+  /// in a fragment that the function goes on into.
+  let mayHoldCase ctx next (jmptbl: JmpTableInfo) target =
+    findTableFloor ctx < target && Option.forall (fun n -> target <= n) next
+    || (ctx: CFGBuildingContext<_, _>).EntersFragmentAt target
+    || staysInFragment ctx jmptbl.InsAddr target
+
+  /// Checks if the function of the given context, which the given address
+  /// bounds, may have a case of the given table, as mayHoldCase tells, at the
+  /// first entry from the given index on that is not empty.
+  let mayGoOnToCase ctx rules next jmptbl idx =
+    tryReadFilledTarget ctx rules jmptbl idx
+    |> Option.exists (mayHoldCase ctx next jmptbl)
+
+  /// Checks if the entry at the given index of the given table sends the jump
+  /// to code that the function of the given context, which the given address
+  /// bounds, holds no case in, as mayHoldCase tells, or as the entry is empty,
+  /// whichever function it is of.
+  let leadsElsewhere ctx (rules: ICFGRecoveryRules<_, _>) next jmptbl idx =
+    let hdl = (ctx: CFGBuildingContext<_, _>).BinHandle
+    match JmpTableInfo.tryReadTarget hdl jmptbl idx with
+    | Some target ->
+      isExecutableAddr ctx target
+      && (rules.IsEmptyJumpTableEntry(ctx, jmptbl, target)
+          || not (mayHoldCase ctx next jmptbl target))
+    | None ->
+      false
+
+  /// Checks if the entry at the given index of the given table, which leads
+  /// elsewhere, as leadsElsewhere tells, is a case of another function: no
+  /// function starts there, as those of a table of handlers do, nor is the
+  /// entry a hole or an empty one.
+  let isOthersCase ctx (rules: ICFGRecoveryRules<_, _>) jmptbl idx =
+    let hdl = (ctx: CFGBuildingContext<_, _>).BinHandle
+    match JmpTableInfo.tryReadTarget hdl jmptbl idx with
+    | Some target ->
+      not (isFuncEntryPoint ctx target)
+      && not (rules.IsJumpTableHole(ctx, target))
+      && not (rules.IsEmptyJumpTableEntry(ctx, jmptbl, target))
+    | None ->
+      false
+
+  /// Moves the start of the given table to its first entry that leads into the
+  /// function of the given context, if those before it all lead elsewhere, as
+  /// cases of other functions do. The compiler checks no range if it knows
+  /// which values the index takes, and folds the smallest one into the address
+  /// of the table, which then lies amid the tables of the functions before.
+  let skipOthersCases ctx rules (jmptbl: JmpTableInfo) =
+    let fnAddr = (ctx: CFGBuildingContext<_, _>).FunctionAddress
+    let next = ctx.ManagerChannel.GetNextFunctionAddress fnAddr
+    let rec skip hasSkippedCase idx =
+      if leadsElsewhere ctx rules next jmptbl idx then
+        skip (hasSkippedCase || isOthersCase ctx rules jmptbl idx) (idx + 1)
+      else
+        hasSkippedCase, idx
+    match jmptbl.AdmittedEntryCount with
+    | Some _ ->
+      jmptbl
+    | None ->
+      let hasSkippedCase, start = skip false 0
+      match JmpTableInfo.tryReadTarget ctx.BinHandle jmptbl start with
+      | Some target when hasSkippedCase && isWithinRange ctx target ->
+        JmpTableInfo.startPast start jmptbl
+      | _ ->
+        jmptbl
+
+  /// Counts the entries that the given table keeps from other tables: those
+  /// that its range check admits, up to one that leads out of the function,
+  /// where the recovery ends the table. The check may admit many more, as when
+  /// the compiler knows that the index takes none of the values past there. If
+  /// even the first entry leads out, as in a table of functions, the entries
+  /// tell nothing.
+  let countHeldEntries ctx rules (jmptbl: JmpTableInfo) =
+    let fnAddr = (ctx: CFGBuildingContext<_, _>).FunctionAddress
+    let next = ctx.ManagerChannel.GetNextFunctionAddress fnAddr
+    let leadsToCase = mayGoOnToCase ctx rules next jmptbl
+    let rec count admitted idx =
+      if idx = admitted || not (leadsToCase idx) then idx
+      else count admitted (idx + 1)
+    match jmptbl.GuardBoundedEntryCount with
+    | Some admitted when leadsToCase 0 -> Some(count admitted 1)
+    | admitted -> admitted
 
   /// Notifies the manager of the given jump table, and follows its decision.
   /// When the table starts within the entries of another, its code may have
@@ -1564,7 +1684,8 @@ module internal CFGRecoveryCommon =
   /// learn returns.
   let recoverJumpTable ctx rules jmptblAnalysis queue insAddr =
     let analysis: IJmpTableAnalyzable<_, _> = jmptblAnalysis
-    match analysis.Identify(ctx, insAddr) with
+    let identified = analysis.Identify(ctx, insAddr)
+    match Result.map (skipOthersCases ctx rules) identified with
     | Ok(jmptbl) when isTakenUp ctx jmptbl ->
       MoveOn
     | Ok(jmptbl) ->
@@ -1573,8 +1694,12 @@ module internal CFGRecoveryCommon =
       <| $"{insAddr:x}: [{jmptbl.TableAddress:x}] w/ base {jmptbl.JumpBase:x}"
 #endif
       match tryFindSelfDefeatingEntry ctx analysis jmptbl with
-      | Some entry -> blameEntry ctx entry
-      | None -> notifyRecovery ctx rules jmptblAnalysis queue jmptbl true
+      | Some entry ->
+        blameEntry ctx entry
+      | None ->
+        let held = countHeldEntries ctx rules jmptbl
+        let jmptbl = { jmptbl with GuardBoundedEntryCount = held }
+        notifyRecovery ctx rules jmptblAnalysis queue jmptbl true
     | Error _ ->
 #if CFGDEBUG
       dbglog ctx.ThreadID "JumpTable" $"{insAddr:x} unknown pattern"
@@ -1690,10 +1815,15 @@ module internal CFGRecoveryCommon =
     || (rules: ICFGRecoveryRules<_, _>).IsJumpTableHole(ctx, dstAddr)
 
   /// Checks if the entry at the given index of the given table, which holds
-  /// the given target, is an empty one that the table goes on past, which
-  /// its first entry never is.
+  /// the given target, is an empty one that the table goes on past, which its
+  /// first entry is only if a case of the function follows.
   let isEmptyEntry ctx (rules: ICFGRecoveryRules<_, _>) jmptbl idx target =
-    idx > 0 && rules.IsEmptyJumpTableEntry(ctx, jmptbl, target)
+    let startsTable () =
+      let fnAddr = (ctx: CFGBuildingContext<_, _>).FunctionAddress
+      let next = ctx.ManagerChannel.GetNextFunctionAddress fnAddr
+      mayGoOnToCase ctx rules next jmptbl 1
+    rules.IsEmptyJumpTableEntry(ctx, jmptbl, target)
+    && (idx > 0 || startsTable ())
 
   /// Checks if the given target lies in the bytes of the given table up to
   /// the entry at the given index, which holds the target. No case starts
@@ -1728,6 +1858,15 @@ module internal CFGRecoveryCommon =
       scanBBLsAndConnect ctx cfgRec srcVertex dstAddr IndirectJmpEdge
       |> toCFGResult
 
+  /// Calls the function at the given target, which a table of functions holds,
+  /// as the tail of the function of the given context, by the jump that ends
+  /// the given vertex.
+  let callTableFunction ctx cfgRec rules srcVertex dstAddr =
+    let vData = (srcVertex: IVertex<LowUIRBasicBlock>).VData.Internals
+    let callsite = LeafCallSite vData.LastInstruction.Address
+    let act = MakeTlCall(callsite, dstAddr, CalleeInfo.Unknown)
+    handleCall ctx cfgRec rules srcVertex callsite dstAddr act
+
   let recoverJumpTableEntry ctx cfgRec rules idx jmptbl dstAddr =
     let callsite = LeafCallSite (jmptbl: JmpTableInfo).InsAddr
     let srcVertex = getCallerVertex ctx callsite
@@ -1756,30 +1895,19 @@ module internal CFGRecoveryCommon =
         FailStop ErrorCase.FailedToRecoverCFG
     elif liesPastTable srcVertex jmptbl idx dstAddr then
       endTableBefore ctx jmptbl idx
-    elif jmptbl.IsFunctionPointerTable then
+    elif jmptbl.IsFunctionPointerTable && dstAddr <> fnAddr then
       if not isDstFuncEntry then (* End of the table. *)
         endTableBefore ctx jmptbl idx
       else
-        let lastInsAddr = srcVertex.VData.Internals.LastInstruction.Address
-        let callsite = LeafCallSite lastInsAddr
-        let act = MakeTlCall(callsite, dstAddr, CalleeInfo.Unknown)
-        handleCall ctx cfgRec rules srcVertex callsite dstAddr act
+        callTableFunction ctx cfgRec rules srcVertex dstAddr
     elif isHoleTarget ctx rules isDstFuncEntry dstAddr then
       (* A hole in the table: it adds no edge, but the entries after it are
          still part of the table, so we move on to the next one. *)
       MoveOn
     else
+      (* A table of functions may hold the function itself, which goes back to
+         its own entry then. *)
       connectCase ctx cfgRec rules srcVertex jmptbl dstAddr
-
-  /// Reads the target of the first entry of the given table, from the given
-  /// index on, that the rules of the architecture take for no empty one, as
-  /// the table goes on past its empty entries only to such an entry.
-  let rec tryReadFilledTarget ctx (rules: ICFGRecoveryRules<_, _>) jmptbl idx =
-    match tryReadTableTarget ctx rules jmptbl idx with
-    | Some target when rules.IsEmptyJumpTableEntry(ctx, jmptbl, target) ->
-      tryReadFilledTarget ctx rules jmptbl (idx + 1)
-    | target ->
-      target
 
   let sendJmpTblRecoverySuccess ctx rules queue jmptbl idx =
     let fnAddr = (ctx: CFGBuildingContext<_, _>).FunctionAddress

@@ -18,10 +18,13 @@
     <Compile Include="PackableMapTests.fs" />
     <Compile Include="DataReadsTests.fs" />
     <Compile Include="GapSearchTests.fs" />
+    <Compile Include="FragmentOverlapTests.fs" />
+    <Compile Include="NonReturningImportsTests.fs" />
     <Compile Include="ParallelArrayTests.fs" />
     <Compile Include="BuilderChangesTests.fs" />
     <Compile Include="CFGBuilderTableTests.fs" />
     <Compile Include="TaskWorkerCommandStreamTests.fs" />
+    <Compile Include="TaskSchedulerTests.fs" />
     <Compile Include="FragmentWatchTests.fs" />
     <Compile Include="FunctionIdentificationTests.fs" />
     <Compile Include="TailCallEvidenceTests.fs" />

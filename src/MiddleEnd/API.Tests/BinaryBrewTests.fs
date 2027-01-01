@@ -239,6 +239,16 @@ type BinaryBrewTests() =
       | _ -> None)
     |> Set.ofArray
 
+  /// Judges whether the given code returns, laid at 0x20 and called from
+  /// address zero of an image for the given ISA.
+  let judgeCallee isa hex =
+    let code = ByteArray.ofHexString "e81b000000c3" (* call 0x20; ret *)
+    let pad = Array.create (0x20 - code.Length) 0xccuy
+    let callee = hex |> String.concat "" |> ByteArray.ofHexString
+    let image = Array.concat [ code; pad; callee ]
+    let fns = BinaryBrew(BinHandle.LoadRawImage(image, isa)).Functions
+    fns[0x20UL].NoRet
+
   /// Makes the status of an x86 function that does not return when its
   /// argument at the given offset on the stack is what the given condition
   /// tells.
@@ -1152,6 +1162,124 @@ type BinaryBrewTests() =
     check (brewOf [ "e806000000"; "e811000000" ]) (* call h; call j *)
     check (brewOf [ "e816000000"; "e801000000" ]) (* call j; call h *)
 
+  /// Checks that code where two fragments meet is a fragment of its own rather
+  /// than code of both: h branches to A and jumps to B, both past g with rbx
+  /// still pushed, A jumps to C, and B runs on into C, where nothing else tells
+  /// that a fragment starts.
+  [<TestMethod>]
+  member _.``Fragments that meet share a fragment from there on``() =
+    let code =
+      [ "e80b000000" (* 0x00: main: call h *)
+        "e826000000" (* call g *)
+        "c3" (* ret *)
+        String.replicate 5 "cc" (* int3 *)
+        "fff3" (* 0x10: h: push rbx *)
+        "85ff" (* test edi,edi *)
+        "752a" (* jne A *)
+        "eb38" (* jmp B *)
+        String.replicate 24 "cc" (* int3 *)
+        "c3" (* 0x30: g: ret *)
+        String.replicate 15 "cc" (* int3 *)
+        "31c0" (* 0x40: A: xor eax,eax *)
+        "eb11" (* jmp C *)
+        String.replicate 12 "cc" (* int3 *)
+        "b801000000" (* 0x50: B: mov eax,1 *)
+        "83c001" (* 0x55: C: add eax,1 *)
+        "5b" (* pop rbx *)
+        "c3" ] (* ret *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let brew = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64"))
+    let h = brew.Functions[0x10UL]
+    let blocks =
+      h.CFG.Vertices
+      |> Array.map (fun v -> v.VData.Internals.PPoint.Address)
+      |> Array.sort
+    let expected = [| 0x10UL; 0x16UL; 0x40UL; 0x50UL; 0x55UL |]
+    CollectionAssert.AreEqual(expected, blocks)
+    Assert.AreEqual<bool>(true, brew.Builders.IsLiveFragment 0x55UL)
+    Assert.AreEqual<CFGEdgeKind list>([ InterJmpEdge ], edgesFrom h 0x42UL)
+    Assert.AreEqual<CFGEdgeKind list>([ FallThroughEdge ], edgesFrom h 0x50UL)
+
+  /// Checks that a conditional jump keeps its false edge where the code past it
+  /// is a fragment: h jumps past g with rbx still pushed, to A and past k to B,
+  /// and B jumps back to C, which A runs on into past its conditional jump.
+  [<TestMethod>]
+  member _.``A fragment past a conditional jump gets its false edge``() =
+    let code =
+      [ "e80b000000" (* 0x00: main: call h *)
+        "e826000000" (* call g *)
+        "e841000000" (* call k *)
+        "c3" (* ret *)
+        "fff3" (* 0x10: h: push rbx *)
+        "85ff" (* test edi,edi *)
+        "752a" (* jne A *)
+        "eb48" (* jmp B *)
+        String.replicate 24 "cc" (* int3 *)
+        "c3" (* 0x30: g: ret *)
+        String.replicate 15 "cc" (* int3 *)
+        "85f6" (* 0x40: A: test esi,esi *)
+        "7404" (* je D *)
+        "ffc8" (* 0x44: C: dec eax *)
+        "5b" (* pop rbx *)
+        "c3" (* ret *)
+        "5b" (* 0x48: D: pop rbx *)
+        "c3" (* ret *)
+        String.replicate 6 "cc" (* int3 *)
+        "c3" (* 0x50: k: ret *)
+        String.replicate 15 "cc" (* int3 *)
+        "31c0" (* 0x60: B: xor eax,eax *)
+        "ebe0" ] (* jmp C *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let brew = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64"))
+    let kinds = edgesFrom brew.Functions[0x10UL] 0x42UL
+    let expected = List.sort [ InterCJmpTrueEdge; InterCJmpFalseEdge ]
+    Assert.AreEqual<bool>(true, brew.Builders.IsLiveFragment 0x44UL)
+    Assert.AreEqual<CFGEdgeKind list>(expected, kinds)
+
+  /// Checks that fragments meet at the head of a loop as well: h jumps past g
+  /// with rbx still pushed to B, which runs on into C, and C branches back to
+  /// A, below B, which jumps to C in turn. Only C leads to A, but A would hold
+  /// the code of C just as B would.
+  [<TestMethod>]
+  member _.``Fragments may meet at the head of a loop``() =
+    let code =
+      [ "e80b000000" (* 0x00: main: call h *)
+        "e826000000" (* call g *)
+        "c3" (* ret *)
+        String.replicate 5 "cc" (* int3 *)
+        "fff3" (* 0x10: h: push rbx *)
+        "85ff" (* test edi,edi *)
+        "753a" (* jne B *)
+        "5b" (* pop rbx *)
+        "c3" (* ret *)
+        String.replicate 24 "cc" (* int3 *)
+        "c3" (* 0x30: g: ret *)
+        String.replicate 15 "cc" (* int3 *)
+        "31c0" (* 0x40: A: xor eax,eax *)
+        "eb11" (* jmp C *)
+        String.replicate 12 "cc" (* int3 *)
+        "b801000000" (* 0x50: B: mov eax,1 *)
+        "ffcf" (* 0x55: C: dec edi *)
+        "75e7" (* jne A *)
+        "5b" (* pop rbx *)
+        "c3" ] (* ret *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let brew = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64"))
+    let h = brew.Functions[0x10UL]
+    let ranges =
+      h.CFG.Vertices
+      |> Array.map (fun v -> v.VData.Internals.Range)
+      |> Array.map (fun range -> range.Min, range.Max)
+      |> Array.sort
+    let expected =
+      [| 0x10UL, 0x15UL
+         0x16UL, 0x17UL
+         0x40UL, 0x43UL
+         0x50UL, 0x54UL
+         0x55UL, 0x58UL
+         0x59UL, 0x5aUL |]
+    CollectionAssert.AreEqual(expected, ranges)
+
   /// Checks that the recovery ends where fragments on either side of a
   /// function jump to each other: f branches to A past g, A runs on into B,
   /// which branches to C past h, and C jumps back to B. Only B and C leave
@@ -1697,6 +1825,82 @@ type BinaryBrewTests() =
     let actual = jumpTablesOf fns[0x40100eUL]
     Assert.AreEqual<(Addr * int * Addr list) list>(expected, actual)
 
+  (* The case that never comes goes to 0x401006 here, where a cold part of pick
+     without any code would lie, which clamp.cold, the cold part of clamp,
+     starts at. It is no code of pick, so the entry adds no edge, wherever it
+     comes in the table, and the table goes on past it. *)
+  [<DataRow(0)>]
+  [<DataRow(2)>]
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A jump table goes on past the cold part of another``(hole) =
+    let bytes = readZippedBinary "elf_x64_framelesscold"
+    let entry = 0x2000 + hole * 4 (* in the table at 0x402000 *)
+    (ByteArray.ofHexString "06f0ffff").CopyTo(bytes, entry)
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    let targets = [ 0x40102aUL; 0x401000UL; 0x401030UL; 0x401036UL ]
+    let expected = [ 0x402000UL, 4, List.removeAt hole targets |> List.sort ]
+    let actual = jumpTablesOf fns[0x40100eUL]
+    Assert.AreEqual<(Addr * int * Addr list) list>(expected, actual)
+
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A folded table starts past an empty entry of another``() =
+    (* The code of pick checks no range, and folds the smallest index, two, into
+       the address of its table, so the address lies two entries before it, in
+       that of another function: an entry that goes to the cold part of clamp,
+       at 0x401006, whose FDE starts mid-frame here, and one that goes amid
+       clamp. *)
+    let bytes = readZippedBinary "elf_x64_framelesscold"
+    let patch (offset: int) hex =
+      (ByteArray.ofHexString hex).CopyTo(bytes, offset)
+    patch 0x100e (String.replicate 12 "90") (* pick: no range check *)
+    patch 0x2000 "06f0ffff44f0ffff" (* 0x401006 and 0x401044 *)
+    patch 0x2008 "2af0ffff30f0ffff" (* cases 2 and 3: 0x40102a and 0x401030 *)
+    patch 0x2010 "36f0ffff" (* case 4: 0x401036 *)
+    patch 0x2091 "0e10" (* the FDE of clamp.cold: def_cfa_offset 16 *)
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    let targets = [ 0x40102aUL; 0x401030UL; 0x401036UL ]
+    let expected = [ 0x402008UL, 3, targets ]
+    let actual = jumpTablesOf fns[0x40100eUL]
+    Assert.AreEqual<(Addr * int * Addr list) list>(expected, actual)
+
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A jump table goes on past where the cold parts end``() =
+    (* As above, but the entry goes to where the last cold part, clamp.cold,
+       ends, at 0x40100c: only a nop lies there, as die starts past it here. *)
+    let bytes = readZippedBinary "elf_x64_framelesscold"
+    let patch (offset: int) hex =
+      (ByteArray.ofHexString hex).CopyTo(bytes, offset)
+    patch 0x2008 "0cf0ffff" (* case 3 of pick: 0x40100c, less 0x402000 *)
+    patch 0x1002 "07000000" (* the call of die, at 0x40100d now *)
+    patch 0x100c "90f4" (* nop; die: hlt *)
+    patch 0x2038 "d5efffff01000000" (* the FDE of die: one byte *)
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    let targets = [ 0x401000UL; 0x40102aUL; 0x401036UL ]
+    let expected = [ 0x402000UL, 4, targets ]
+    let actual = jumpTablesOf fns[0x40100eUL]
+    Assert.AreEqual<(Addr * int * Addr list) list>(expected, actual)
+
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A jump to the cold part of another never comes``() =
+    (* The range check of pick goes to 0x401006 here, where clamp.cold, the cold
+       part of clamp, starts, as if the values out of the range never came, so
+       pick only goes on past the jump. clamp jumps there all the same. *)
+    let bytes = readZippedBinary "elf_x64_framelesscold"
+    (ByteArray.ofHexString "0f87ecffffff").CopyTo(bytes, 0x1014)
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    let holdsPart (fn: Function) =
+      fn.CFG.Vertices
+      |> Array.exists (fun v -> v.VData.Internals.PPoint.Address = 0x401006UL)
+    let pick, clamp = fns[0x40100eUL], fns[0x40103cUL]
+    Assert.AreEqual<CFGEdgeKind list>([ InterCJmpFalseEdge ],
+                                      edgesFrom pick 0x401014UL)
+    Assert.AreEqual<bool>(false, holdsPart pick)
+    Assert.AreEqual<bool>(true, holdsPart clamp)
+
   [<TestMethod>]
   member _.``BinaryBrew keeps a frameless cold part in its function``() =
     (* The cold part of pick is no function of its own, though its FDE looks
@@ -1707,6 +1911,21 @@ type BinaryBrewTests() =
     Assert.AreEqual<bool>(false, Seq.contains 0x401000UL fns.Addresses)
     let actual = edgesFrom fns[0x40100eUL] 0x401014UL
     Assert.AreEqual<CFGEdgeKind list>(expected, actual)
+
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A function within another one is none``() =
+    (* The range check of pick goes to case 0 here, so only the jump table of
+       pick leads to its part at 0x401000, whose FDE looks like that of a
+       function, as for the cases that throw in DuckDB. *)
+    let bytes = readZippedBinary "elf_x64_framelesscold"
+    (ByteArray.ofHexString "0f8710000000").CopyTo(bytes, 0x1014)
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    let targets = [ 0x401000UL; 0x40102aUL; 0x401030UL; 0x401036UL ]
+    let expected = [ 0x402000UL, 4, targets ]
+    let actual = jumpTablesOf fns[0x40100eUL]
+    Assert.AreEqual<(Addr * int * Addr list) list>(expected, actual)
+    Assert.AreEqual<bool>(false, Seq.contains 0x401000UL fns.Addresses)
 
   [<TestMethod>]
   member _.``BinaryBrew keeps a named cold part out of its functions``() =
@@ -1728,6 +1947,60 @@ type BinaryBrewTests() =
     let onCondition = [ InterCJmpTrueEdge; InterCJmpFalseEdge ]
     Assert.AreEqual<CFGEdgeKind list>(onCondition, edgesFrom fn 0x40103eUL)
     Assert.AreEqual<CFGEdgeKind list>([ InterJmpEdge ], edgesFrom fn 0x40104cUL)
+
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A function that others call is no part of one``() =
+    (* The code at 0x401006 lies where a part of clamp would, and clamp jumps
+       there, but _start calls it here instead of pick, so it is a function that
+       clamp calls as its tail, as png_default_warning of libpng is. *)
+    let bytes = readZippedBinary "elf_x64_framelesscold"
+    (ByteArray.ofHexString "e8abffffff").CopyTo(bytes, 0x1056)
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    let clamp = fns[0x40103cUL]
+    let holdsPart =
+      clamp.CFG.Vertices
+      |> Array.exists (fun v ->
+        let bbl = v.VData.Internals
+        not bbl.IsAbstract && bbl.PPoint.Address = 0x401006UL)
+    Assert.AreEqual<bool>(true, Seq.contains 0x401006UL fns.Addresses)
+    Assert.AreEqual<bool>(false, holdsPart)
+    Assert.AreEqual<CFGEdgeKind list>([ TailCallEdge ],
+                                      edgesFrom clamp 0x40104cUL)
+
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``The code of a part ends where another frame starts``() =
+    (* The part of pick at 0x401000, which its range check jumps to, ends
+       without a jump or a return, as code does that GCC finds unreachable. The
+       part of clamp follows at 0x401006, which is no code of pick. *)
+    let blocksOf code =
+      let bytes = readZippedBinary "elf_x64_framelesscold"
+      (ByteArray.ofHexString code).CopyTo(bytes, 0x1000)
+      (ByteArray.ofHexString "c390").CopyTo(bytes, 0x100c) (* die: ret; nop *)
+      let hdl = BinHandle.LoadFileBytes(bytes, ISA "x64")
+      let pick = BinaryBrew(hdl).Functions[0x40100eUL]
+      pick.CFG.Vertices
+      |> Array.choose (fun v ->
+        let bbl = v.VData.Internals
+        if bbl.IsAbstract || bbl.Range.Min >= 0x40100cUL then None
+        else Some(bbl.Range.Min, bbl.Range.Max))
+      |> Array.sort
+      |> Array.toList
+    let actual =
+      [ "b80100000090" (* mov eax,1; nop *)
+        "e80700000090" (* call die; nop *)
+        "90e808000000" (* nop; call pick *)
+        "740190909090" ] (* je past the first of four nops *)
+      |> List.map blocksOf
+    let expected =
+      [ [ 0x401000UL, 0x401005UL ]
+        [ 0x401000UL, 0x401004UL; 0x401005UL, 0x401005UL ]
+        [ 0x401000UL, 0x401005UL ]
+        [ 0x401000UL, 0x401001UL
+          0x401002UL, 0x401002UL
+          0x401003UL, 0x401005UL ] ]
+    Assert.AreEqual<(Addr * Addr) list list>(expected, actual)
 
   [<TestMethod>]
   member _.``A call does not return past its cold part``() =
@@ -2816,6 +3089,29 @@ type BinaryBrewTests() =
     Assert.AreEqual<bool list>([ false; true ], actual)
 
   [<TestMethod>]
+  member _.``A function holds its part past the next function``() =
+    (* clamp (0x40103c) jumps to the code at 0x40105b, over the function at
+       0x401051. The FDE of the code starts mid-frame, so the code is a part
+       of clamp, as lld leaves the parts of an object file right after the
+       functions of the file. *)
+    let bytes = readZippedBinary "elf_x64_framelesscold"
+    let patch (offset: int) hex =
+      (ByteArray.ofHexString hex).CopyTo(bytes, offset)
+    patch 0x2088 "d3efffff06000000" (* an FDE of 0x40105b: 6 bytes *)
+    patch 0x2090 "000e0800" (* def_cfa_offset 8 *)
+    patch 0x20a0 "01000000" (* that of 0x401051: 1 byte *)
+    patch 0x103c "85ff751b31c0c3" (* test edi,edi; jne; xor eax,eax; ret *)
+    patch 0x1051 "c3cccccccccccccccccc" (* ret *)
+    patch 0x105b "b801000000c3" (* mov eax,1; ret *)
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    let blocks =
+      fns[0x40103cUL].CFG.Vertices
+      |> Array.map _.VData.Internals.PPoint.Address
+      |> Array.sort
+    CollectionAssert.AreEqual([| 0x40103cUL; 0x401040UL; 0x40105bUL |], blocks)
+    Assert.AreEqual<bool>(false, Seq.contains 0x40105bUL fns.Addresses)
+
+  [<TestMethod>]
   member _.``A function past the parts is one from the outset``() =
     (* clamp (0x40103c) jumps to the code at 0x401030, whose FDE comes right
        after its own, though the code lies below. The FDE of the part at
@@ -3115,6 +3411,75 @@ type BinaryBrewTests() =
     let expected = NotNoRet, 0, true
     Assert.AreEqual<NonReturningStatus * int * bool>(expected,
                                                      summarizeCall fns[0UL] 5UL)
+
+  [<TestMethod>]
+  member _.``A function that puts back a realigned stack returns``() =
+    (* GCC aligns the stack in main of x86, keeping in ECX where it was, and
+       saves ECX in its frame, from where the end puts the stack back. The end
+       that puts it back a word lower returns to no caller. *)
+    let judge restore =
+      judgeCallee
+        (ISA "x86")
+        [ "8d4c240483e4f0" (* lea ecx,[esp+4]; and esp,-16 *)
+          "ff71fc5589e5" (* push dword ptr [ecx-4]; push ebp; mov ebp,esp *)
+          "5183ec14" (* push ecx; sub esp,20 *)
+          "e809000000" (* call g *)
+          "8d65fc595d" (* lea esp,[ebp-4]; pop ecx; pop ebp *)
+          restore
+          "c3" (* ret *)
+          "c3" ] (* g: ret *)
+    (* lea esp,[ecx-4], and lea esp,[ecx-8] *)
+    let actual = [ "8d61fc"; "8d61f8" ] |> List.map judge
+    Assert.AreEqual<NonReturningStatus list>([ NotNoRet; NoRet ], actual)
+
+  [<TestMethod>]
+  member _.``A function may save where the stack was past a call``() =
+    (* Position-independent code reads the PC before it saves EDI, which keeps
+       where the stack was, and which the thunk that reads the PC leaves. *)
+    let status =
+      judgeCallee
+        (ISA "x86")
+        [ "578d7c240883e4e0" (* push edi; lea edi,[esp+8]; and esp,-32 *)
+          "ff77fc5589e5" (* push dword ptr [edi-4]; push ebp; mov ebp,esp *)
+          "e81000000057" (* call thunk; push edi *)
+          "85c0740190" (* test eax,eax; je past the nop; nop *)
+          "8d65fc5f5d" (* lea esp,[ebp-4]; pop edi; pop ebp *)
+          "8d67f85fc3" (* lea esp,[edi-8]; pop edi; ret *)
+          "8b1c24c3" ] (* thunk: mov ebx,[esp]; ret *)
+    Assert.AreEqual<NonReturningStatus>(NotNoRet, status)
+
+  [<TestMethod>]
+  member _.``An x64 function that puts back a realigned stack returns``() =
+    let status =
+      judgeCallee
+        (ISA "x64")
+        [ "4c8d5424084883e4e0" (* lea r10,[rsp+8]; and rsp,-32 *)
+          "41ff72f8554889e5" (* push [r10-8]; push rbp; mov rbp,rsp *)
+          "4152e80c000000" (* push r10; call g *)
+          "488d65f8415a5d" (* lea rsp,[rbp-8]; pop r10; pop rbp *)
+          "498d62f8c3" (* lea rsp,[r10-8]; ret *)
+          "c3" ] (* g: ret *)
+    Assert.AreEqual<NonReturningStatus>(NotNoRet, status)
+
+  [<TestMethod>]
+  member _.``A realigned stack may be put back through the stack pointer``() =
+    (* GCC -O3 frees its frame from where the stack pointer is, rather than from
+       the frame pointer, to pop where the stack was. The end that frees too
+       little pops something else. *)
+    let judge free =
+      judgeCallee
+        (ISA "x64")
+        [ "4c8d5424084883e4e0" (* lea r10,[rsp+8]; and rsp,-32 *)
+          "41ff72f8554889e5" (* push [r10-8]; push rbp; mov rbp,rsp *)
+          "41524883ec08" (* push r10; sub rsp,8 *)
+          "e80c000000" (* call g *)
+          free
+          "415a5d" (* pop r10; pop rbp *)
+          "498d62f8c3" (* lea rsp,[r10-8]; ret *)
+          "c3" ] (* g: ret *)
+    (* add rsp,8, and add rsp,0 *)
+    let actual = [ "4883c408"; "4883c400" ] |> List.map judge
+    Assert.AreEqual<NonReturningStatus list>([ NotNoRet; NoRet ], actual)
 
   [<TestMethod>]
   member _.``BinaryBrew takes the frame that __SEH_prolog4 sets up``() =
@@ -3627,6 +3992,45 @@ type BinaryBrewTests() =
     check "01" "00" NotNoRet
     check "01" "01" NoRet
 
+  (* f dies on a null pointer, and goes on to h, which dies on a null pointer
+     that f reads from memory. What h does tells nothing of the argument of f,
+     which f still dies on. *)
+  [<TestMethod>]
+  member _.``BinaryBrew keeps the guard of a conditional tail call``() =
+    let rdi = ArgLocation.Reg(Intel.Register.toRegID Intel.Register.RDI)
+    let code =
+      [ "e80b000000e826000000c3cccccccccc" (* main: f(); h(); ret *)
+        "4885ff7506e826000000c3" (* f: if !a die *)
+        "488b3feb10" (* 0x1b: mov rdi, [rdi]; jmp h *)
+        String.replicate 16 "cc"
+        "4885ff7505e806000000c3cccccccccc" (* h: if !a die; ret *)
+        "0f0b" ] (* die: ud2 *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let expected = ConditionalNoRet [ rdi, OnZero ]
+    Assert.AreEqual<NonReturningStatus>(expected, fns[0x30UL].NoRet)
+    Assert.AreEqual<NonReturningStatus>(expected, fns[0x10UL].NoRet)
+
+  (* f dies on a null second argument, and passes the first one on to h, which
+     dies unless it is zero, before it returns: either keeps f from it. *)
+  [<TestMethod>]
+  member _.``BinaryBrew joins a guard with a conditional call``() =
+    let reg r = ArgLocation.Reg(Intel.Register.toRegID r)
+    let code =
+      [ "e80b000000e826000000c3cccccccccc" (* main: f(); h(); ret *)
+        "4885f67506e826000000c3" (* f: if !b die *)
+        "e810000000c3" (* 0x1b: h(a); ret *)
+        String.replicate 15 "cc"
+        "85ff7405e807000000c3cccccccccccc" (* h: if a die; ret *)
+        "0f0b" ] (* die: ud2 *)
+    let bytes = code |> String.concat "" |> ByteArray.ofHexString
+    let fns = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64")).Functions
+    let expected =
+      NoRetGuards.ofTerms
+        [ reg Intel.Register.RSI, OnZero
+          reg Intel.Register.RDI, OnNonZero ]
+    Assert.AreEqual<NonReturningStatus>(expected, fns[0x10UL].NoRet)
+
   [<TestMethod>]
   [<Timeout(10000)>]
   member _.``BinaryBrew relaxes a recursive disjunction and keeps null``() =
@@ -3683,3 +4087,20 @@ type BinaryBrewTests() =
         check (join i j) (join j i)
         for k in statuses do
           check (join (join i j) k) (join i (join j k))
+
+  /// Checks that a call of the function itself leads to the handler of the
+  /// exceptions that it may raise, as any other call does: main of
+  /// elf_x64_eh_frame calls risky at 0x123b, which is made to call main here,
+  /// and catches what comes of it at 0x1247, where nothing else leads.
+  [<TestMethod>]
+  member _.``A recursive call leads to its exception handler``() =
+    let bytes = readZippedBinary "elf_x64_eh_frame"
+    (ByteArray.ofHexString "e8e9ffffff").CopyTo(bytes, 0x123b) (* call main *)
+    let brew = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64"))
+    let cfg = brew.Functions[0x1229UL].CFG
+    let kinds =
+      cfg.Vertices
+      |> Array.filter (fun v -> v.VData.Internals.PPoint.Address = 0x1247UL)
+      |> Array.collect cfg.GetPredEdges
+      |> Array.map _.Label
+    CollectionAssert.AreEqual([| ExceptionFallThroughEdge |], kinds)

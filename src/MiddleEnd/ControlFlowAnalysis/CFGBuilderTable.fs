@@ -28,6 +28,7 @@ open System.Collections.Generic
 open B2R2
 open B2R2.FrontEnd
 open B2R2.FrontEnd.BinFile
+open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.MiddleEnd.ControlFlowAnalysis.ExternalFunctionLoader
 
 /// Represents the table of the function builders that the CFG recovery keeps,
@@ -294,8 +295,18 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
     | FileFormat.MachBinary -> Mach.getNoReturnStatusFromKnownFunc symbol
     | _ -> ELF.getNoReturnStatusFromKnownFunc hdl.Conventions.Calling symbol
 
+  /// The imports that never return as far as the code that calls them tells,
+  /// of those that no name tells anything of.
+  let nonReturningImports =
+    NonReturningImports.findIn hdl (fun symbol ->
+      getNoReturnStatusFromKnownFunc symbol = NotNoRet)
+
+  let getNoReturnStatus symbol =
+    if nonReturningImports.Contains symbol then NoRet
+    else getNoReturnStatusFromKnownFunc symbol
+
   let addExternalBuilder (reference: ExternalFunctionReference) symbol name =
-    let isNoRet = getNoReturnStatusFromKnownFunc symbol
+    let isNoRet = getNoReturnStatus symbol
     let builder = ExternalFnCFGBuilder(hdl, reference, name, isNoRet)
     builders[reference.ReferenceAddress] <- builder
     builder :> IFunctionBuilder
@@ -413,7 +424,8 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
 
   /// Returns the functions that the builders have built, in the order of their
   /// entries, each joined with the fragments that it enters, whose code its
-  /// CFG holds as well. A fragment is no function of its own.
+  /// CFG holds as well. A fragment is no function of its own, and neither is
+  /// what lies wholly within another function.
   member this.ToFunctions() =
     let tryGetFragment addr = this.TryGetFragmentContext addr
     builders.Values
@@ -428,6 +440,7 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
       | _ ->
         builder.ToFunction())
     |> Seq.toArray
+    |> FunctionContainment.dropContained
 
   /// Returns where the function at the given address starts, and notes the
   /// instruction set that the address states for the builder to come.
@@ -445,22 +458,26 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
   member internal _.NoteEntryMode(addr, mode) = noteEntryMode addr mode
 
   /// Makes a builder anew of the function at the given address, which a call
-  /// says starts in the given instruction set, in place of a builder of a
-  /// guess that failed in the other one, telling whether it did: a guess that
-  /// failed tells nothing of the code, and a call tells more than whatever
-  /// led to the guess.
-  member internal _.ReplaceFailedGuess(managerMsgbox, addr, mode) =
+  /// says starts in the given instruction set, in place of a builder that
+  /// failed in the other one, telling whether it did: a call tells more than
+  /// the guess that led to the other instruction set.
+  member internal _.ReplaceMisled(managerMsgbox, addr, mode) =
+    match tryAsBuildable builders[addr] with
+    | Some misled when misled.Context.EntryMode <> mode ->
+      entryModes[addr] <- mode
+      retired.Remove addr |> ignore
+      builders[addr] <- newInternalBuilder managerMsgbox addr
+      refreshNextAround (builders.IndexOfKey addr)
+      true
+    | _ ->
+      false
+
+  /// Replaces the builder at the given address as ReplaceMisled does, if it is
+  /// that of a guess that failed, which tells nothing of the code.
+  member internal this.ReplaceFailedGuess(managerMsgbox, addr, mode) =
     match builders.TryGetValue addr with
     | true, builder when isFailedGuess addr builder ->
-      match tryAsBuildable builder with
-      | Some failed when failed.Context.EntryMode <> mode ->
-        entryModes[addr] <- mode
-        retired.Remove addr |> ignore
-        builders[addr] <- newInternalBuilder managerMsgbox addr
-        refreshNextAround (builders.IndexOfKey addr)
-        true
-      | _ ->
-        false
+      this.ReplaceMisled(managerMsgbox, addr, mode)
     | _ ->
       false
 
@@ -536,6 +553,14 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
       else ()
       idx <- idx + 1
     entries.ToArray()
+
+  /// Returns where the fragments that have not retired start between the
+  /// closest function below the one at the given address and the next function,
+  /// in order.
+  member internal this.FindFragmentsAround(addr: Addr) =
+    let next = builders[addr].NextFunctionAddress
+    this.FindFragmentEntriesWithin(addr, next)
+    |> Array.append (this.FindFragmentsBefore(addr + 1UL))
 
   /// Takes the fragment at the given address for a function from now on, as
   /// a function proves to start there, so that it bounds the functions around

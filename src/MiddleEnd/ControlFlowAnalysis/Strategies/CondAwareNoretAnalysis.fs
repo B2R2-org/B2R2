@@ -633,19 +633,12 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
     connectArguments ctx (fun pp _ loc _ ->
       tryGetConnectedArgumentFromSSACFG ctx ssaCFG dom state.Value pp loc)
 
-  /// Any test from a dominating call can rule out this exit.
+  /// Any test from a dominating call, or from the call that the exit itself
+  /// stands for, can rule out this exit.
   let collectDominatingTests (dom: IForwardDominance<_>) getCallerTests v =
     dom.Dominators v
     |> Seq.collect getCallerTests
     |> Seq.toList
-
-  /// Gets the status of the given exit, through which the function returns
-  /// unless a call to a conditionally non-returning function dominates it.
-  /// Leaves to judgeReturn an exit that no such call dominates.
-  let getStatusFromDominators dom getCallerTests judgeReturn exit =
-    match collectDominatingTests dom getCallerTests exit with
-    | [] -> judgeReturn exit
-    | tests -> NoRetGuards.ofTerms tests
 
   let isTailCall (g: IDiGraph<_, _>) v =
     g.GetPredEdges v |> Array.exists (fun e -> e.Label = TailCallEdge)
@@ -654,15 +647,14 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
   /// which exits the function by calling a conditionally non-returning one
   /// that takes the argument deciding it at the given location. A call exits
   /// only once it is found to pass an argument that the given condition tells,
-  /// but a tail call returns for the function itself: on the same condition if
-  /// the function passes on one of its own arguments.
-  let judgeConditionalExit ctx getCallerTests v tests =
+  /// but a tail call returns for the function itself, which judgeReturn judges,
+  /// unless it passes such an argument, too.
+  let judgeConditionalExit ctx judgeReturn v tests =
     let g = (ctx: CFGBuildingContext<_, _>).CFG
     if isTailCall g v then
       let caller = g.GetPreds v |> Seq.exactlyOne
       let blocks (loc, cond) = passes ctx.BinHandle [| caller |] loc cond
-      if List.exists blocks tests then NoRet
-      else getCallerTests v |> NoRetGuards.ofTerms
+      if List.exists blocks tests then NoRet else judgeReturn v
     else
       NoRet
 
@@ -690,16 +682,14 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
       ReturnAddress.leavesFrame ctx.BinHandle ins)
 
   /// Judges whether the function returns through the given exit vertex,
-  /// leaving to judgeReturn an exit through which it returns unless a call to
-  /// a conditionally non-returning function dominates the exit.
-  let judgeExit ctx dom getCallerTests judgeReturn (v: IVertex<_>) =
+  /// leaving to judgeReturn an exit through which it returns unless one of its
+  /// arguments keeps it from there.
+  let judgeExit ctx judgeReturn (v: IVertex<_>) =
     let vData = v.VData :> ILowUIRBasicBlock
     if not vData.IsAbstract then
       if (ctx: CFGBuildingContext<_, _>).Returns vData then
-        if ExitEvaluation.returnsToCaller ctx v then
-          getStatusFromDominators dom getCallerTests judgeReturn v
-        else
-          NoRet
+        if ExitEvaluation.returnsToCaller ctx v then judgeReturn v
+        else NoRet
       elif vData.LastInstruction.IsIndirectBranch then
         NotNoRet
       else
@@ -707,11 +697,11 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
     else
       match getCalleeStatus ctx v with
       | ConditionalNoRet tests ->
-        judgeConditionalExit ctx getCallerTests v tests
+        judgeConditionalExit ctx judgeReturn v tests
       | NotNoRet when leavesFrame ctx v ->
         NoRet
       | NotNoRet ->
-        getStatusFromDominators dom getCallerTests judgeReturn v
+        judgeReturn v
       | status ->
         status
 
@@ -963,7 +953,7 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
     | _ -> None
 
   /// Each dominating guard independently rules out reaching this return.
-  let judgeReturn ctx uva state dom v =
+  let collectGuardTests ctx uva state dom v =
     let g = (ctx: CFGBuildingContext<_, _>).CFG
     let tryGetCond = tryGetOwnCondition ctx uva
     let conds =
@@ -971,8 +961,33 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
       |> Seq.choose (tryGetConditionOnGuard ctx.BinHandle state)
       |> Seq.toList
     match tryFindConditionOnEveryEdge ctx.BinHandle tryGetCond state g v with
-    | Some test -> NoRetGuards.ofTerms (test :: conds)
-    | None -> NoRetGuards.ofTerms conds
+    | Some test -> test :: conds
+    | None -> conds
+
+  /// Judges the returns of the function, each given with the tests that the
+  /// calls on the way to it tell, and joins what it finds with the status that
+  /// the other exits tell. A return that only some argument reaches, as the
+  /// guards on the way tell, keeps the function from returning on any other
+  /// only if another exit never returns, or does not on some argument, and only
+  /// if every other return hangs on an argument, too, so the data flow that
+  /// tells it waits until both seem so. The calls and the guards each keep the
+  /// function from a return on their own, so both count: if a call were enough
+  /// to leave out the guards, the function would seem to return in more cases
+  /// while its callee returns in fewer, as far as the recovery knows yet, and
+  /// what its callers learn would hang on when the recovery asked.
+  let judgeReturns ctx uva state dom status returns =
+    let hangsOnCall (_, callTests) = not (List.isEmpty callTests)
+    let mayHang (v, callTests) =
+      hangsOnCall (v, callTests) || mayHangOnArgument ctx uva dom v
+    let readsGuards =
+      (status = NoRet || List.exists hangsOnCall returns)
+      && List.forall mayHang returns
+    let judge (v, callTests) =
+      if readsGuards then
+        NoRetGuards.ofTerms (callTests @ collectGuardTests ctx uva state dom v)
+      else
+        NoRetGuards.ofTerms callTests
+    joinExits judge status returns
 
   let analyze (ctx: CFGBuildingContext<_, _>) uva state getCallerTests =
     let df = Dominance.CooperDominanceFrontier()
@@ -981,21 +996,15 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
     let deferReturn v =
       returns.Add v
       UnknownNoRet
-    let judge = judgeExit ctx dom getCallerTests deferReturn
     let exits = LowUIRCFG.findOwnExits ctx.CFG |> List.ofArray
-    let status = joinExits judge UnknownNoRet exits
-    (* A return that only some argument reaches keeps the function from
-       returning on any other only if another exit never returns, and only if
-       every other return hangs on an argument, too, so the data flow that
-       tells it waits until both seem so. *)
-    let judgeReturn =
-      match status with
-      | NoRet | ConditionalNoRet _
-        when Seq.forall (mayHangOnArgument ctx uva dom) returns ->
-        judgeReturn ctx uva state dom
-      | _ ->
-        fun _ -> NotNoRet
-    joinExits judgeReturn status (List.ofSeq returns)
+    match joinExits (judgeExit ctx deferReturn) UnknownNoRet exits with
+    | NotNoRet ->
+      NotNoRet
+    | status ->
+      returns
+      |> Seq.map (fun v -> v, collectDominatingTests dom getCallerTests v)
+      |> Seq.toList
+      |> judgeReturns ctx uva state dom status
 
   (* Non-returning function identification for IR-based CFG. *)
   interface ICFGAnalysis<unit -> unit> with
