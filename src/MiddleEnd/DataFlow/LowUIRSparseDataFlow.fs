@@ -336,7 +336,9 @@ type State<'Lattice when 'Lattice: equality>
     | true, def -> spGetAbsValue def
     | false, _ -> AddressDomain.Undef
 
-  let spEvaluateExpr pp e = LowUIRAddress.evalExpr spEvaluateVar pp e
+  let pcAt (pp: ProgramPoint) = pp.Address
+
+  let spEvaluateExpr pp e = LowUIRAddress.evalExpr pcAt spEvaluateVar pp e
 
   let getStatements v = (tables ()).StmtCache.GetStmtInfos v
 
@@ -644,13 +646,13 @@ type State<'Lattice when 'Lattice: equality>
             | Var _ | TempVar _
             | BinOp(Op = BinOpType.ADD; Right = Num _)
             | BinOp(Op = BinOpType.SUB; Right = Num _) ->
-              LowUIRAddress.evalExpr (read (depth - 1)) p e
+              LowUIRAddress.evalExpr pcAt (read (depth - 1)) p e
             | _ ->
               value
           | _ ->
             value
     let maxCopyDepth = 12
-    LowUIRAddress.evalExpr (read maxCopyDepth) pp src
+    LowUIRAddress.evalExpr pcAt (read maxCopyDepth) pp src
 
   let reset () =
     queries <- None

@@ -127,7 +127,9 @@ type State<'L, 'ExeCtx
           let defAbsValue = spGetAbsValue defSvp
           AddressDomain.join acc defAbsValue) AddressDomain.Undef
 
-  let spEvaluateExpr spp e = LowUIRAddress.evalExpr spEvaluateVar spp e
+  let spEvaluateExpr spp e =
+    let pcAt spp = (spp: SensitiveProgramPoint<_>).ProgramPoint.Address
+    LowUIRAddress.evalExpr pcAt spEvaluateVar spp e
 
   let getStatements v = stmtCache.GetStmtInfos v
 

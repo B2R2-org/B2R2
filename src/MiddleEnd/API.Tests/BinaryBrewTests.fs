@@ -516,6 +516,23 @@ type BinaryBrewTests() =
       Assert.AreNotEqual<int>(0, blk.Internals.LiftedInstructions.Length)
     Assert.AreEqual<bool>(true, blocks |> List.forall _.HoldsStatements)
 
+  /// GCC folds the index of a switch that it knows, as in the copy of a loop
+  /// that it peels, and still jumps through the entry of the table, which the
+  /// code then reaches from the PC alone.
+  [<TestMethod>]
+  member _.``A jump through one entry reached from the PC is a table``() =
+    let bytes = readZippedBinary "elf_x64_jmptbl"
+    let code =
+      [ "48630559efffff" (* movsxd rax, dword ptr [rip-0x10a7], 0x200260 *)
+        "488d154eefffff" (* lea rdx, [rip-0x10b2], 0x20025c *)
+        "4801d0" (* add rax, rdx *)
+        "ffe0" (* jmp rax *) ]
+    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x300)
+    let brew = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64"))
+    let tables = brew.Functions[0x201300UL].JumpTables
+    let found = tables |> Array.map (fun t -> t.TableAddress, t.NumEntries)
+    CollectionAssert.AreEqual([| 0x200260UL, 1 |], found)
+
   /// The recovery parses only what it reaches, so it sweeps no binary, which
   /// the collection of instructions does once someone asks for it.
   [<TestMethod>]

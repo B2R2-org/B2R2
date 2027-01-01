@@ -90,7 +90,7 @@ let tryReadGOT (hdl: BinHandle) addr rt =
       tryRead hdl addr rt
 
 /// Checks if the given address lies in a section of code.
-let private isInCode (file: IBinFile) addr =
+let isInCode (file: IBinFile) addr =
   match BinFileOps.tryFindSectionByAddr file addr with
   | Ok sec -> sec.Kind = CodeSection
   | Error _ -> false

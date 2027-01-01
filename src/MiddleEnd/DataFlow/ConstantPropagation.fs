@@ -61,11 +61,13 @@ type ConstantPropagation(hdl, vs, ?initialValueProvider, ?entryPoint) =
   /// Loads a value of the given type from the given variable in memory, which
   /// holds what it held on entry: what the binary holds there if it is a
   /// global variable where only the loader writes, as ARM code loads the
-  /// address of a table from its literal pool, or else the given base case.
+  /// address of a table from its literal pool, or x86-64 code that of a
+  /// variable from the GOT, or else the given base case.
   let loadEntryValue rt baseCase vk =
     match vk with
     | Global(_, addr) ->
-      LoaderOnlyMemory.tryRead hdl addr rt
+      LoaderOnlyMemory.tryReadGOT hdl addr rt
+      |> Option.orElseWith (fun () -> LoaderOnlyMemory.tryRead hdl addr rt)
       |> Option.map ConstantDomain.Const
       |> Option.defaultValue baseCase
     | _ ->

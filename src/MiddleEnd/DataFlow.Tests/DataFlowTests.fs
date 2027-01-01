@@ -863,6 +863,20 @@ type DataFlowTests() =
         |> Seq.find (fun v -> v.VData.Internals.PPoint.Address = 0xfUL)
       Assert.AreEqual<VarPoint>(def, state.PerVertexIncomingDefs[reader][kind])
 
+  [<TestMethod>]
+  member _.``Constant Propagation names a global reached from the PC``() =
+    let brew =
+      [ "c705f64f000001000000" (* mov dword ptr [rip+0x4ff6], 1, 0x5000 *)
+        "8b05f04f0000" (* mov eax, [rip+0x4ff0], 0x5000 *)
+        "c3" (* ret *) ]
+      |> String.concat ""
+      |> Binaries.loadX64
+    let cfg = brew.Functions[0UL].CFG
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+    let v = cp.State.GetAbsValue(irReg 0xaUL 1 Register.RAX)
+    Assert.AreEqual<_>(mkConst 1u 64<rt>, v)
+
   /// A callee may write through the address of a slot that its caller hands
   /// it, so the caller no longer knows what it stored in the bytes that the
   /// callee writes there, though it does know what it stored past them.
