@@ -1583,6 +1583,32 @@ type DataFlowTests() =
       | _ -> false
     Assert.AreEqual<bool>(true, restored)
 
+  /// The lifters of ARM name the stack pointer otherwise than the register
+  /// factory does.
+  [<TestMethod>]
+  member _.``SSA promotion reaches the stack of AArch64 code``() =
+    let isa = ISA(Architecture.ARMv8, Endian.Little, WordSize.Bit64)
+    let code =
+      [ "ff8300d1" (* sub sp, sp, #0x20 *)
+        "e00700f9" (* str x0, [sp, #8] *)
+        "e10740f9" (* ldr x1, [sp, #8] *)
+        "ff830091" (* add sp, sp, #0x20 *)
+        "c0035fd6" (* ret *) ]
+      |> String.concat ""
+      |> ByteArray.ofHexString
+    let brew =
+      MiddleEnd.BinaryBrew(FrontEnd.BinHandle.LoadRawImage(code, isa))
+    let hdl = brew.BinHandle
+    let promoter = SSAPromoterFactory.Create hdl
+    let lifted = (SSALifterFactory.Create hdl).Lift brew.Functions[0UL].CFG
+    let slots =
+      (promoter.Promote lifted).Graph.Vertices
+      |> Array.collect (fun v -> v.VData.Internals.Statements)
+      |> Array.choose (function
+        | _, SSA.Def({ Kind = SSA.StackVar(_, offset) }, _) -> Some offset
+        | _ -> None)
+    CollectionAssert.AreEqual([| 0x18 |], slots)
+
   [<TestMethod>]
   member _.``SSA Var Abstract Value Lookup Test``() =
     let brew = Binaries.loadOne Binaries.sample2

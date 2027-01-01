@@ -30,10 +30,25 @@ module B2R2.MiddleEnd.DataFlow.SSASparseDataFlow
 open System.Collections.Generic
 open B2R2
 open B2R2.Collections
+open B2R2.BinIR
 open B2R2.BinIR.SSA
 open B2R2.FrontEnd
 open B2R2.MiddleEnd.BinGraph
 open B2R2.MiddleEnd.ControlFlowGraph
+
+/// Gets the kind of the variable that holds the stack pointer, as the lifter of
+/// the given binary makes it, if its architecture has one. The name that the
+/// register factory gives the register may differ from that of the variable.
+let tryGetStackPointerKind (hdl: BinHandle) =
+  match hdl.RegisterFactory.StackPointer with
+  | Some sp ->
+    match hdl.RegisterFactory.GetRegVar sp with
+    | LowUIR.Var(Type = rt; RegisterID = rid; Name = name) ->
+      Some(RegVar(rt, rid, name))
+    | _ ->
+      None
+  | None ->
+    None
 
 /// Represents an edge of an SSA CFG as the pair of its endpoints. The source
 /// is absent for the edge into a root, which comes from no vertex at all.
@@ -150,14 +165,11 @@ type State<'Lattice when 'Lattice: equality>
   /// initial stack pointer value, mapped into this domain by the given
   /// function. An architecture without a stack pointer seeds nothing.
   member this.SeedStackPointer(toAbsVal) =
-    match hdl.RegisterFactory.StackPointer with
-    | Some sp ->
-      let rt = hdl.RegisterFactory.GetRegType sp
-      let str = hdl.RegisterFactory.GetRegisterName sp
-      let var = { Kind = RegVar(rt, sp, str); Identifier = 0 }
+    match tryGetStackPointerKind hdl with
+    | Some(RegVar(rt, _, _) as kind) ->
       let spVal = BitVector(Constants.InitialStackPointer, rt)
-      this.SeedRegValue(var, toAbsVal spVal)
-    | None ->
+      this.SeedRegValue({ Kind = kind; Identifier = 0 }, toAbsVal spVal)
+    | _ ->
       ()
 
   /// Checks if the register has been initialized.
