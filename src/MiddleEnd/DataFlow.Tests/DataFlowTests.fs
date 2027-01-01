@@ -1583,6 +1583,38 @@ type DataFlowTests() =
       | _ -> false
     Assert.AreEqual<bool>(true, restored)
 
+  /// The SSA form defines a global variable anew where a call or a store
+  /// anywhere may write it, or a store for a part of it does.
+  [<TestMethod>]
+  member _.``SSA promotion defines a global where anything may write it``() =
+    let set = "c7050050000001020304" (* mov dword ptr [0x5000], 0x4030201 *)
+    let read = "a100500000" (* mov eax, [0x5000] *)
+    let valueAfter (write: string) =
+      let code =
+        [ set; write; read; "c3c3" ]
+        |> String.concat ""
+        |> ByteArray.ofHexString
+      let brew =
+        Binaries.Binary(code, Architecture.Intel, WordSize.Bit32)
+        |> Binaries.loadOne
+      let hdl = brew.BinHandle
+      let lifter = SSALifterFactory.Create hdl
+      let promoter = SSAPromoterFactory.Create hdl
+      let g = (lifter.Lift brew.Functions[0UL].CFG |> promoter.Promote).Graph
+      let cp = SSAConstantPropagation hdl
+      let state = (cp :> IDataFlowComputable<_, _, _>).Compute g
+      let addr = uint64 ((set + write).Length / 2)
+      state.GetAbsValue(ssaReg g Register.EAX addr 32<rt>)
+    let call = "e806000000" (* call past the ret *)
+    let storeAnywhere = "c70102000000" (* mov dword ptr [ecx], 2 *)
+    let storePart = "c6050250000009" (* mov byte ptr [0x5002], 9 *)
+    let storeNext = "c7050450000002000000" (* mov dword ptr [0x5004], 2 *)
+    let known = mkConst 0x4030201u 32<rt>
+    Assert.AreEqual<_>(ConstantDomain.NotAConst, valueAfter call)
+    Assert.AreEqual<_>(ConstantDomain.NotAConst, valueAfter storeAnywhere)
+    Assert.AreEqual<_>(ConstantDomain.NotAConst, valueAfter storePart)
+    Assert.AreEqual<_>(known, valueAfter storeNext)
+
   /// The lifters of ARM name the stack pointer otherwise than the register
   /// factory does.
   [<TestMethod>]
@@ -1608,6 +1640,33 @@ type DataFlowTests() =
         | _, SSA.Def({ Kind = SSA.StackVar(_, offset) }, _) -> Some offset
         | _ -> None)
     CollectionAssert.AreEqual([| 0x18 |], slots)
+
+  /// A stack slot whose address the function hands on holds nothing known past
+  /// a call, while the one that the function keeps to itself holds its value.
+  [<TestMethod>]
+  member _.``SSA promotion defines a slot handed on where a call may write``() =
+    let brew =
+      [ "4883ec28" (* sub rsp, 0x28 *)
+        "48c744240801000000" (* mov qword ptr [rsp+8], 1 *)
+        "48c744241802000000" (* mov qword ptr [rsp+0x18], 2 *)
+        "488d7c2418" (* lea rdi, [rsp+0x18] *)
+        "e80f000000" (* call 0x2f *)
+        "488b442408" (* mov rax, [rsp+8] *)
+        "488b4c2418" (* mov rcx, [rsp+0x18] *)
+        "4883c428" (* add rsp, 0x28 *)
+        "c3" (* ret *)
+        "c3" (* ret *) ]
+      |> String.concat ""
+      |> Binaries.loadX64
+    let hdl = brew.BinHandle
+    let promoter = SSAPromoterFactory.Create hdl
+    let lifted = (SSALifterFactory.Create hdl).Lift brew.Functions[0UL].CFG
+    let g = (promoter.Promote lifted).Graph
+    let cp = SSAConstantPropagation hdl
+    let state = (cp :> IDataFlowComputable<_, _, _>).Compute g
+    let valueOf r addr = state.GetAbsValue(ssaReg g r addr 64<rt>)
+    Assert.AreEqual<_>(mkConst 1u 64<rt>, valueOf Register.RAX 0x20UL)
+    Assert.AreEqual<_>(ConstantDomain.NotAConst, valueOf Register.RCX 0x25UL)
 
   [<TestMethod>]
   member _.``SSA Var Abstract Value Lookup Test``() =

@@ -37,7 +37,7 @@ module private SSAPromoterFactory =
   /// stack pointer points on entry, or a global variable.
   let tryGetMemoryVar rt addr =
     match addr with
-    | AddressDomain.StackAddr offset ->
+    | AddressDomain.OnStack offset ->
       let offset = -(LowUIRAddress.toFrameOffset offset)
       Some { Kind = StackVar(rt, offset); Identifier = 0 }
     | AddressDomain.Const addr ->
@@ -141,6 +141,20 @@ module private SSAPromoterFactory =
       |> Array.choose (stmtChooser state)
       |> v.VData.Internals.UpdateStatements
 
+  /// Defines every variable in memory where the code may write it without
+  /// naming it. Any function may write a global variable, whereas a stack slot
+  /// takes a pointer to it, which the function has to take first.
+  let defineWrites (hdl: BinHandle) (taken: TakenSlots) ssaCFG =
+    let neverChanges = function
+      | GlobalVar(_, addr) -> not (LoaderOnlyMemory.mayChange hdl.File addr)
+      | _ -> false
+    let isReachable = function
+      | StackVar(rt, offset) ->
+        taken.MayReach(-offset, RegType.toByteWidth rt)
+      | _ ->
+        true
+    MemoryWrites.define hdl.ISA.Endian neverChanges isReachable ssaCFG
+
   let create hdl (observer: ISSAStackPointerObserver) =
     { new ISSAPromotable with
         member _.Promote lifted =
@@ -150,7 +164,9 @@ module private SSAPromoterFactory =
              form is built below over variables whose identifiers it is keyed
              under. Later than here it is unreadable. *)
           observer.Observe(ssaCFG, dom, state)
+          let taken = TakenSlots(hdl, state, ssaCFG)
           promote state ssaCFG
+          defineWrites hdl taken ssaCFG
           (* Promotion turns stack slots into variables the phi placement that
              lifted the graph knew nothing about, and it drops every phi that
              placement left, so the form is built once more over what
