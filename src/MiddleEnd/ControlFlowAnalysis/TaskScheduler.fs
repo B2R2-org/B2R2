@@ -798,17 +798,35 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     |> Array.sort
     |> Array.map (fun addr -> builders[addr].ToFunction())
 
+  /// Finds the guesses of the identification that it refutes in the given
+  /// functions, reading only those that are no guesses themselves.
+  let findRefutedGuesses (identification: IGuessingFunctionIdentifiable) fns =
+    let isProven (fn: Function) =
+      not (fn.IsUnproven || guessedEntries.Contains fn.EntryPoint)
+    match identification with
+    | :? IRefutingFunctionIdentifiable as refuting
+      when identifiedGuesses.Count > 0 ->
+      let guesses = identifiedGuesses |> Seq.sort |> Seq.toArray
+      refuting.RefuteGuesses(Array.filter isProven fns, guesses)
+    | _ ->
+      [||]
+
   /// Asks the identification for more functions in what has been built,
   /// keeping those that no builder starts at yet, and those that it guesses
-  /// after them. An identification that keeps what it has gone through goes
-  /// through only the functions that the recovery has built anew since the
-  /// last time, as long as building them is all that has changed since.
+  /// after them. The guesses that it refutes are given up last, as that may
+  /// build functions again that it reads. An identification that keeps what it
+  /// has gone through goes through only the functions that the recovery has
+  /// built anew since the last time, as long as building them is all that has
+  /// changed since.
   let identifyMore (identification: IIncrementalFunctionIdentifiable) =
     match identification, changesSinceIdentification.TryTake() with
     | :? IGuessingFunctionIdentifiable as guessing, _ ->
       let recovered = collectRecovered ()
+      let refuted = findRefutedGuesses guessing recovered
       let found = keepToBuild (guessing.IdentifyMore recovered)
-      Array.append found (guessMore guessing recovered)
+      let guessed = guessMore guessing recovered
+      Array.iter refuteEntry refuted
+      Array.append found guessed
     | :? ICumulativeFunctionIdentifiable as cumulative, Some changes
       when Array.forall isAddition changes ->
       keepToBuild (cumulative.IdentifyMoreSince(collectAdded changes))
@@ -1113,17 +1131,29 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     candidates |> Array.iter (msgbox.Post << StartBuilding)
     not (Array.isEmpty candidates)
 
+  /// Tells whether the builder at the given address has finished or failed,
+  /// or is dormant, as isDormant tells, which builds no more.
+  let isSettled addr =
+    match builders[addr].BuilderState with
+    | Finished | Invalid -> true
+    | _ -> isDormant addr
+
+  /// Tells whether a builder has left both states since the check for the end
+  /// of the recovery last went through them.
+  let hasUnsettled () = unsettled |> Seq.exists (not << isSettled)
+
   /// Identifies again once gap analysis is done, if the recovery has built
   /// anything since the identification stopped, as the code of a gap may lead
   /// to a function past which only the identification finds one, telling
-  /// whether it found any.
+  /// whether that leaves anything to build: a function that it found, or one
+  /// that a guess had cut, which it gave up.
   let resumeIdentifying () =
     match identification with
     | Some identification when not changesSinceIdentification.IsEmpty ->
       isIdentifying <- true
       let found = startBuilding (identifyMore identification)
-      isIdentifying <- found
-      found
+      isIdentifying <- found || hasUnsettled ()
+      isIdentifying
     | _ ->
       false
 
@@ -1151,9 +1181,12 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
 
   /// Builds the functions that turn up once every builder is done, or ends the
   /// recovery when none does, once the fragments are judged, as judgeFragments
-  /// tells, and that leaves nothing to build either.
+  /// tells, and that leaves nothing to build either. Looking for more may give
+  /// up a guess, which builds the function again that the guess had cut.
   let buildMoreOrTerminate () =
     match findMoreCandidates () with
+    | [||] when hasUnsettled () ->
+      ()
     | [||] ->
       if isIdentifying && stopIdentifying () then ()
       elif not isIdentifying && resumeIdentifying () then ()
@@ -1242,17 +1275,6 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     | _ ->
       ()
     restartBuilder builder
-
-  /// Tells whether the builder at the given address has finished or failed,
-  /// or is dormant, as isDormant tells, which builds no more.
-  let isSettled addr =
-    match builders[addr].BuilderState with
-    | Finished | Invalid -> true
-    | _ -> isDormant addr
-
-  /// Tells whether a builder has left both states since the check for the end
-  /// of the recovery last went through them.
-  let hasUnsettled () = unsettled |> Seq.exists (not << isSettled)
 
   /// Builds again the fragments that go on into the retired one at the given
   /// entry, but the retired ones, which take in its code from then on.

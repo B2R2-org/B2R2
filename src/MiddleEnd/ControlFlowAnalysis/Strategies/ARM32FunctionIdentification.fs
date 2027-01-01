@@ -788,6 +788,18 @@ type ARM32FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       |> Array.filter evidence.IsLikelyEntry
       |> Array.distinct
 
+  /// Refutes the guesses in the literals that the given functions load, which
+  /// are data, as a guess may come before the function that loads it does.
+  interface IRefutingFunctionIdentifiable with
+    member _.RefuteGuesses(proven, guesses) =
+      let literals =
+        proven
+        |> Array.filter (fun fn -> not fn.IsExternal)
+        |> Array.collect (fun fn -> (memo.GetBuiltCode fn).Literals)
+        |> AddrRangeUnion.ofArray
+      guesses
+      |> Array.filter (fun addr -> AddrRangeUnion.containsAddr addr literals)
+
   /// Reads the calls that a function makes, which a round reads of every
   /// function, while its blocks still hold their statements.
   interface IEagerFunctionIdentifiable with

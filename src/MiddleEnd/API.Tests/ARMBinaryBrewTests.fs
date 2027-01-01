@@ -51,10 +51,13 @@ type ARMBinaryBrewTests() =
   static let recoverStripped (hdl: BinHandle) =
     let arm32 = ARM32FunctionIdentification(hdl, ExceptionInfo hdl)
     let incremental = arm32 :> IIncrementalFunctionIdentifiable
-    let guessing = arm32 :> IGuessingFunctionIdentifiable
+    let refuting = arm32 :> IRefutingFunctionIdentifiable
     let identification =
-      { new IGuessingFunctionIdentifiable with
-          member _.GuessMore recovered = guessing.GuessMore recovered
+      { new IRefutingFunctionIdentifiable with
+          member _.RefuteGuesses(proven, guesses) =
+            refuting.RefuteGuesses(proven, guesses)
+        interface IGuessingFunctionIdentifiable with
+          member _.GuessMore recovered = refuting.GuessMore recovered
         interface IIncrementalFunctionIdentifiable with
           member _.Identify() = [| Option.get hdl.File.EntryPoint |]
           member _.IdentifyMore recovered = incremental.IdentifyMore recovered }
@@ -2366,6 +2369,31 @@ type ARMBinaryBrewTests() =
     (ByteArray.ofHexString "4503010030030100").CopyTo(bytes, 0x428)
     let fns = recoverStripped (BinHandle.LoadFileBytes(bytes, ISA "armv7"))
     CollectionAssert.DoesNotContain(Seq.toArray fns.Addresses, 0x10344UL)
+
+  (* f loads a literal and jumps over it, and a word of .rodata holds the
+     address of the literal with its lowest bit set, next to one that holds
+     main. The literal reads in Thumb as a push and a pop, so a function is
+     guessed there before main has led the recovery to f. Once f is built, the
+     literal is known to be data, and f goes on past it, where the guess has
+     cut it. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A guess at what a function built later loads is given up``() =
+    let bytes = readZippedBinary "elf_arm32"
+    let code =
+      [ "10402de9" (* main: push {r4, lr} *)
+        "000000eb" (* bl f *)
+        "1080bde8" (* pop {r4, pc} *)
+        "00009fe5" (* 0x1033c: f: ldr r0, [pc] *)
+        "000000ea" (* b 0x10348 *)
+        "10b510bd" (* 0x10344: .word 0xbd10b510, loaded at 0x1033c *)
+        "0100a0e3" (* 0x10348: mov r0, #1 *)
+        "1eff2fe1" (* bx lr *) ]
+    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x330)
+    (ByteArray.ofHexString "4503010030030100").CopyTo(bytes, 0x428)
+    let fns = recoverStripped (BinHandle.LoadFileBytes(bytes, ISA "armv7"))
+    CollectionAssert.DoesNotContain(Seq.toArray fns.Addresses, 0x10344UL)
+    CollectionAssert.Contains(blockAddressesOf fns[0x1033cUL], 0x10348UL)
 
   (* With .fini_array pointing at 0x685 instead, the pointer names the bx lr
      that follows a bx r3 in deregister_tm_clones, as Clang lays out a label
