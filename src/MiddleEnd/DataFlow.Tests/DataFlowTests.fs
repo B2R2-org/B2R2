@@ -1641,6 +1641,35 @@ type DataFlowTests() =
         | _ -> None)
     CollectionAssert.AreEqual([| 0x18 |], slots)
 
+  /// RISC-V builds the address of a global variable in a register, which names
+  /// the variable only once the CFG is complete.
+  [<TestMethod>]
+  member _.``SSA promotion names a global through a register``() =
+    let brew =
+      [ "b7070100" (* lui a5, 0x10 *)
+        "13077000" (* li a4, 7 *)
+        "23aae700" (* sw a4, 0x14(a5) *)
+        "03a54701" (* lw a0, 0x14(a5) *)
+        "67800000" (* ret *)
+        "00000000" (* the variable *) ]
+      |> String.concat ""
+      |> Binaries.loadRISCVAt 0x10000UL
+    let hdl = brew.BinHandle
+    let cfg = brew.Functions[0x10000UL].CFG
+    let lift (promoter: ISSAPromotable) =
+      let g = ((SSALifterFactory.Create hdl).Lift cfg |> promoter.Promote).Graph
+      g.Vertices
+      |> Array.collect (fun v -> v.VData.Internals.Statements)
+      |> Array.exists (function
+        | _, SSA.Def({ Kind = SSA.GlobalVar(_, addr) }, _) -> addr = 0x10014UL
+        | _ -> false)
+    let observer =
+      { new ISSAStackPointerObserver with
+          member _.Observe(_, _, _) = () }
+    let ofPartial = SSAPromoterFactory.Create(hdl, observer)
+    Assert.AreEqual<bool>(true, lift (SSAPromoterFactory.Create hdl))
+    Assert.AreEqual<bool>(false, lift ofPartial)
+
   /// A stack slot whose address the function hands on holds nothing known past
   /// a call, while the one that the function keeps to itself holds its value.
   [<TestMethod>]
