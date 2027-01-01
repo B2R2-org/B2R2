@@ -224,6 +224,33 @@ type DataFlowTests() =
     |> String.concat ""
     |> Binaries.loadMIPSAt 0x400000UL
 
+  /// Computes constant propagation on the function at zero that the given
+  /// x86 code starts with, written as the hex of its bytes.
+  let computeX86 (code: string list) =
+    let code = String.concat "" code |> ByteArray.ofHexString
+    let brew =
+      Binaries.Binary(code, Architecture.Intel, WordSize.Bit32)
+      |> Binaries.loadOne
+    let cfg = brew.Functions[0UL].CFG
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+    cp.State
+
+  /// Reads what EAX holds past the instruction at the given address, which
+  /// puts there what it loads.
+  let readEAXAt addr (state: LowUIRSparseDataFlow.State<_>) =
+    state.GetAbsValue(irReg addr 1 Register.EAX)
+
+  /// Finds the definitions of the global variable of the given type at 0x5000
+  /// that the instructions read, by the addresses of the ones that read it.
+  let findDefsAt0x5000 rt (state: LowUIRSparseDataFlow.State<_>) =
+    let kind = Global(rt, 0x5000UL)
+    [ for KeyValue(u, def) in state.UseDefMap do
+        if u.VarKind = kind then
+          u.ProgramPoint.Address, def.ProgramPoint.Address
+        else
+          () ]
+
   /// Computes constant propagation on the function at 0x400000 of the given
   /// brew.
   let computeCallerAt0x400000 (brew: MiddleEnd.BinaryBrew<_, _>) =
@@ -656,6 +683,102 @@ type DataFlowTests() =
     let vp = { ProgramPoint = ProgramPoint(0x400530UL, 1); VarKind = v0 }
     let gotEntry = mkConst 0x400520u 32<rt>
     Assert.AreEqual<ConstantDomain.Lattice>(gotEntry, state.GetAbsValue vp)
+
+  /// A write to some of the bytes of a global variable leaves the rest of it
+  /// as it was, so the variable no longer holds a value that one write tells.
+  [<TestMethod>]
+  member _.``Constant Propagation mixes no widths of a global``() =
+    [ "c7050050000001020304" (* mov dword ptr [0x5000], 0x4030201 *)
+      "c6050050000009" (* mov byte ptr [0x5000], 9 *)
+      "a100500000" (* mov eax, [0x5000] *)
+      "c3" (* ret *) ]
+    |> computeX86
+    |> readEAXAt 0x11UL
+    |> fun v -> Assert.AreEqual<_>(ConstantDomain.NotAConst, v)
+
+  [<TestMethod>]
+  member _.``Constant Propagation sees a write amid a global``() =
+    [ "c7050050000001020304" (* mov dword ptr [0x5000], 0x4030201 *)
+      "c6050250000009" (* mov byte ptr [0x5002], 9 *)
+      "a100500000" (* mov eax, [0x5000] *)
+      "c3" (* ret *) ]
+    |> computeX86
+    |> readEAXAt 0x11UL
+    |> fun v -> Assert.AreEqual<_>(ConstantDomain.NotAConst, v)
+
+  [<TestMethod>]
+  member _.``Constant Propagation keeps a global past its neighbor``() =
+    [ "c7050050000001020304" (* mov dword ptr [0x5000], 0x4030201 *)
+      "c7050450000002000000" (* mov dword ptr [0x5004], 2 *)
+      "a100500000" (* mov eax, [0x5000] *)
+      "c3" (* ret *) ]
+    |> computeX86
+    |> readEAXAt 0x14UL
+    |> fun v -> Assert.AreEqual<_>(mkConst 0x4030201u 32<rt>, v)
+
+  [<TestMethod>]
+  member _.``Constant Propagation reads a part of a global``() =
+    [ "c7050050000001020304" (* mov dword ptr [0x5000], 0x4030201 *)
+      "0fb60502500000" (* movzx eax, byte ptr [0x5002] *)
+      "c3" (* ret *) ]
+    |> computeX86
+    |> readEAXAt 0xaUL
+    |> fun v -> Assert.AreEqual<_>(mkConst 3u 32<rt>, v)
+
+  /// The byte at the lowest address of a big-endian value is its highest one.
+  [<TestMethod>]
+  member _.``Constant Propagation reads a part of a big-endian global``() =
+    let code =
+      [ "23fc0102030400005000" (* move.l #0x1020304, 0x5000.l *)
+        "7000" (* moveq #0, d0 *)
+        "103900005002" (* move.b 0x5002.l, d0 *)
+        "4e75" (* rts *) ]
+      |> String.concat ""
+      |> ByteArray.ofHexString
+    let brew =
+      Binaries.Binary(code, Architecture.M68K, WordSize.Bit32)
+      |> Binaries.loadOne
+    let cfg = brew.Functions[0UL].CFG
+    let cp = ConstantPropagation(brew.BinHandle, cfg.Vertices)
+    (cp :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
+    let d0 = FrontEnd.M68K.Register.toRegID FrontEnd.M68K.Register.D0
+    let stmts = cfg.Roots[0] |> cp.State.GetStmtInfos
+    let pp =
+      stmts
+      |> Array.findBack (fun (stmt, pp) ->
+        match stmt with
+        | LowUIR.Put(Dst = LowUIR.Var(RegisterID = rid)) ->
+          rid = d0 && pp.Address = 0xcUL
+        | _ ->
+          false)
+      |> snd
+    let v = cp.State.GetAbsValue { ProgramPoint = pp; VarKind = Regular d0 }
+    Assert.AreEqual<_>(mkConst 3u 32<rt>, v)
+
+  /// The complete maps tell the same definitions of a global variable as the
+  /// lookups on demand: the last write that overlaps it on the way.
+  [<TestMethod>]
+  member _.``Full maps link a global to the writes that overlap it``() =
+    [ "c7050050000001020304" (* mov dword ptr [0x5000], 0x4030201 *)
+      "a100500000" (* mov eax, [0x5000] *)
+      "85c0" (* test eax, eax *)
+      "7407" (* je 0x1a *)
+      "c6050350000009" (* mov byte ptr [0x5003], 9 *)
+      "a100500000" (* mov eax, [0x5000] *)
+      "c3" (* ret *) ]
+    |> computeX86
+    |> fun state ->
+      let phi = 0x1aUL
+      Assert.AreEqual<_>([ 0xaUL, 0x0UL; phi, phi ],
+                         findDefsAt0x5000 32<rt> state |> List.sort
+                         |> List.filter (fun (u, d) -> u <> phi || d = phi))
+      let join =
+        state.PhiInfos.Keys
+        |> Seq.find (fun v -> v.VData.Internals.PPoint.Address = phi)
+      let phis = state.PhiInfos[join]
+      let operands = phis[Global(32<rt>, 0x5000UL)].Values
+      let writers = operands |> Seq.map _.ProgramPoint.Address |> Seq.sort
+      Assert.AreEqual<_>([ 0x0UL; 0x13UL ], List.ofSeq writers)
 
   /// A callee may write through the address of a slot that its caller hands
   /// it, so the caller no longer knows what it stored in the bytes that the

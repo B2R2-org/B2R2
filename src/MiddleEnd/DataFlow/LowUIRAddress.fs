@@ -57,12 +57,12 @@ let initialValue (hdl: BinHandle) =
     let bias = BitVector(-(int64 hdl.Conventions.Stack.Bias), rt)
     Some(Regular rid, AddressDomain.StackAddr bias)
 
-/// Gets the kind of the variable that names the memory at the given address,
-/// if the address is a known one: a slot of the stack frame or a global
-/// variable.
-let tryGetMemoryVarKind = function
+/// Gets the kind of the variable that names what the code accesses as a value
+/// of the given type at the given address, if the address is a known one: a
+/// slot of the stack frame or a global variable.
+let tryGetMemoryVarKind rt = function
   | AddressDomain.OnStack off -> Some(StackLocal(toFrameOffset off))
-  | AddressDomain.Const addr -> Some(Global(addr.ToUInt64()))
+  | AddressDomain.Const addr -> Some(Global(rt, addr.ToUInt64()))
   | _ -> None
 
 /// Evaluates the given expression in the address domain at the given point,

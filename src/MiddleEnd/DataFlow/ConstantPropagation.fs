@@ -64,15 +64,15 @@ type ConstantPropagation(hdl, vs, ?initialValueProvider, ?entryPoint) =
   /// address of a table from its literal pool, or else the given base case.
   let loadEntryValue rt baseCase vk =
     match vk with
-    | Global addr ->
+    | Global(_, addr) ->
       LoaderOnlyMemory.tryRead hdl addr rt
       |> Option.map ConstantDomain.Const
       |> Option.defaultValue baseCase
     | _ ->
       baseCase
 
-  /// Loads a value of the given type from the given variable in memory, which
-  /// has no type of its own.
+  /// Loads a value of the given type from the given variable in memory. A stack
+  /// slot has no type of its own, unlike a global variable.
   let loadVar (state: LowUIRSparseDataFlow.State<_>) pp rt vk =
     match state.GetAbsValueOfUse(pp, vk) with
     | ConstantDomain.Const bv when bv.Length < rt ->
@@ -115,7 +115,7 @@ type ConstantPropagation(hdl, vs, ?initialValueProvider, ?entryPoint) =
       state.GetAbsValueOfUse(pp, VarKind.ofIRExpr e)
     | Load(Endian = _m; Type = rt; Addr = addr) ->
       let addrValue = state.EvaluateAddressExpr(pp, addr)
-      match LowUIRAddress.tryGetMemoryVarKind addrValue with
+      match LowUIRAddress.tryGetMemoryVarKind rt addrValue with
       | Some vk -> loadVar state pp rt vk
       | None -> evaluateExpr state pp addr |> loadThroughRegister rt
     | UnOp(Op = op; Operand = e) ->

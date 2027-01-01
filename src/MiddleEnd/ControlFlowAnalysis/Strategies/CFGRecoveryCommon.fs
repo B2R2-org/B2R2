@@ -2379,9 +2379,9 @@ module internal CFGRecoveryCommon =
     let state = ctx.CP.State
     let pp = (def: VarPoint).ProgramPoint
     match state.StmtOfBBLs.TryGetValue pp with
-    | true, (Put(Src = Load(Addr = addr)), _) ->
+    | true, (Put(Src = Load(Type = rt; Addr = addr)), _) ->
       state.EvaluateAddressExpr(pp, addr)
-      |> LowUIRAddress.tryGetMemoryVarKind
+      |> LowUIRAddress.tryGetMemoryVarKind rt
       |> Option.bind (fun slot ->
         state.TryFindReachingDef { ProgramPoint = pp; VarKind = slot })
       |> Option.exists (fun store ->

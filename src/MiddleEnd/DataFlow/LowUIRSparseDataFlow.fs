@@ -385,8 +385,8 @@ type State<'Lattice when 'Lattice: equality>
       SSA.MemVar
     | StackLocal offset ->
       SSA.StackVar(0<rt>, offset)
-    | Global addr ->
-      SSA.GlobalVar(0<rt>, addr)
+    | Global(rt, addr) ->
+      SSA.GlobalVar(rt, addr)
     | Temporary n ->
       let rt = 0<rt>
       SSA.TempVar(rt, n)
@@ -433,7 +433,7 @@ type State<'Lattice when 'Lattice: equality>
       |> SSA.ExprList
     | Load(Type = rt; Addr = addr) ->
       let addrValue = spEvaluateExpr pp addr
-      match LowUIRAddress.tryGetMemoryVarKind addrValue with
+      match LowUIRAddress.tryGetMemoryVarKind rt addrValue with
       | Some vk ->
         let ssaVar = getSSAVarFromUse pp vk
         SSA.Var ssaVar
@@ -495,7 +495,8 @@ type State<'Lattice when 'Lattice: equality>
       SSA.Def(v, e)
     | Store(Addr = addr; Value = value) ->
       let addrValue = spEvaluateExpr pp addr
-      match LowUIRAddress.tryGetMemoryVarKind addrValue with
+      let rt = Expr.typeOf value
+      match LowUIRAddress.tryGetMemoryVarKind rt addrValue with
       | Some vk ->
         let vp = { ProgramPoint = pp; VarKind = vk }
         let v = getSSAVar vp
@@ -504,7 +505,6 @@ type State<'Lattice when 'Lattice: equality>
       | None ->
         let prevMemVar = mkEmptySSAVar Memory (* empty one *)
         let newMemVar = getSSAVar { ProgramPoint = pp; VarKind = Memory }
-        let rt = Expr.typeOf value
         let e1 = translateToSSAExpr pp addr
         let e2 = translateToSSAExpr pp value
         let e = SSA.Store(prevMemVar, rt, e1, e2)
@@ -561,7 +561,7 @@ type State<'Lattice when 'Lattice: equality>
     | SSA.RegVar(_, rid, _) -> Some(Regular rid)
     | SSA.TempVar(_, n) -> Some(Temporary n)
     | SSA.StackVar(_, offset) -> Some(StackLocal offset)
-    | SSA.GlobalVar(_, addr) -> Some(Global addr)
+    | SSA.GlobalVar(rt, addr) -> Some(Global(rt, addr))
     | SSA.MemVar -> Some Memory
     | SSA.PCVar _ -> None
     |> Option.map (fun vk -> { ProgramPoint = ProgramPoint.Fake; VarKind = vk })
@@ -902,7 +902,8 @@ type State<'Lattice when 'Lattice: equality>
       match this.ClassifyDefSite(v, pp) with
       | StatementDef ->
         (* A call can define a stack slot at a statement defining another
-           variable. Treat that slot as coming from outside. *)
+           variable, and so can a store that overlaps a global variable.
+           Treat what they define as coming from outside. *)
         match translateToSSAStmt pp stmt with
         | SSA.Def(defined, _) as s when defined = var -> Some s
         | _ -> None
@@ -1220,10 +1221,11 @@ module internal AnalysisCore = begin
     | _ ->
       None
 
-  /// Gets the kind of the variable that names the memory at the address that
-  /// the given expression gives at the given point, if that is a known one.
-  let tryGetMemoryVarKind (state: State<_>) pp e =
-    LowUIRAddress.tryGetMemoryVarKind (state.EvaluateAddressExpr(pp, e))
+  /// Gets the kind of the variable that names what the code accesses as a
+  /// value of the given type at the address that the given expression gives at
+  /// the given point, if that is a known one.
+  let tryGetMemoryVarKind (state: State<_>) pp rt e =
+    LowUIRAddress.tryGetMemoryVarKind rt (state.EvaluateAddressExpr(pp, e))
 
   let tryPiEdge (g: IDiGraph<_, _>) v =
     match g.GetPredEdges v with
@@ -1413,6 +1415,24 @@ module internal AnalysisCore = begin
     else
       None
 
+  /// Evaluates what a store of the given value at one global variable leaves
+  /// in another one that it overlaps: a part of the value if the store writes
+  /// every byte of the other, or else nothing that the value alone tells.
+  let evalOverlap (state: State<_>) pp endian value (stored, kind) =
+    match stored, kind with
+    | Global(storedType, start), Global(rt, addr) ->
+      let size, width = RegType.toByteWidth storedType, RegType.toByteWidth rt
+      let skipped = addr - start
+      if skipped <= uint64 (size - width) && width <= size then
+        let low =
+          if endian = Endian.Little then int skipped
+          else size - width - int skipped
+        state.Scheme.EvalExpr(pp, AST.extract value rt (low * 8))
+      else
+        state.Scheme.EvalExpr(pp, AST.undef rt "partly written")
+    | _ ->
+      state.Lattice.Bottom
+
   let evalStatement (state: State<_>) (vp: VarPoint) stmt =
     let pp = vp.ProgramPoint
     match tryGetClobbersAt state pp, vp.VarKind with
@@ -1423,9 +1443,14 @@ module internal AnalysisCore = begin
       match stmt with
       | Put(Dst = dst; Src = src) when VarKind.ofIRExpr dst = vp.VarKind ->
         state.Scheme.EvalExpr(pp, src)
-      | Store(Addr = addr; Value = value)
-        when tryGetMemoryVarKind state pp addr = Some vp.VarKind ->
-        state.Scheme.EvalExpr(pp, value)
+      | Store(Endian = endian; Addr = addr; Value = value) ->
+        match tryGetMemoryVarKind state pp (Expr.typeOf value) addr with
+        | Some kind when kind = vp.VarKind ->
+          state.Scheme.EvalExpr(pp, value)
+        | Some kind when VarKind.overlaps kind vp.VarKind ->
+          evalOverlap state pp endian value (kind, vp.VarKind)
+        | _ ->
+          state.Lattice.Bottom
       | _ ->
         state.Lattice.Bottom
 
@@ -1565,12 +1590,32 @@ let private iterReads note memory stmt =
 let private isRead (state: State<_>) (vp: VarPoint) stmt =
   let mutable found = false
   let note kind = if kind = vp.VarKind then found <- true else ()
-  let memory addr =
+  let memory rt addr =
     match vp.VarKind with
-    | StackLocal _ | Global _ -> tryGetMemoryVarKind state vp.ProgramPoint addr
-    | _ -> None
+    | StackLocal _ | Global _ ->
+      tryGetMemoryVarKind state vp.ProgramPoint rt addr
+    | _ ->
+      None
   iterReads note memory stmt
   found
+
+/// Gets the lines of memory that the global variable of the given type at the
+/// given address lies in, each as the kind that names the whole line. Two
+/// global variables that overlap share a line.
+let private linesOf rt addr =
+  let size = 16UL
+  let last = (addr + uint64 (RegType.toByteWidth rt) - 1UL) / size
+  [| for line in addr / size .. last -> Global(128<rt>, line * size) |]
+
+/// Finds where the last of the given numbers up to the limit lies among them,
+/// which ascend, or -1 if all of them are greater.
+let private findLastUpTo limit (numbers: ResizeArray<int>) =
+  let mutable lo = 0
+  let mutable hi = numbers.Count - 1
+  while lo <= hi do
+    let mid = (lo + hi) / 2
+    if numbers[mid] <= limit then lo <- mid + 1 else hi <- mid - 1
+  hi
 
 /// Represents the def-use chains that queries build on demand, caching only
 /// the paths that the queries traverse. Even a block that forwards its sole
@@ -1614,15 +1659,17 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
   /// domain makes while it evaluates can build it.
   let regDefs = Dictionary<IVertex<LowUIRBasicBlock>, Dictionary<_, _>>()
 
-  /// Indexes, for each block, the statements that define each stack slot or
-  /// global variable, which their addresses tell.
+  /// Indexes, for each block, the statements that define each stack slot and
+  /// those that write global variables in each line of memory, which their
+  /// addresses tell.
   let memDefs = Dictionary<IVertex<LowUIRBasicBlock>, Dictionary<_, _>>()
 
-  /// Counts the blocks whose statements define each global variable.
+  /// Counts the blocks whose statements write global variables in each line.
   let globalDefiners = Dictionary<VarKind, int>()
 
-  /// Maps each global variable that no block defines to the blocks whose
-  /// lookups found so, which a block that comes to define it undoes.
+  /// Maps each line of memory with global variables that no block writes to
+  /// the blocks whose lookups found so, which a block that comes to write in
+  /// the line undoes.
   let undefinedGlobals = Dictionary<VarKind, HashSet<IVertex<_>>>()
 
   let key (v: IVertex<LowUIRBasicBlock>) kind =
@@ -1649,7 +1696,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
         | _ -> dependents[pred] <- HashSet [ v ]
       ps
 
-  /// Updates the count of the blocks that define each global variable that
+  /// Updates the count of the blocks that write in each line of memory that
   /// the given index of a block names.
   let countGlobals (idx: Dictionary<VarKind, ResizeArray<int>>) delta =
     for KeyValue(kind, _) in idx do
@@ -1677,9 +1724,12 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
       match fst stmts[i] with
       | Put(Dst = dst) when not memory ->
         add (VarKind.ofIRExpr dst) i
-      | Store(Addr = addr) when memory ->
-        tryGetMemoryVarKind state (snd stmts[i]) addr
-        |> Option.iter (fun kind -> add kind i)
+      | Store(Addr = addr; Value = value) when memory ->
+        let rt = Expr.typeOf value
+        match tryGetMemoryVarKind state (snd stmts[i]) rt addr with
+        | Some(Global(rt, addr)) -> for l in linesOf rt addr do add l i
+        | Some kind -> add kind i
+        | None -> ()
       | _ ->
         ()
     idx
@@ -1700,24 +1750,45 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
       if memory then countGlobals idx 1 else ()
       idx
 
+  /// Checks if the store at the given index overlaps the given variable.
+  let isOverlappedBy kind (stmts: StmtInfo[]) i =
+    match stmts[i] with
+    | Store(Addr = addr; Value = value), pp ->
+      tryGetMemoryVarKind state pp (Expr.typeOf value) addr
+      |> Option.exists (VarKind.overlaps kind)
+    | _ ->
+      false
+
+  /// Finds the index of the last store at or before limit that overlaps the
+  /// given global variable, or -1 if none does, as the given index of its
+  /// block tells.
+  let lastOverlapAtOrBefore (idx: Dictionary<_, _>) kind lines stmts limit =
+    let mutable found = -1
+    for line in lines do
+      match idx.TryGetValue line with
+      | true, (defs: ResizeArray<int>) ->
+        let mutable at = findLastUpTo limit defs
+        while at >= 0 && defs[at] > found do
+          if isOverlappedBy kind stmts defs[at] then found <- defs[at]
+          else at <- at - 1
+      | _ ->
+        ()
+    found
+
   /// Finds the index of the last statement of the block at or before limit
   /// that defines the given kind, or -1 if none does.
   let lastDefAtOrBefore v kind stmts limit =
-    match (defIndexOf v kind stmts).TryGetValue kind with
-    | true, (defs: ResizeArray<int>) ->
-      let mutable lo = 0
-      let mutable hi = defs.Count - 1
-      let mutable found = -1
-      while lo <= hi do
-        let mid = (lo + hi) / 2
-        if defs[mid] <= limit then
-          found <- defs[mid]
-          lo <- mid + 1
-        else
-          hi <- mid - 1
-      found
+    let idx = defIndexOf v kind stmts
+    match kind with
+    | Global(rt, addr) ->
+      lastOverlapAtOrBefore idx kind (linesOf rt addr) stmts limit
     | _ ->
-      -1
+      match idx.TryGetValue kind with
+      | true, defs ->
+        let at = findLastUpTo limit defs
+        if at >= 0 then defs[at] else -1
+      | _ ->
+        -1
 
   /// Finds the index of the last statement at or before limit that puts a
   /// value in the given register or temporary, or -1 if none does. A
@@ -1779,8 +1850,9 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
       def
 
   let tryLocal v kind =
-    match scanned.TryGetValue v with
-    | true, defs when not (VarKind.isTemporary kind) -> Map.tryFind kind defs
+    match scanned.TryGetValue v, kind with
+    | _, (Temporary _ | Global _) -> findLocal v kind
+    | (true, defs), _ -> Map.tryFind kind defs
     | _ -> findLocal v kind
 
   /// Follows the chain of provisional names to the last definition, as a
@@ -1930,31 +2002,29 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
           | _ -> ()
     finishJoins outgoing joins kind
 
-  /// Checks if no block of the given graph defines the given global
-  /// variable, as SH4 code reads its literal pools.
-  let isUndefinedGlobal (g: IDiGraph<LowUIRBasicBlock, _>) kind =
-    match kind with
-    | Global _ ->
-      if memDefs.Count <> g.VertexCount then
-        for v in g.Vertices do
-          defIndexOf v kind (state.GetStmtInfos v) |> ignore
-      else
-        ()
-      not (globalDefiners.ContainsKey kind)
-    | _ ->
-      false
+  /// Checks if no block of the given graph writes in any of the given lines of
+  /// memory, as SH4 code reads its literal pools.
+  let isNeverWritten (g: IDiGraph<LowUIRBasicBlock, _>) lines =
+    if memDefs.Count <> g.VertexCount then
+      for v in g.Vertices do
+        defIndexOf v (Array.head lines) (state.GetStmtInfos v) |> ignore
+    else
+      ()
+    not (Array.exists globalDefiners.ContainsKey lines)
 
   /// Resolves the entry of the given block, where a global variable that no
   /// block defines holds what it holds on entry, without walking the graph.
   let solve g root kind =
-    if isUndefinedGlobal g kind then
+    match kind with
+    | Global(rt, addr) when isNeverWritten g (linesOf rt addr) ->
       let id = key root kind
       recordCachedVar root id
       incoming[id] <- getFakeVarPoint kind
-      match undefinedGlobals.TryGetValue kind with
-      | true, roots -> roots.Add root |> ignore
-      | _ -> undefinedGlobals[kind] <- HashSet [ root ]
-    else
+      for line in linesOf rt addr do
+        match undefinedGlobals.TryGetValue line with
+        | true, roots -> roots.Add root |> ignore
+        | _ -> undefinedGlobals[line] <- HashSet [ root ]
+    | _ ->
       solveAux g root kind
 
   let lookup g v kind =
@@ -1987,9 +2057,45 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
       let memory = tryGetMemoryVarKind state pp
       iterReads (read pp) memory stmt
       match stmt with
-      | Put(Dst = dst) -> define pp (VarKind.ofIRExpr dst)
-      | Store(Addr = e) -> memory e |> Option.iter (define pp)
-      | _ -> ()
+      | Put(Dst = dst) ->
+        define pp (VarKind.ofIRExpr dst)
+      | Store(Addr = e; Value = value) ->
+        memory (Expr.typeOf value) e |> Option.iter (define pp)
+      | _ ->
+        ()
+
+  /// Finds the index of the statement at the given point in its block.
+  let indexOf v pp =
+    match positions.TryGetValue v with
+    | true, idx ->
+      idx[pp]
+    | _ ->
+      let idx = Dictionary<ProgramPoint, int>()
+      state.GetStmtInfos v |> Array.iteri (fun i (_, p) -> idx[p] <- i)
+      positions[v] <- idx
+      idx[pp]
+
+  /// Finds the definition of the given kind that reaches the statement at the
+  /// given point of the given block.
+  let findDefBefore g v (pp: ProgramPoint) kind =
+    let stmts = state.GetStmtInfos v
+    match scan v kind stmts (indexOf v pp - 1) pp.Address with
+    | Some def -> def
+    | None -> lookup g v kind
+
+  /// Finds the definition of the given kind that reaches the statement at the
+  /// given point, up to which a full scan of the given block has found the
+  /// given definitions. They name a store for one global variable alone.
+  let findScannedDef g v (temps: Dictionary<_, _>) defs pp kind =
+    match temps.TryGetValue kind, kind with
+    | (true, def), _ ->
+      def
+    | _, Global _ ->
+      findDefBefore g v pp kind
+    | _ ->
+      match Map.tryFind kind defs with
+      | Some def -> def
+      | None -> readEntry g v kind
 
   /// Walks a block once when a client requests complete maps. Only reads
   /// preceding a local definition need the backward search.
@@ -2008,14 +2114,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     let read pp kind =
       everUsed.Add kind |> ignore
       let site = { ProgramPoint = pp; VarKind = kind }
-      let def =
-        match temps.TryGetValue kind with
-        | true, def ->
-          def
-        | _ ->
-          match Map.tryFind kind defs with
-          | Some def -> def
-          | None -> readEntry g v kind
+      let def = findScannedDef g v temps defs pp kind
       state.MutableUseDefMap[site] <- def
       updateDefUseChain state site def
     match state.PiInfos.TryGetValue v with
@@ -2035,6 +2134,14 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     | None ->
       ()
     scanned[v] <- defs
+
+  /// Adds the definitions of the given global variable to those that the full
+  /// scans found, which note each store for the variable that it names alone,
+  /// not for the others that it overlaps.
+  let addOverlaps (g: IDiGraph<_, _>) kind =
+    for v in g.Vertices do
+      findLocal v kind
+      |> Option.iter (fun def -> scanned[v] <- Map.add kind def scanned[v])
 
   /// Collects only changes to inherited names. A temporary follows the
   /// edges of its instruction, so the point query resolves it.
@@ -2146,18 +2253,11 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
         let site = key v kind
         for def in operands.Values do updateDefUseChain state site def
     for v in g.Vertices do scanBlock g v
+    for kind in everUsed do
+      match kind with
+      | Global _ -> addOverlaps g kind
+      | _ -> ()
     if state.NeedsBlockMaps then buildBlockMaps g else ()
-
-  /// Finds the index of the statement at the given point in its block.
-  let indexOf v pp =
-    match positions.TryGetValue v with
-    | true, idx ->
-      idx[pp]
-    | _ ->
-      let idx = Dictionary<ProgramPoint, int>()
-      state.GetStmtInfos v |> Array.iteri (fun i (_, p) -> idx[p] <- i)
-      positions[v] <- idx
-      idx[pp]
 
   let resolve g v stmt (site: VarPoint) =
     let pp, kind = site.ProgramPoint, site.VarKind
@@ -2179,12 +2279,7 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
         cache[site] <- def
         true, def
       | _ when isRead state site stmt ->
-        let stmts = state.GetStmtInfos v
-        let index = indexOf v pp
-        let def =
-          match scan v kind stmts (index - 1) pp.Address with
-          | Some def -> def
-          | None -> lookup g v kind
+        let def = findDefBefore g v pp kind
         cache[site] <- def
         true, def
       | _ ->
@@ -2273,13 +2368,13 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
       | _ ->
         ()
 
-  /// Finds the blocks whose lookups found nowhere a global variable that
-  /// one of the given blocks, which have changed, now defines.
+  /// Finds the blocks whose lookups found no block that writes in a line of
+  /// memory in which one of the given blocks, which have changed, now does.
   let collectNewlyDefinedGlobals (g: IDiGraph<_, _>) (affected: seq<_>) =
     let roots = ResizeArray()
     for v in affected do
       if g.Contains v && undefinedGlobals.Count > 0 then
-        let idx = defIndexOf v (Global 0UL) (state.GetStmtInfos v)
+        let idx = defIndexOf v (Global(8<rt>, 0UL)) (state.GetStmtInfos v)
         for KeyValue(kind, _) in idx do
           match undefinedGlobals.TryGetValue kind with
           | true, vs ->
@@ -2343,7 +2438,13 @@ type private DemandChains<'L when 'L: equality>(state: State<'L>) =
     let def = read g v kind
     (* A first query can introduce a phi into previously exposed maps. *)
     let ready = state.NeedsBlockMaps && scanned.Count = g.VertexCount
-    if ready && everUsed.Add kind then buildBlockMaps g else ()
+    if ready && everUsed.Add kind then
+      match kind with
+      | Global _ -> addOverlaps g kind
+      | _ -> ()
+      buildBlockMaps g
+    else
+      ()
     def
 
   member _.Update(g: IDiGraph<_, CFGEdgeKind>) =

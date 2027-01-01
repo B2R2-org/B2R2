@@ -153,8 +153,7 @@ type State<'L, 'ExeCtx
       | StackLocal offset ->
         let rt = 0<rt>
         SSA.StackVar(rt, offset)
-      | Global addr ->
-        let rt = 0<rt>
+      | Global(rt, addr) ->
         SSA.GlobalVar(rt, addr)
       | Temporary n ->
         let rt = 0<rt>
@@ -242,7 +241,7 @@ type State<'L, 'ExeCtx
       SSA.Ite(sexpr1, rt, sexpr2, sexpr3)
     | Load(Type = rt; Addr = e) ->
       let spp = { ProgramPoint = pp; ExecutionContext = exeCtx }
-      match spEvaluateExpr spp e |> LowUIRAddress.tryGetMemoryVarKind with
+      match spEvaluateExpr spp e |> LowUIRAddress.tryGetMemoryVarKind rt with
       | Some varKind ->
         let useSvp = { SensitiveProgramPoint = spp; VarKind = varKind }
         convertUseToReachingDefSSAExpr useSvp exeCtx varKind
@@ -279,14 +278,14 @@ type State<'L, 'ExeCtx
     | Store(Addr = dstExpr; Value = srcExpr) ->
       let spp = { ProgramPoint = pp; ExecutionContext = exeCtx }
       let addrValue = spEvaluateExpr spp dstExpr
-      match LowUIRAddress.tryGetMemoryVarKind addrValue with
+      let rt = Expr.typeOf srcExpr
+      match LowUIRAddress.tryGetMemoryVarKind rt addrValue with
       | Some varKind ->
         let svp = { SensitiveProgramPoint = spp; VarKind = varKind }
         let var = getSSAVarFromDefSvp svp
         let srcExpr = computeSSAExpr pp exeCtx srcExpr
         SSA.Def(var, srcExpr)
       | _ ->
-        let rt = Expr.typeOf srcExpr
         let dstExpr = computeSSAExpr pp exeCtx dstExpr
         let srcExpr = computeSSAExpr pp exeCtx srcExpr
         let fakeInMemoryVar = { SSA.Kind = SSA.MemVar; SSA.Identifier = -1 }
@@ -636,11 +635,12 @@ module internal AnalysisCore = begin
       state.InvalidateVertex v
     state.ClearRemovalVertices()
 
-  /// Gets the kind of the variable that names the memory at the address that
-  /// the given expression gives at the given point, if that is a known one.
-  let tryGetMemoryVarKind state pp e =
+  /// Gets the kind of the variable that names what the code accesses as a
+  /// value of the given type at the address that the given expression gives at
+  /// the given point, if that is a known one.
+  let tryGetMemoryVarKind state pp rt e =
     (state: ISubState<_, _>).EvalExpr(pp, e)
-    |> LowUIRAddress.tryGetMemoryVarKind
+    |> LowUIRAddress.tryGetMemoryVarKind rt
 
   /// Removes all the old chains of the given use.
   let removeOldChains (state: State<_, _>) useId =
@@ -773,7 +773,8 @@ module internal AnalysisCore = begin
         let spp = { ProgramPoint = pp; ExecutionContext = exeCtx }
         updateWithExpr state outDefs spp addr
         updateWithExpr state outDefs spp value
-        match tryGetMemoryVarKind state.StackPointerSubState spp addr with
+        let rt = Expr.typeOf value
+        match tryGetMemoryVarKind state.StackPointerSubState spp rt addr with
         | Some varKind ->
           let spp = { ProgramPoint = pp; ExecutionContext = exeCtx }
           let svp = { SensitiveProgramPoint = spp; VarKind = varKind }
@@ -968,7 +969,8 @@ module internal AnalysisCore = begin
       updateAbsValue subState defUseMap svp prev curr
     | Store(Addr = addr; Value = value) ->
       let spp = { ProgramPoint = pp; ExecutionContext = exeCtx }
-      match tryGetMemoryVarKind state.StackPointerSubState spp addr with
+      let rt = Expr.typeOf value
+      match tryGetMemoryVarKind state.StackPointerSubState spp rt addr with
       | Some varKind ->
         let svp = { SensitiveProgramPoint = spp; VarKind = varKind }
         let subState = state.DomainSubState

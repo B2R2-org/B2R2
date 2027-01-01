@@ -63,9 +63,9 @@ type UntouchedValueAnalysis(hdl: BinHandle, vs, ?entryPoint) =
     match e with
     | Var _ | TempVar _ ->
       state.GetAbsValueOfUse(pp, VarKind.ofIRExpr e)
-    | Load(Addr = addr) ->
+    | Load(Type = rt; Addr = addr) ->
       let addrValue = state.EvaluateAddressExpr(pp, addr)
-      match LowUIRAddress.tryGetMemoryVarKind addrValue with
+      match LowUIRAddress.tryGetMemoryVarKind rt addrValue with
       | Some vk -> state.GetAbsValueOfUse(pp, vk)
       | None -> UntouchedValueDomain.Touched
     | Extract(Operand = e)

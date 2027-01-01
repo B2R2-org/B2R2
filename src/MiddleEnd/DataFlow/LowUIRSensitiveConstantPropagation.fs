@@ -79,7 +79,7 @@ type LowUIRSensitiveConstantPropagation<'ExeCtx when 'ExeCtx: comparison>
       evaluateVarPoint state spp (VarKind.ofIRExpr e)
     | Load(Endian = _m; Type = rt; Addr = addr) ->
       let addrValue = state.StackPointerSubState.EvalExpr(spp, addr)
-      match LowUIRAddress.tryGetMemoryVarKind addrValue, addrValue with
+      match LowUIRAddress.tryGetMemoryVarKind rt addrValue, addrValue with
       | Some vk, _ -> loadVar state spp rt vk
       | None, AddressDomain.Undef -> ConstantDomain.Undef
       | None, _ -> ConstantDomain.NotAConst

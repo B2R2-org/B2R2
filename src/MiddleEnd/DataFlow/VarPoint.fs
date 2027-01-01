@@ -52,9 +52,10 @@ and VarKind =
   /// Stack local variable at a specific offset from where the stack pointer
   /// points on entry.
   | StackLocal of int
-  /// Global variable at the given address, which the code reaches through a
-  /// constant address.
-  | Global of Addr
+  /// Global variable of the given type at the given address, which the code
+  /// reaches through a constant address. Accesses of two widths at one address
+  /// name two variables that overlap, as do those at addresses too close.
+  | Global of RegType * Addr
 
 /// Provides utility functions for VarKind.
 module VarKind =
@@ -104,7 +105,7 @@ module VarKind =
     | SSA.RegVar(_, rid, _) -> ofRegister rid
     | SSA.TempVar(_, n) -> ofTemporary n
     | SSA.StackVar(_, offset) -> StackLocal offset
-    | SSA.GlobalVar(_, addr) -> Global addr
+    | SSA.GlobalVar(rt, addr) -> Global(rt, addr)
     | _ -> Terminator.impossible ()
 
   /// Returns true if the given VarKind is a temporary variable.
@@ -113,9 +114,18 @@ module VarKind =
     | Temporary _ -> true
     | _ -> false
 
+  /// Checks if the given variables are global ones that share any byte.
+  let overlaps kind1 kind2 =
+    match kind1, kind2 with
+    | Global(rt1, addr1), Global(rt2, addr2) ->
+      addr1 - addr2 < uint64 (RegType.toByteWidth rt2)
+      || addr2 - addr1 < uint64 (RegType.toByteWidth rt1)
+    | _ ->
+      false
+
   /// Walks the given expression and hands the kind of every variable it reads
   /// to `onVarRead`. A load reads a variable in memory too whenever
-  /// `tryMemoryVarKind` can name the memory at its address.
+  /// `tryMemoryVarKind` can name what it reads, of its type, at its address.
   let rec iterUses onVarRead tryMemoryVarKind (e: LowUIR.Expr) =
     match e with
     | LowUIR.Var(RegisterID = rid) ->
@@ -124,9 +134,9 @@ module VarKind =
       onVarRead (ofTemporary n)
     | LowUIR.ExprList(Elements = exprs) ->
       for e in exprs do iterUses onVarRead tryMemoryVarKind e
-    | LowUIR.Load(Addr = addr) ->
+    | LowUIR.Load(Type = rt; Addr = addr) ->
       iterUses onVarRead tryMemoryVarKind addr
-      match tryMemoryVarKind addr with
+      match tryMemoryVarKind rt addr with
       | Some vk -> onVarRead vk
       | None -> ()
     | LowUIR.UnOp(Operand = e)

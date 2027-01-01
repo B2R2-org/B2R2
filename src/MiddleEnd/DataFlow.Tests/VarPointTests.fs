@@ -37,7 +37,7 @@ type VarPointTests() =
 
   let readKinds e =
     let kinds = ResizeArray()
-    VarKind.iterUses kinds.Add (fun _ -> None) e
+    VarKind.iterUses kinds.Add (fun _ _ -> None) e
     kinds
 
   (* The data flow keeps the kind of every variable that a statement reads or

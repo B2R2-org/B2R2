@@ -1063,8 +1063,7 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
     match findConst v, v.Kind with
     | ConstantDomain.Const _ as c, _ ->
       c
-    | c, GlobalVar(_, addr) when v.Identifier = 0 ->
-      let rt = WordSize.toRegType (hdl: BinHandle).File.ISA.WordSize
+    | c, GlobalVar(rt, addr) when v.Identifier = 0 ->
       LoaderOnlyMemory.tryRead hdl addr rt
       |> Option.map ConstantDomain.Const
       |> Option.defaultValue c
@@ -1209,8 +1208,7 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
   /// Finds the definition of the given variable as the given function finds
   /// it, except that a value that the code reads from a literal pool defines
   /// it as the constant that the data flow gives it, which the definition
-  /// leaves unknown, as memory in the data flow has no width to read the
-  /// binary by. What a literal pool holds is the same on every path.
+  /// leaves unknown. What a literal pool holds is the same on every path.
   let findDefOrLiteral hdl findConst findDef (v: Variable) =
     match findDef v with
     | Some(Def(_, e)) as def when readsLiteral hdl e ->

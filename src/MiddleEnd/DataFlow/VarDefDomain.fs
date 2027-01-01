@@ -24,6 +24,8 @@
 
 namespace B2R2.MiddleEnd.DataFlow
 
+open B2R2
+
 /// Defines the variable definition domain and its operations for variable
 /// definition analysis.
 [<RequireQualifiedAccess>]
@@ -43,10 +45,10 @@ module VarDefDomain =
     | Some pps -> pps
 
   /// Gets the kind of the variable that names the memory cell at the given
-  /// address, or all the memory if the address is not known.
+  /// address, which is a byte, or all the memory if the address is not known.
   let private memoryAt addr =
     match addr with
-    | Some addr -> Global addr
+    | Some addr -> Global(8<rt>, addr)
     | None -> Memory
 
   /// Returns the definitions that reach the memory cell at the given address.
