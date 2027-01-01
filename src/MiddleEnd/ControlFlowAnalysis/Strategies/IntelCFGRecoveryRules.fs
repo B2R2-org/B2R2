@@ -266,6 +266,11 @@ module private IntelCFGRecoveryRules =
 type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
+  override _.TracksGlobalPointers ctx =
+    let hdl = ctx.BinHandle
+    hdl.File.Format = FileFormat.ELFBinary
+    && IntelFunctionIdentification.IsNeededFor hdl
+
   override _.JudgeTailCall(ctx, jmpAddr, target) =
     match base.JudgeTailCall(ctx, jmpAddr, target) with
     | NotTailCall | EntersFragment

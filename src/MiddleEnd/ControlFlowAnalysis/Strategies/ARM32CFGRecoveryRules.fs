@@ -423,6 +423,8 @@ module private ARM32CFGRecoveryRules =
 type internal ARM32CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
+  override _.TracksGlobalPointers _ = true
+
   override _.ToCalleeAddr(ctx, target) = toCalleeAddr ctx target
 
   override _.TryJudgeIndirectReturn(ctx, caller) =

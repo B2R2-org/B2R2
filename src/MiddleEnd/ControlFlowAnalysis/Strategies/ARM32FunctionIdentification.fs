@@ -772,6 +772,7 @@ type ARM32FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       |> Seq.collect (prove calledArgs)
       |> Seq.append (proveByTailCalls evidence recovered)
       |> Seq.append (findNextStarts evidence recovered)
+      |> Seq.append (PointedCalls.findFunctions hdl recovered).Entries
       |> Seq.filter isCodePointer
       |> Seq.distinct
       |> Seq.toArray

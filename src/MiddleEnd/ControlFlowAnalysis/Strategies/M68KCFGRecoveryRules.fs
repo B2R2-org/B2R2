@@ -112,6 +112,8 @@ type internal M68KCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   override _.TryResolveIndirectCallee(ctx, caller) =
     tryFindPutCallee ctx caller
 
+  override _.TracksGlobalPointers _ = true
+
   override _.EndsJumpTableBefore(ctx, jmptbl, idx) =
     let size = uint64 jmptbl.EntrySize
     let isPast = Option.exists (fun n -> idx >= n)

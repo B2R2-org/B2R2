@@ -45,7 +45,8 @@ open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies.FunctionIdentificationCommon
 /// the code alone tells, so that the recovery knows every such function
 /// before it starts, as it bounds a table by the next function. The same goes
 /// for an address that recovered code takes as a constant, as code does that
-/// passes a callback or stores a function pointer, and for where a recovered
+/// passes a callback or stores a function pointer, unless recovered code calls
+/// through the variable that holds the pointer, and for where a recovered
 /// function jumps past the next function or before its own entry, as it calls
 /// another as its tail, which the identification finds in what the recovery
 /// builds, along with where code resumes past a recovered function, as GCC
@@ -308,7 +309,11 @@ type M68KFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
       let led =
         Array.append taken (findTailCallTargets internals)
         |> Array.filter (fun addr -> isCodePointer addr && showsEntry addr)
-      Array.append led (findNextStarts internals |> Array.filter isCodePointer)
+      Array.concat
+        [ led
+          findNextStarts internals |> Array.filter isCodePointer
+          (PointedCalls.findFunctions hdl internals).Entries
+          |> Array.filter isCodePointer ]
       |> Array.distinct
 
   /// Reads the addresses that the code of a function takes, which a round

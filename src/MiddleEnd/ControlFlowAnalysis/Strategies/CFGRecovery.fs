@@ -269,6 +269,7 @@ type CFGRecovery<'FnCtx, 'GlCtx
       ctx.ForgetsWrittenSlots <- rules.ForgetsWrittenSlots ctx
       ctx.TracksPointerWrites <- rules.TracksPointerWrites ctx
       ctx.FoldsIndexOffsetIntoLoad <- rules.FoldsIndexOffsetIntoLoad ctx
+      ctx.TracksGlobalPointers <- rules.TracksGlobalPointers ctx
 
     member _.OnFinish ctx = onFinish ctx this (rulesOf ctx) postAnalysis
 

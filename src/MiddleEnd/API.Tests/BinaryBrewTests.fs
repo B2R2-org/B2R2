@@ -305,6 +305,18 @@ type BinaryBrewTests() =
     patch 0x103c ("e9f5ffffff" + String.replicate 16 "90") (* clamp *)
     BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
 
+  /// Recovers the given code laid at the entry point of elf_x64_eh_frame,
+  /// 0x1100, once no frame tells of its code, and .bss takes 0x20 bytes from
+  /// 0x4020 on.
+  let recoverFramelessOnX64 (code: string list) =
+    let bytes = readZippedBinary "elf_x64_eh_frame"
+    Array.fill bytes 0x1100 0x1a6 0xccuy (* the whole of .text *)
+    (ByteArray.ofHexString (String.concat "" code)).CopyTo(bytes, 0x1100)
+    Array.fill bytes 0x2050 0xf4 0uy (* the whole of .eh_frame *)
+    bytes[0x180] <- 0xe0uy (* the size of the segment in memory *)
+    bytes[0x3fd8] <- 0x20uy (* the size of .bss *)
+    brewUncovered (BinHandle.LoadFileBytes(bytes, ISA "x64"))
+
   /// Wraps the default strategy, letting a test take over how it orders and
   /// handles each action and how it makes and resets its contexts.
   let wrapStrategyWith judge onAction (contexts: IContextProvidable<_, _>) =
@@ -4121,3 +4133,33 @@ type BinaryBrewTests() =
       |> Array.collect cfg.GetPredEdges
       |> Array.map _.Label
     CollectionAssert.AreEqual([| ExceptionFallThroughEdge |], kinds)
+
+  (* f stores the address of x in the variable at 0x4030 and calls through the
+     variable later. Only that tells of x, as g runs on into it, as a function
+     does past a call that the recovery has yet to find never to return. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A pointer that x64 code calls through is a function``() =
+    let entriesWith call =
+      let fns =
+        recoverFramelessOnX64
+          [ "e830000000" (* main: call f *)
+            "e826000000" (* call g *)
+            "c3" (* ret *)
+            String.replicate 37 "90" (* nops *)
+            "31f6" (* 0x1130: g: xor esi, esi *)
+            "31c0" (* 0x1132: x: xor eax, eax *)
+            "c3" (* ret *)
+            "488d05f6ffffff" (* 0x1135: f: lea rax, [x] *)
+            "488905ed2e0000" (* mov [0x4030], rax *)
+            "31ff" (* xor edi, edi *)
+            call (* 0x1145 *)
+            "c3" (* ret *) ]
+      Seq.toArray fns.Addresses
+    let callSlot = "ff15e52e0000" (* call [0x4030] *)
+    let callUnlessNull = (* mov rax, [0x4030]; test rax, rax; je; call rax *)
+      "488b05e42e0000" + "4885c0" + "7402" + "ffd0"
+    let nop6 = "660f1f440000"
+    CollectionAssert.Contains(entriesWith callSlot, 0x1132UL)
+    CollectionAssert.Contains(entriesWith callUnlessNull, 0x1132UL)
+    CollectionAssert.DoesNotContain(entriesWith nop6, 0x1132UL)

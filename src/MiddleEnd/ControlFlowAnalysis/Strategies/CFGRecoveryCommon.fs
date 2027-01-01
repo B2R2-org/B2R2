@@ -1373,6 +1373,10 @@ module internal CFGRecoveryCommon =
   /// the one callee of the call, whichever instruction set the call goes to.
   let connectIndirectCallEdge ctx sretAnalysis cfgRec rules callsiteAddr =
     let caller = getCallerVertex ctx callsiteAddr
+    if ctx.TracksGlobalPointers then
+      ctx.NotesToUpdate.IndirectCalls.Add callsiteAddr |> ignore
+    else
+      ()
     let callIns = caller.VData.Internals.LastInstruction
     let summarizer = (cfgRec: ICFGRecovery<_, _>).Summarizer
     let abs =
@@ -3066,6 +3070,16 @@ module internal CFGRecoveryCommon =
     else
       ()
 
+  /// Notes what the function of the given context does to the global variables
+  /// that may hold pointers to code, if the recovery tracks that.
+  let noteGlobalPointers (ctx: CFGBuildingContext<_, _>) =
+    if ctx.TracksGlobalPointers && not ctx.IsFragmentUnit then
+      match GlobalPointers.collect ctx with
+      | [||] when Array.isEmpty ctx.GlobalPointerUses -> ()
+      | uses -> ctx.NotesToUpdate.GlobalPointerUses <- uses
+    else
+      ()
+
   /// Finishes building the function, or builds it again, as it does when it
   /// holds code, or left out code, past where a function that came to light
   /// in between starts, before anything that the code tells outlives it.
@@ -3080,7 +3094,8 @@ module internal CFGRecoveryCommon =
     else
       checkOverlap ctx cfgRec rules postAnalysis (fun next ->
         measureCode ctx rules next
-        noteWhatPromotionReads ctx)
+        noteWhatPromotionReads ctx
+        noteGlobalPointers ctx)
 
   let onCyclicDependency (deps: (Addr * ICFGBuildable<_, _>)[]) =
     let sorted = deps |> Array.sortBy fst

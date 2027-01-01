@@ -120,6 +120,8 @@ type internal KnownEntryRules<'FnCtx, 'GlCtx>(archRules) =
 
     member _.FoldsIndexOffsetIntoLoad ctx = rules.FoldsIndexOffsetIntoLoad ctx
 
+    member _.TracksGlobalPointers _ = false
+
     member _.RequiresRebuild ctx = rules.RequiresRebuild ctx
 
     member _.FindFunctionsMissingTailCalls _ = [||]

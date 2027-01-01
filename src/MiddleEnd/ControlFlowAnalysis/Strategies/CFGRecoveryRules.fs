@@ -267,6 +267,11 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   abstract FoldsIndexOffsetIntoLoad:
     CFGBuildingContext<'FnCtx, 'GlCtx> -> bool
 
+  /// Checks if the recovery notes what the function of the given context does
+  /// to the global variables that may hold pointers to code.
+  abstract TracksGlobalPointers:
+    CFGBuildingContext<'FnCtx, 'GlCtx> -> bool
+
   /// Checks if the function that the given context has built needs building
   /// again.
   abstract RequiresRebuild: CFGBuildingContext<'FnCtx, 'GlCtx> -> bool
@@ -367,6 +372,8 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   /// zero.
   default _.FoldsIndexOffsetIntoLoad _ = false
 
+  default _.TracksGlobalPointers _ = false
+
   /// Finds nothing in a built function that calls for building it again.
   default _.RequiresRebuild _ = false
 
@@ -440,6 +447,8 @@ type internal CFGRecoveryRules<'FnCtx, 'GlCtx>() =
 
     member this.FoldsIndexOffsetIntoLoad ctx =
       this.FoldsIndexOffsetIntoLoad ctx
+
+    member this.TracksGlobalPointers ctx = this.TracksGlobalPointers ctx
 
     member this.RequiresRebuild ctx = this.RequiresRebuild ctx
 

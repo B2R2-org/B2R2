@@ -736,6 +736,13 @@ type State<'Lattice when 'Lattice: equality>
   /// write it with no pointer from its caller.
   member val TracksCallClobbers = true with get, set
 
+  /// Tells whether every callee gives back the registers that the calling
+  /// convention has it preserve, where its summary does not tell what it leaves
+  /// in them. The summary of a function that the recovery has yet to end where
+  /// it ends, as at a call that turns out never to return, may tell so. It does
+  /// not hold unless a client turns it on.
+  member val TrustsConvention = false with get, set
+
   /// Maps an SSA variable to its corresponding variable point.
   member _.SSAVarToVp
     with get() = (tables ()).SSAVarToVp :> IReadOnlyDictionary<_, _>
@@ -1386,11 +1393,37 @@ module internal AnalysisCore = begin
     | _ ->
       AddressDomain.hold value
 
+  let isStackPointer (hdl: BinHandle) rid =
+    hdl.RegisterFactory.IsStackPointer rid
+
+  /// Finds where the stack pointer points past the call at the given point, as
+  /// the calling convention tells, if the state trusts it: where it pointed
+  /// before, but for the return address that the callee pops.
+  let tryRestoreStackPointer (state: State<_>) (pp: ProgramPoint) = function
+    | Regular rid as kind when state.TrustsConvention
+                            && pp.HasCallSite
+                            && isStackPointer state.BinHandle rid ->
+      let hdl = state.BinHandle
+      let _, v = state.StmtOfBBLs[pp]
+      let popped =
+        match hdl.Conventions.Calling.ReturnAddressLocation with
+        | OnStack -> WordSize.toByteWidth hdl.ISA.WordSize
+        | InRegister _ -> 0
+      let popped = BitVector(popped, hdl.RegisterFactory.GetRegType rid)
+      state.TryGetIncomingDef(v, kind)
+      |> Option.map (fun def ->
+        AddressDomain.add (state.ReadAddress def) (AddressDomain.Const popped))
+    | _ ->
+      None
+
   let evalAddressStatement (state: State<_>) (vp: VarPoint) stmt =
     let pp = vp.ProgramPoint
     match stmt with
     | Put(Dst = dst; Src = src) when VarKind.ofIRExpr dst = vp.VarKind ->
-      let value = state.EvaluateAddressExpr(pp, src)
+      let value =
+        match src, tryRestoreStackPointer state pp vp.VarKind with
+        | Undefined _, Some value -> value
+        | _ -> state.EvaluateAddressExpr(pp, src)
       match vp.VarKind with
       | Regular _ when src = dst ->
         (* A self-copy preserves even the zero register of RISC-V. *)
@@ -1438,6 +1471,20 @@ module internal AnalysisCore = begin
     | _ ->
       state.Lattice.Bottom
 
+  /// Finds the definition that reaches the call at the given point of the
+  /// register that the callee preserves, if the state trusts that it does.
+  let tryFindPreserved (state: State<_>) (pp: ProgramPoint) = function
+    | Regular rid as kind when state.TrustsConvention && pp.HasCallSite ->
+      let hdl = state.BinHandle
+      if hdl.Conventions.Calling.IsCalleeSaved rid
+         && not (isStackPointer hdl rid) then
+        let _, v = state.StmtOfBBLs[pp]
+        state.TryGetIncomingDef(v, kind)
+      else
+        None
+    | _ ->
+      None
+
   let evalStatement (state: State<_>) (vp: VarPoint) stmt =
     let pp = vp.ProgramPoint
     match tryGetClobbersAt state pp, vp.VarKind with
@@ -1449,7 +1496,9 @@ module internal AnalysisCore = begin
     | _ ->
       match stmt with
       | Put(Dst = dst; Src = src) when VarKind.ofIRExpr dst = vp.VarKind ->
-        state.Scheme.EvalExpr(pp, src)
+        match src, tryFindPreserved state pp vp.VarKind with
+        | Undefined _, Some def -> state.GetAbsValue def
+        | _ -> state.Scheme.EvalExpr(pp, src)
       | Store(Endian = endian; Addr = addr; Value = value) ->
         match tryGetMemoryVarKind state pp (Expr.typeOf value) addr with
         | Some kind when kind = vp.VarKind ->
