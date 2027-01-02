@@ -142,6 +142,17 @@ type ELFBinFile(path, bytes: byte[], baseAddrOpt, rfOpt) =
       |> Array.iteri (fun i addr -> positions.TryAdd(addr, i) |> ignore)
       positions
 
+  /// Holds where the first FDE after each CIE begins. Which FDE comes before it
+  /// tells nothing, as a linker may gather the FDEs of each CIE.
+  let firstFDEStarts =
+    lazy
+      let starts = HashSet<Addr>()
+      for cfi in exn.Value.ExceptionFrame do
+        match Seq.tryHead cfi.FDEs with
+        | Some fde -> starts.Add fde.PCBegin |> ignore
+        | None -> ()
+      starts
+
   /// Checks if the FDE that begins at the given address comes right after one
   /// that begins above it, as that of a part comes right after that of the
   /// function that the compiler split it off.
@@ -849,6 +860,27 @@ type ELFBinFile(path, bytes: byte[], baseAddrOpt, rfOpt) =
     match findCoveringFDE sortedFDEs.Value addr with
     | Some(_, fde) -> fde.StartsMidFrame
     | None -> false
+
+  /// Checks if the given target lies within a fragment, as IsWithinFragment
+  /// tells, that a compiler may have split off the function running at the
+  /// given address. GCC emits the FDE of a fragment right after that of its
+  /// function, so a fragment whose FDE comes after that of another function
+  /// belongs to that one. lld gathers the FDEs that share a CIE instead, such
+  /// as those of fragments, which then tell nothing of their functions.
+  member _.MayBeWithinFragmentOf(addr: Addr, target: Addr) =
+    let fdes = sortedFDEs.Value
+    let isFragmentOfAnother fnStart partStart =
+      let before = fdeStarts.Value[fdePositions.Value[partStart] - 1]
+      before <> fnStart
+      && match findCoveringFDE fdes before with
+         | Some(_, other) -> not other.StartsMidFrame
+         | None -> false
+    match findCoveringFDE fdes addr, findCoveringFDE fdes target with
+    | Some(_, fde), Some(_, part) when part.StartsMidFrame ->
+      firstFDEStarts.Value.Contains part.PCBegin
+      || not (isFragmentOfAnother fde.PCBegin part.PCBegin)
+    | _ ->
+      false
 
   /// Checks if the given target lies in a part that a compiler split off the
   /// function running at the given address, such as a GCC cold part, telling it

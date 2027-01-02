@@ -451,6 +451,63 @@ type TaskSchedulerTests() =
       |> Array.sort
     CollectionAssert.AreEqual([| 0x34UL, 3; 0x40UL, 2 |], tables)
 
+  (* The code of f folds the smallest index, four, into the address that it
+     reads its table at, sixteen bytes before the table that its entries count
+     from, so the address lies in what is laid out before the table: a string,
+     an entry that leads to h, the function past f, and one that leads amid h.
+     The table of f starts at its first case all the same, whether f checks no
+     range or checks only that the index is not too large. *)
+  [<DataRow("9090909090")>] (* nop *)
+  [<DataRow("83ff057711")>] (* cmp edi, 5; ja 0x16 *)
+  [<TestMethod>]
+  member _.``A folded table starts past other data``(check) =
+    let bytes = readZippedBinary "elf_x64_exec"
+    let code =
+      [ check (* f: *)
+        "488d1524000000" (* lea rdx, [rip + 0x24], the table of f *)
+        "486344baf0" (* movsxd rax, dword ptr [rdx + rdi*4 - 16] *)
+        "4801d0" (* add rax, rdx *)
+        "ffe0" (* jmp rax *)
+        "c3" (* 0x16: ret *)
+        "c3" (* 0x17: ret *)
+        "31c0" (* 0x18: h: xor eax, eax *)
+        "c3" (* 0x1a: ret *)
+        "0f1f4000" (* nop *)
+        "90" (* nop *)
+        "666f6c6465642100" (* 0x20: "folded!" *)
+        "e8ffffff" (* 0x28: h *)
+        "eaffffff" (* 0x2c: 0x1a, amid h *)
+        "e6ffffffe7ffffff" (* 0x30: the table of f *)
+        "00000000" ]
+    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x1050)
+    let hdl = BinHandle.LoadFileBytes(bytes, ISA "x64")
+    let tables =
+      recoverFrom ignore None [| 0x401050UL; 0x401068UL |] hdl
+      |> Array.collect _.JumpTables
+      |> Array.map (fun tbl -> tbl.TableAddress - 0x401050UL, tbl.NumEntries)
+    CollectionAssert.AreEqual([| 0x30UL, 2 |], tables)
+
+  (* f jumps through a table of functions, whose first two slots hold null, and
+     code of f happens to follow in the third. The slots hold addresses, so they
+     do not tell that the table starts past them, as they would for a switch. *)
+  [<TestMethod>]
+  member _.``A table of functions that starts with null is left alone``() =
+    let bytes = readZippedBinary "elf_x64_exec"
+    let code =
+      [ "ff24fd60104000" (* f: jmp qword ptr [rdi*8 + 0x401060] *)
+        "c3" (* 0x7: ret *)
+        "0f1f840000000000" (* nop *)
+        "0000000000000000" (* 0x10: null *)
+        "0000000000000000" (* 0x18: null *)
+        "5710400000000000" (* 0x20: 0x401057, the ret *)
+        "0000000000000000" ]
+    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x1050)
+    let hdl = BinHandle.LoadFileBytes(bytes, ISA "x64")
+    let tables =
+      recoverFrom ignore None [| 0x401050UL |] hdl
+      |> Array.collect _.JumpTables
+    Assert.AreEqual<int>(0, tables.Length)
+
   (* f and g jump through a table of functions that holds g itself. g finds its
      own entry there, which ends the table no more than those of the others do,
      neither for g nor for f, whichever of them builds first. *)

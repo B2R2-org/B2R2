@@ -1570,57 +1570,112 @@ module internal CFGRecoveryCommon =
     tryReadFilledTarget ctx rules jmptbl idx
     |> Option.exists (mayHoldCase ctx next jmptbl)
 
-  /// Checks if the entry at the given index of the given table sends the jump
-  /// to code that the function of the given context, which the given address
-  /// bounds, holds no case in, as mayHoldCase tells, or as the entry is empty,
-  /// whichever function it is of.
-  let leadsElsewhere ctx (rules: ICFGRecoveryRules<_, _>) next jmptbl idx =
-    let hdl = (ctx: CFGBuildingContext<_, _>).BinHandle
-    match JmpTableInfo.tryReadTarget hdl jmptbl idx with
-    | Some target ->
-      isExecutableAddr ctx target
-      && (rules.IsEmptyJumpTableEntry(ctx, jmptbl, target)
-          || not (mayHoldCase ctx next jmptbl target))
-    | None ->
-      false
+  /// Checks if the given target of the given table is a case that the table of
+  /// the function of the given context may start with: it lies in code within
+  /// the range of the function, past its entry, which a table of functions may
+  /// hold, and is no empty entry.
+  let isFirstCase ctx (rules: ICFGRecoveryRules<_, _>) jmptbl target =
+    target <> (ctx: CFGBuildingContext<_, _>).FunctionAddress
+    && isWithinRange ctx target
+    && isExecutableAddr ctx target
+    && not (rules.IsEmptyJumpTableEntry(ctx, jmptbl, target))
 
-  /// Checks if the entry at the given index of the given table, which leads
-  /// elsewhere, as leadsElsewhere tells, is a case of another function: no
-  /// function starts there, as those of a table of handlers do, nor is the
-  /// entry a hole or an empty one.
-  let isOthersCase ctx (rules: ICFGRecoveryRules<_, _>) jmptbl idx =
-    let hdl = (ctx: CFGBuildingContext<_, _>).BinHandle
-    match JmpTableInfo.tryReadTarget hdl jmptbl idx with
-    | Some target ->
-      not (isFuncEntryPoint ctx target)
-      && not (rules.IsJumpTableHole(ctx, target))
-      && not (rules.IsEmptyJumpTableEntry(ctx, jmptbl, target))
+  /// Checks if the given target of the given table lies out of the range of
+  /// the function of the given context, yet in code that may be of the
+  /// function: in a fragment that the function goes on into, in the part split
+  /// off it, in the part that the jump of the table lies in itself, or, if the
+  /// function is a fragment, in the code below it, as far as findTableFloor
+  /// tells.
+  let isInOwnFragment (ctx: CFGBuildingContext<_, _>) jmptbl target =
+    let insAddr = (jmptbl: JmpTableInfo).InsAddr
+    ctx.EntersFragmentAt target
+    || (findTableFloor ctx < target && target < ctx.FunctionAddress)
+    || match ctx.BinHandle.File with
+       | :? ELFBinFile as elf ->
+         elf.IsWithinSplitOffPart(insAddr, target)
+         || elf.MayBeWithinFragmentOf(insAddr, target)
+         || (not (isWithinRange ctx insAddr)
+             && Option.exists (fun (r: AddrRange) -> r.IsIncluding target)
+                              (elf.TryFindFDERange insAddr))
+       | _ ->
+         false
+
+  /// Checks if the given target of the given table, which is no case of the
+  /// function of the given context, is a case of another: no function starts
+  /// there, as those of a table of handlers do, nor is it a hole or an empty
+  /// entry.
+  let isOthersCase ctx (rules: ICFGRecoveryRules<_, _>) jmptbl target =
+    not (isFuncEntryPoint ctx target)
+    && not (rules.IsJumpTableHole(ctx, target))
+    && not (rules.IsEmptyJumpTableEntry(ctx, jmptbl, target))
+
+  /// Counts the entries that the given table may have at most before its first
+  /// case: those that its range check admits, if it has one, or those that fit
+  /// in the rest of its section.
+  let countSkippable (ctx: CFGBuildingContext<_, _>) (jmptbl: JmpTableInfo) =
+    let tblAddr = jmptbl.TableAddress
+    match jmptbl.AdmittedEntryCount with
+    | Some admitted ->
+      admitted
     | None ->
-      false
+      match BinFileOps.tryFindSectionByAddr ctx.BinHandle.File tblAddr with
+      | Ok sec -> int (sec.Address + sec.Size - tblAddr) / jmptbl.EntrySize
+      | Error _ -> System.Int32.MaxValue
+
+  /// Finds the first entry of the given table that is a case of the function of
+  /// the given context, as isFirstCase tells, skipping those that lead
+  /// elsewhere. This returns its index, along with whether the entries skipped
+  /// hold what no table of the function does: a case of another function, and
+  /// what is no code at all, as other data than a table. The latter is skipped
+  /// only if the entries count from a base apart from the table. Entries that
+  /// are addresses of their own may be those of a table of functions, which may
+  /// hold null as well. Entries that count from the table itself leave nothing
+  /// to tell that its address is right: an entry read past the end of another
+  /// table may lead amid an instruction, where the bytes read as code that
+  /// changes the address, which then tells of no folded index.
+  let tryFindFirstCase ctx rules (jmptbl: JmpTableInfo) =
+    let hdl = (ctx: CFGBuildingContext<_, _>).BinHandle
+    let limit = countSkippable ctx jmptbl
+    let hasOwnBase =
+      jmptbl.JumpBase <> 0UL && jmptbl.JumpBase <> jmptbl.TableAddress
+    let rec skip hasCase hasData idx =
+      match JmpTableInfo.tryReadTarget hdl jmptbl idx with
+      | _ when idx >= limit ->
+        None
+      | Some target when isFirstCase ctx rules jmptbl target ->
+        Some(idx, hasCase, hasData)
+      | Some target when not (isExecutableAddr ctx target) ->
+        if hasOwnBase then skip hasCase true (idx + 1) else None
+      | Some target when not (isInOwnFragment ctx jmptbl target) ->
+        let hasCase = hasCase || isOthersCase ctx rules jmptbl target
+        skip hasCase hasData (idx + 1)
+      | _ ->
+        None
+    skip false false 0
+
+  /// Starts the given table at the entry of the given index, as what lies there
+  /// and before tells. The range check, if any, does not tell where the table
+  /// ends then, as the compiler has left out the half of it that is of no use,
+  /// and may know more of the other half, too.
+  let inferStart idx (jmptbl: JmpTableInfo) =
+    { JmpTableInfo.startPast idx jmptbl with
+        GuardBoundedEntryCount = None }
 
   /// Moves the start of the given table to its first entry that leads into the
   /// function of the given context, if those before it all lead elsewhere, as
-  /// cases of other functions do. The compiler checks no range if it knows
-  /// which values the index takes, and folds the smallest one into the address
-  /// of the table, which then lies amid the tables of the functions before.
+  /// cases of other functions and other data do. The compiler checks no range
+  /// if it knows which values the index takes, and folds the smallest one into
+  /// the address of the table, which then lies amid what the compiler laid out
+  /// before the table: the tables of the functions before, and their data. It
+  /// may still check that the index is not too large, so a check that lets the
+  /// index select other data than a table tells as little of the start.
   let skipOthersCases ctx rules (jmptbl: JmpTableInfo) =
-    let fnAddr = (ctx: CFGBuildingContext<_, _>).FunctionAddress
-    let next = ctx.ManagerChannel.GetNextFunctionAddress fnAddr
-    let rec skip hasSkippedCase idx =
-      if leadsElsewhere ctx rules next jmptbl idx then
-        skip (hasSkippedCase || isOthersCase ctx rules jmptbl idx) (idx + 1)
-      else
-        hasSkippedCase, idx
-    match jmptbl.AdmittedEntryCount with
-    | Some _ ->
+    match tryFindFirstCase ctx rules jmptbl with
+    | Some(idx, hasCase, hasData)
+      when hasData || (hasCase && jmptbl.AdmittedEntryCount.IsNone) ->
+      inferStart idx jmptbl
+    | _ ->
       jmptbl
-    | None ->
-      let hasSkippedCase, start = skip false 0
-      match JmpTableInfo.tryReadTarget ctx.BinHandle jmptbl start with
-      | Some target when hasSkippedCase && isWithinRange ctx target ->
-        JmpTableInfo.startPast start jmptbl
-      | _ ->
-        jmptbl
 
   /// Counts the entries that the given table keeps from other tables: those
   /// that its range check admits, up to one that leads out of the function,
