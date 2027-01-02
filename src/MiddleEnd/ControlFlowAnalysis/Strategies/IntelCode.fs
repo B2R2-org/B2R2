@@ -66,6 +66,34 @@ module internal IntelCode =
   let isAligningNop hdl (ins: IInstruction) =
     ins.IsNop && not (clearsUpperHalf hdl ins)
 
+  /// Returns where the given instruction leads, if it is a jump that only leads
+  /// over the nops right past it, by which GNU as aligns 32-bit code in place
+  /// of many nops. A function that does nothing but call the next one as its
+  /// tail reads the same, but is aligned itself, while code that needs padding
+  /// is not aligned where it ends.
+  let tryFindPaddingEnd hdl (lu: LiftingUnit) (ins: IInstruction) =
+    let isAligned (addr: Addr) = addr % 16UL = 0UL
+    let rec holdsNops (addr: Addr) until =
+      if addr >= until then
+        addr = until
+      else
+        match lu.TryParseInstruction addr with
+        | Ok ins when isAligningNop hdl ins ->
+          holdsNops (addr + uint64 ins.Length) until
+        | _ ->
+          false
+    let next = ins.Address + uint64 ins.Length
+    match ins.DirectBranchTarget() with
+    | true, target when not ins.IsCall
+                        && not ins.IsCondBranch
+                        && not (isAligned ins.Address)
+                        && isAligned target
+                        && next < target
+                        && holdsNops next target ->
+      Some target
+    | _ ->
+      None
+
   /// Returns where the ud2 at the address ends, if it follows the given
   /// instruction, an int3, as Chrome crashes on purpose with int3 and then
   /// ud2, which no code runs on into, as nothing runs on past int3.

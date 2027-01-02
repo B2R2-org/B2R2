@@ -3030,6 +3030,16 @@ type BinaryBrewTests() =
     Assert.AreEqual<Addr list>([ 0x0UL ], starts)
 
   [<TestMethod>]
+  member _.``A jump over nothing but nops pads code``() =
+    (* GNU as aligns the function at 0x10 by jmp 0x10 and nops right past
+       xor eax, eax; ret. The same code starts a function where the one before
+       it is padded up to 0x10. *)
+    let padding = findStartsOnX86 [ "31c0c3eb0b"; "31c0c3" ]
+    let fn = findStartsOnX86 [ "31c0c3"; "eb0e"; "31c0c3" ]
+    Assert.AreEqual<Addr list>([ 0x0UL; 0x10UL ], padding)
+    Assert.AreEqual<bool>(true, List.contains 0x10UL fn)
+
+  [<TestMethod>]
   member _.``A jump past a frame tells nothing where frames cover the code``() =
     (* pick jumps to 0x201320 past a frame of its own, as the code above does,
        which nothing else reaches: push rbx; xor ebx, ebx; pop rbx; ret. The
