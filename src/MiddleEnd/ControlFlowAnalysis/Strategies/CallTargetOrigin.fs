@@ -22,10 +22,10 @@
   SOFTWARE.
 *)
 
-/// Tells whether an indirect call of x64 code may go through a global variable,
-/// at far less cost than the constant propagation, which then finds the
-/// variable. Most calls of C++ code are virtual ones, which read where to go
-/// from an object.
+/// Tells whether an indirect call of Intel code may go through a global
+/// variable, at far less cost than the constant propagation, which then finds
+/// the variable. Most calls of C++ code are virtual ones, which read where to
+/// go from an object.
 [<RequireQualifiedAccess>]
 module internal B2R2.MiddleEnd.ControlFlowAnalysis.Strategies.CallTargetOrigin
 
@@ -53,6 +53,9 @@ type private Role =
   | Target
   /// The code reads the memory there, which may be a global variable.
   | Place
+  /// The code names a global variable by its distance from there, which 32-bit
+  /// PIC counts from the GOT.
+  | Base
 
 /// Represents the search for where a value comes from.
 type private Search =
@@ -60,6 +63,8 @@ type private Search =
     Binary: BinHandle
     /// The CFG of the function.
     CFG: LowUIRCFG
+    /// The address that 32-bit PIC counts from, if the code is such.
+    GOTBase: Addr option
     /// The registers that bring a value into the block being looked at.
     Incoming: List<struct (Expr * Role)>
     /// The blocks that are yet to be looked at, each along with the register
@@ -129,9 +134,28 @@ let rec private isOnStack (hdl: BinHandle) rows pos addr =
   | _ ->
     false
 
-/// Checks if the given expression may have come out of a global variable, or be
-/// the address of one, as the given role tells, noting the register if one
-/// brings it into the block.
+/// Checks if adding the given number to an address in the code gives where the
+/// GOT lies, as 32-bit PIC finds the GOT.
+let private reachesGOT search (disp: BitVector) =
+  match search.GOTBase with
+  | Some got ->
+    (got - disp.ToUInt64()) &&& 0xffffffffUL
+    |> search.Binary.File.IsExecutableAddr
+  | None ->
+    false
+
+/// Checks if a variable that may change lies as far from the GOT as given.
+let private isVariableFromGOT search (disp: BitVector) =
+  match search.GOTBase with
+  | Some got ->
+    (got + disp.ToUInt64()) &&& 0xffffffffUL
+    |> LoaderOnlyMemory.mayChange search.Binary.File
+  | None ->
+    false
+
+/// Checks if the given expression may have come out of a global variable, be
+/// the address of one, or be where the GOT lies, as the given role tells,
+/// noting the register if one brings it into the block.
 let rec private mayBe search rows pos role e =
   match e with
   | Load(Addr = addr) ->
@@ -147,10 +171,22 @@ let rec private mayBe search rows pos role e =
     mayBe search rows pos role e
   | _ when role = Target ->
     false
+  | _ when role = Base ->
+    mayBeBase search rows pos e
   | _ ->
     match tryEvalFixed rows pos e with
     | Some addr -> LoaderOnlyMemory.mayChange search.Binary.File addr
     | None -> mayCountFrom search rows pos e
+
+/// Checks if the given sum may give where the GOT lies, or count from there.
+and private mayBeBase search rows pos e =
+  match e with
+  | BinOp(Op = BinOpType.ADD; Right = Num(Value = disp)) ->
+    reachesGOT search disp
+  | BinOp(Op = BinOpType.ADD; Left = e1; Right = e2) ->
+    mayBe search rows pos Base e1 || mayBe search rows pos Base e2
+  | _ ->
+    false
 
 /// Checks if the memory at the given address may be a global variable, if the
 /// code calls what it reads there, or hold the address of one otherwise. x64
@@ -158,15 +194,22 @@ let rec private mayBe search rows pos role e =
 and private mayHold search rows pos role addr =
   match tryEvalFixed rows pos addr with
   | Some addr ->
-    LoaderOnlyMemory.mayChange search.Binary.File addr = (role = Target)
+    role <> Base
+    && LoaderOnlyMemory.mayChange search.Binary.File addr = (role = Target)
   | None ->
     isOnStack search.Binary rows pos addr
     || role = Target && mayBe search rows pos Place addr
 
 /// Checks if the given expression may compute the address of a global variable
-/// from another one.
+/// from another one, or from where the GOT lies.
 and private mayCountFrom search rows pos e =
   match e with
+  | BinOp(Op = BinOpType.ADD; Left = e; Right = Num(Value = disp))
+    when isVariableFromGOT search disp ->
+    mayBe search rows pos Base e || mayBe search rows pos Place e
+  | BinOp(Op = BinOpType.ADD)
+    when Option.isSome search.GOTBase && mayBeBase search rows pos e ->
+    true
   | BinOp(Left = e; Right = Num _)
   | UnOp(Operand = e)
   | Cast(Operand = e)
@@ -232,24 +275,25 @@ let rec private mayBring search v =
   | _ ->
     false
 
-let private mayBeGlobal hdl cfg v rows target =
+let private mayBeGlobal (hdl: BinHandle) cfg v rows target =
+  let isX86 = hdl.ISA.WordSize = WordSize.Bit32
   let search =
     { Binary = hdl
       CFG = cfg
+      GOTBase = if isX86 then AddressMentions.tryFindGOT hdl.File else None
       Incoming = List()
       Wanted = Queue()
       Seen = HashSet() }
   mayBe search rows (Array.length rows - 1) Target target || mayBring search v
 
 /// Finds where the indirect call ending the given vertex of the given CFG takes
-/// its target from. It tells only of x64 code, which names a variable in one
+/// its target from. It tells only of Intel code, which names a variable in one
 /// instruction.
 let find (hdl: BinHandle) cfg v =
-  let isX64 =
-    hdl.ISA.Arch = Architecture.Intel && hdl.ISA.WordSize = WordSize.Bit64
+  let isIntel = hdl.ISA.Arch = Architecture.Intel
   let rows = (v: IVertex<LowUIRBasicBlock>).VData.GetStatementRows()
   match Array.tryLast rows with
-  | Some(InterJmp(Target = target), _) when isX64 ->
+  | Some(InterJmp(Target = target), _) when isIntel ->
     match tryFindFixedMemory rows (rows.Length - 1) target with
     | Some addr -> FixedMemory addr
     | None when mayBeGlobal hdl cfg v rows target -> PossiblyGlobal
