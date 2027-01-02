@@ -285,6 +285,13 @@ type internal ICFGRecoveryRules<'FnCtx, 'GlCtx> =
   abstract FoldsIndexOffsetIntoLoad:
     CFGBuildingContext<'FnCtx, 'GlCtx> -> bool
 
+  /// Checks if the recovery notes what the function of the given context does
+  /// to the global variables that may hold pointers to code, which finds the
+  /// functions that only such a pointer leads to, where no call frame
+  /// information tells every function up front.
+  abstract TracksGlobalPointers:
+    CFGBuildingContext<'FnCtx, 'GlCtx> -> bool
+
   /// Checks if the function that the given context has built needs building
   /// again, as its code refutes what the building took for granted. Before it
   /// tells so, it notes in the context what the next building is to take

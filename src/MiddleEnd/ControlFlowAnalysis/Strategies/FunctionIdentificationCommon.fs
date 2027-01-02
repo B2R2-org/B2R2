@@ -171,21 +171,25 @@ module internal FunctionIdentificationCommon =
         ()
     ranges.ToArray()
 
-  /// Returns what reading the given function gives, which the given table
-  /// keeps by its CFG, with the counts of its vertices and edges, so that a
-  /// function is read anew only once it has changed, while most stay the same
-  /// from round to round of identification. The counts are compared one by
-  /// one, so that a function that stays the same costs no allocation.
-  let readOnce (table: ConditionalWeakTable<LowUIRCFG, _>) read (fn: Function) =
-    let cfg = fn.CFG
+  /// Returns what reading the given CFG gives, which the given table keeps with
+  /// the counts of its vertices and edges, so that a function is read anew only
+  /// once it has changed, while most stay the same from round to round of
+  /// identification. The counts are compared one by one, so that a function
+  /// that stays the same costs no allocation.
+  let readCFGOnce (table: ConditionalWeakTable<_, _>) read (cfg: LowUIRCFG) =
     match table.TryGetValue cfg with
     | true, (vertexCount, edgeCount, value)
       when vertexCount = cfg.VertexCount && edgeCount = cfg.EdgeCount ->
       value
     | _ ->
-      let value = read fn
+      let value = read cfg
       table.AddOrUpdate(cfg, (cfg.VertexCount, cfg.EdgeCount, value))
       value
+
+  /// Returns what reading the given function gives, which the given table
+  /// keeps by its CFG, as readCFGOnce does.
+  let readOnce table read (fn: Function) =
+    readCFGOnce table (fun _ -> read fn) fn.CFG
 
   /// Returns what reading the given function up to the given next entry
   /// gives, which the given table keeps by its CFG, with the counts of its
@@ -237,11 +241,10 @@ module internal FunctionIdentificationCommon =
     |> Array.collect fst
     |> Array.filter (fun t -> not (AddrRangeUnion.containsAddr t home))
 
-  /// Reads what the code that the recovery has built for the function covers,
-  /// merged.
-  let private readCover (fn: Function) =
+  /// Reads what the code of the given CFG covers, merged.
+  let private readCover (cfg: LowUIRCFG) =
     let covered =
-      fn.CFG.Vertices
+      cfg.Vertices
       |> Array.filter (fun v -> not v.VData.Internals.IsAbstract)
       |> Array.map (fun v -> v.VData.Internals.Range)
       |> AddrRangeUnion.ofArray
@@ -253,9 +256,25 @@ module internal FunctionIdentificationCommon =
   /// identification.
   let private coverByCFG = ConditionalWeakTable<LowUIRCFG, _>()
 
+  /// Returns what the code of the given CFG covers, merged, reading it anew
+  /// only once it has changed.
+  let coverRangesOfCFG cfg = readCFGOnce coverByCFG readCover cfg
+
   /// Returns what the code that the recovery has built for the function
   /// covers, merged, reading the function anew only once it has changed.
-  let coverRangesOf fn = readOnce coverByCFG readCover fn
+  let coverRangesOf (fn: Function) = coverRangesOfCFG fn.CFG
+
+  /// Tells whether the given range holds any of the given places, which are in
+  /// order.
+  let holdsPlaceIn (places: Addr[]) (range: AddrRange) =
+    let idx = System.Array.BinarySearch(places, range.Min)
+    let idx = if idx < 0 then ~~~idx else idx
+    idx < places.Length && places[idx] <= range.Max
+
+  /// Tells whether the code of the given CFG holds any of the given places,
+  /// which are in order.
+  let holdsAnyOf places cfg =
+    coverRangesOfCFG cfg |> Array.exists (holdsPlaceIn places)
 
   /// Returns what the code that the recovery has built for the functions
   /// covers, reading the functions in parallel, as reading one reads only its

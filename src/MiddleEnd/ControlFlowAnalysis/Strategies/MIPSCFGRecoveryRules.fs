@@ -47,32 +47,6 @@ module private MIPSCFGRecoveryRules =
       let instrs = caller.VData.Internals.Instructions
       MIPSCode.tryFindSharedT9Callee ctx.BinHandle predInstrs instrs
 
-  /// Evaluates the given expression to the constant that it computes, where
-  /// the data flow finds each variable in it constant.
-  let rec tryEvalConst (state: LowUIRSparseDataFlow.State<_>) e =
-    match e with
-    | SSA.Num bv ->
-      Some bv
-    | SSA.Var v ->
-      match state.TryGetAbsValueOfSSAVar v with
-      | Some(ConstantDomain.Const bv) -> Some bv
-      | _ -> None
-    | SSA.BinOp(BinOpType.ADD, _, lhs, rhs) ->
-      Option.map2 (+) (tryEvalConst state lhs) (tryEvalConst state rhs)
-    | _ ->
-      None
-
-  /// Finds the address that the given variable is loaded from, past the
-  /// copies of what is loaded, if the data flow finds the address constant.
-  let rec tryFindLoadAddr state v =
-    match (state: LowUIRSparseDataFlow.State<_>).TryGetSSADef v with
-    | Some(SSA.Def(_, SSA.Var src)) ->
-      tryFindLoadAddr state src
-    | Some(SSA.Def(_, SSA.Load(_, _, addr))) ->
-      tryEvalConst state addr |> Option.map _.ToUInt64()
-    | _ ->
-      None
-
   /// Finds the slot that the indirect call ending the given vertex loads its
   /// target from, if the data flow finds the address of the load constant. It
   /// runs only if a vertex has changed since it last ran.
@@ -82,7 +56,7 @@ module private MIPSCFGRecoveryRules =
     if Seq.isEmpty state.PendingVertices then ()
     else (cp :> IDataFlowComputable<_, _, _>).Compute ctx.CFG |> ignore
     match state.GetTerminatorInSSA(caller: IVertex<LowUIRBasicBlock>) with
-    | SSA.Jmp(SSA.InterJmp(SSA.Var v)) -> tryFindLoadAddr state v
+    | SSA.Jmp(SSA.InterJmp target) -> LoadedSlot.tryFind state target
     | _ -> None
 
   /// Finds the slot that the indirect call ending the given vertex loads its

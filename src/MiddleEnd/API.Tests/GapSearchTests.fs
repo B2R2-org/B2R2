@@ -88,6 +88,7 @@ type GapSearchTests() =
         GuardBoundedEntryCount = None
         MaskedEntries = None
         EntriesBeforeData = None
+        IsStartInferred = false
         IsFunctionPointerTable = false }
 
   let check expected =

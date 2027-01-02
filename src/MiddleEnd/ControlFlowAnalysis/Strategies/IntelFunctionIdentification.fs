@@ -835,6 +835,13 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// any other code.
   let isCoveredAsStart addr = isCovered addr && not (mayStartAtFragment addr)
 
+  /// What the last search for the functions that global variables point to has
+  /// found, if it went through every function.
+  let mutable lastPointed: PointedCalls.PointedFunctions option = None
+
+  /// The functions that the rounds have added since that search.
+  let addedSincePointed = List<Function>()
+
   /// Keeps the given recovered functions, each paired with the next entry, in
   /// the order of their entries, along with what they cover, for the rounds
   /// that go through only the functions recovered since.
@@ -847,6 +854,8 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     done
     baseCover <- covered
     laterCover <- AddrRangeUnion.ofArray [||]
+    lastPointed <- None
+    addedSincePointed.Clear()
 
   /// Inserts the given function among those that the rounds have gone
   /// through, returning where it lies.
@@ -872,6 +881,7 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
   /// the rounds have gone through, returning where each lies. Inserting them
   /// one by one moves every function past each, so many merge in one go.
   let addToRound (fresh: Function[]) =
+    addedSincePointed.AddRange fresh
     if fresh.Length <= maxInsertions then Array.map insert fresh
     else merge fresh
 
@@ -911,13 +921,38 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
     |> Array.sort
     |> Array.map pairAt
 
+  /// Where the code itself has told of functions so far, whether or not the
+  /// recovery went on to build each.
+  let handedOut = HashSet<Addr>()
+
+  /// Finds the functions that those that the rounds have gone through call
+  /// through global variables, and that the recovery has yet to build. The code
+  /// of another function may cover one, as a function runs on into the next one
+  /// past a call that the recovery has yet to find never to return. What the
+  /// last search has found stays unless a function added since may change it.
+  let findPointed () =
+    let pointed =
+      match lastPointed with
+      | Some last when not (PointedCalls.mayFindMore last addedSincePointed) ->
+        last
+      | _ ->
+        PointedCalls.findFunctions hdl (roundFunctions.ToArray())
+    lastPointed <- Some pointed
+    addedSincePointed.Clear()
+    pointed.Entries
+    |> Array.filter (fun addr ->
+      isCodePointer addr && roundEntries.BinarySearch addr < 0)
+
   /// Returns the given entries that code takes, along with where functions
-  /// start past the given ones, each paired with its next entry. What is not
-  /// firm counts only once nothing else is left to find, past any function
-  /// that the rounds have gone through, as every function that comes to light
-  /// until then may cover the code there.
+  /// start past the given ones, each paired with its next entry. What global
+  /// variables point to counts only once those tell of nothing new, as finding
+  /// it goes through every function. What is not firm counts only once nothing
+  /// else is left to find, past any function that the rounds have gone through,
+  /// as every function that comes to light until then may cover the code there.
   let findMore taken pairs =
-    match Array.append taken (findNextStarts false pairs isCoveredAsStart) with
+    let found = Array.append taken (findNextStarts false pairs isCoveredAsStart)
+    let isNew = found |> Array.filter handedOut.Add |> Array.isEmpty |> not
+    match (if isNew then found else Array.append found (findPointed ())) with
     | [||] when padsWithNops ->
       let all = Array.init roundFunctions.Count pairAt
       findNextStarts true all isCoveredAsStart |> Array.distinct

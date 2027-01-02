@@ -425,24 +425,6 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
     | StackLocal offset -> tryGetStackArgLocation hdl offset
     | _ -> None
 
-  let isStackPointer (hdl: BinHandle) dst =
-    match dst with
-    | LowUIR.Var(RegisterID = rid) -> hdl.RegisterFactory.IsStackPointer rid
-    | _ -> false
-
-  /// Gets the stack pointer on entry to the callee of the given abstract
-  /// vertex, which the summary of the callee reads to adjust it.
-  let tryGetCalleeEntrySP hdl (state: LowUIRSparseDataFlow.State<_>) absV =
-    state.GetStmtInfos absV
-    |> Array.tryPick (fun (stmt, pp) ->
-      match stmt with
-      | LowUIR.Put(Dst = dst) when isStackPointer hdl dst ->
-        match state.EvaluateAddressExpr(pp, dst) with
-        | AddressDomain.StackAddr sp -> Some sp
-        | _ -> None
-      | _ ->
-        None)
-
   /// Finds the variable in which the caller of the given abstract vertex
   /// passes the callee its argument at the given location.
   let tryGetPassingVarFromIR hdl state absV loc =
@@ -450,10 +432,8 @@ type CondAwareNoretAnalysis([<Optional; DefaultParameterValue(true)>] strict) =
     | ArgLocation.Reg rid ->
       Some(Regular rid)
     | ArgLocation.Stack layout ->
-      tryGetCalleeEntrySP hdl state absV
-      |> Option.map (fun sp ->
-        let offset = LowUIRAddress.toFrameOffset sp
-        StackLocal(offset + layout.FirstOffset))
+      PassedArgument.tryGetEntrySP state absV
+      |> Option.map (fun sp -> StackLocal(sp + layout.FirstOffset))
     | ArgLocation.RegPair _ ->
       None
 

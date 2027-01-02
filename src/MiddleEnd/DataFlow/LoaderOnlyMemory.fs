@@ -38,6 +38,17 @@ let contains (file: IBinFile) addr =
   | :? ELFBinFile as elf -> elf.IsReadOnlyAfterLoading addr
   | _ -> file.IsExecutableAddr addr
 
+/// Checks if the code may change what lies at the given address while it runs,
+/// as it may in any memory but what only the loader writes and the sections
+/// that no one may write, e.g., .rdata of a PE file.
+let mayChange (file: IBinFile) addr =
+  if contains file addr then
+    false
+  else
+    match BinFileOps.tryFindSectionByAddr file addr with
+    | Ok sec -> sec.Permission.HasFlag Permission.Writable
+    | Error _ -> true
+
 /// Reads the value of the given type that the binary holds at the given
 /// address, where only the loader writes and no relocation does, e.g., the
 /// address of a table in the literal pool of ARM code.
@@ -79,7 +90,7 @@ let tryReadGOT (hdl: BinHandle) addr rt =
       tryRead hdl addr rt
 
 /// Checks if the given address lies in a section of code.
-let private isInCode (file: IBinFile) addr =
+let isInCode (file: IBinFile) addr =
   match BinFileOps.tryFindSectionByAddr file addr with
   | Ok sec -> sec.Kind = CodeSection
   | Error _ -> false

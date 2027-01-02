@@ -171,6 +171,18 @@ and ICFGSelectiveRevisingStrategy<'FnCtx, 'GlCtx> =
   abstract TryFindRevisionInputs:
     ICFGBuildable<'FnCtx, 'GlCtx> -> Addr[] option
 
+/// Represents a strategy that judges the indirect calls of the functions on
+/// what all of them tell together, once every one of them is done, such as
+/// those through a global variable that any function may store in.
+and ICFGRejudgingStrategy<'FnCtx, 'GlCtx> =
+  /// Finds the indirect calls in the given functions, which the recovery has
+  /// built, that never return, by the entries of the functions that hold them,
+  /// given what tells whether the function at an address never returns.
+  abstract FindNeverReturningCalls:
+       built: ICFGBuildable<'FnCtx, 'GlCtx>[]
+    * neverReturns: (Addr -> bool)
+    -> (Addr * Addr[])[]
+
 /// Represents the recovery targets to build. This is used for filtering the
 /// candidates to build, and it is defined as part of the strategy because some
 /// strategies may want to build only a subset of the candidates.

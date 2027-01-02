@@ -140,6 +140,18 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   /// What has changed among the builders since the last identification.
   let changesSinceIdentification = BuilderChanges()
 
+  /// The indirect calls that the recovery once took never to return, but that
+  /// turned out to return.
+  let returningCalls = HashSet<Addr>()
+
+  /// The functions that turned out to return less than the recovery had told
+  /// their callers.
+  let loweredFunctions = HashSet<Addr>()
+
+  /// Tells whether any builder has changed since the recovery last judged the
+  /// indirect calls on what all the functions tell together.
+  let mutable hasChangedSinceJudgement = true
+
   /// The functions whose revision reads the builder at each address, which a
   /// revision after the recovery has only built functions anew reads to go
   /// through only those that read where the new functions start. None until
@@ -157,6 +169,7 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   /// of the recovery and for the next revision and identification.
   let noteChange (builder: ICFGBuildable<_, _>) =
     unsettled.Add builder.EntryPoint |> ignore
+    hasChangedSinceJudgement <- true
     changesSinceRevision.Note builder
     changesSinceIdentification.Note builder
 
@@ -304,6 +317,14 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
   let restartBuilderIfNotInProgress (builder: ICFGBuildable<_, _>) =
     if builder.BuilderState <> InProgress then restartBuilder builder
     else delayRequest builder ResetBuilder
+
+  /// Builds the function of the given builder again with no regard to whether
+  /// it was found to return before, as a call in it turned out not to. The
+  /// recovery otherwise keeps every way to return that it has once found, so
+  /// that it comes to an end.
+  let restartToLower (builder: ICFGBuildable<_, _>) =
+    builder.Context.NonReturningStatus <- UnknownNoRet
+    restartBuilderIfNotInProgress builder
 
   let jumpTables = JumpTableCoordinator(builders, restartBuilderIfNotInProgress)
 
@@ -1179,6 +1200,66 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       noteGuessChange ()
       resumeIdentifying () || rebuildRevised () || judgeFragments ()
 
+  /// Finds the functions that the recovery tracks global pointers in, once it
+  /// has built them.
+  let findTrackedFunctions () =
+    builders.Values
+    |> ParallelArray.choose (function
+      | :? ICFGBuildable<'FnCtx, 'GlCtx> as built
+        when built.BuilderState = Finished
+             && built.Context.TracksGlobalPointers ->
+        ValueSome built
+      | _ ->
+        ValueNone)
+
+  /// Tells whether the function at the given address never returns.
+  let neverReturns addr =
+    match builders.TryGetBuilder addr with
+    | Ok builder when isBuilderFinished builder ->
+      builder.CalleeInfo.Status = NoRet
+    | _ ->
+      false
+
+  /// Takes the given calls in the function of the given builder never to
+  /// return, telling whether that changes what the function was built with. A
+  /// call that turned out to return after all does so for good, as otherwise
+  /// the recovery might change its mind forever: taking the call never to
+  /// return may bring about the function that makes it return.
+  let rejudgeCallsOf (built: ICFGBuildable<'FnCtx, 'GlCtx>) calls =
+    let known = built.Context.NeverReturningCalls
+    let calls = HashSet(calls |> Seq.filter (not << returningCalls.Contains))
+    if calls.SetEquals known then
+      false
+    else
+      returningCalls.UnionWith(known |> Seq.filter (not << calls.Contains))
+      let noted = built.Context.NotesToUpdate.NeverReturningCalls
+      noted.Clear()
+      noted.UnionWith calls
+      true
+
+  /// Judges again the indirect calls that only all the functions together tell
+  /// of, if any builder has changed since the last time, building the functions
+  /// again that hold one judged otherwise. Tells whether there are any.
+  let rejudgeCalls () =
+    match strategy with
+    | :? ICFGRejudgingStrategy<'FnCtx, 'GlCtx> as rejudging
+      when hasChangedSinceJudgement ->
+      hasChangedSinceJudgement <- false
+      let built = findTrackedFunctions ()
+      let found = Dictionary<Addr, Addr[]>()
+      for entry, calls in rejudging.FindNeverReturningCalls(built, neverReturns)
+        do found[entry] <- calls
+      let changed =
+        built
+        |> Array.filter (fun b ->
+          match found.TryGetValue b.EntryPoint with
+          | true, calls -> rejudgeCallsOf b calls
+          | _ -> rejudgeCallsOf b [||])
+      for b in changed do restartToLower b
+      not (Array.isEmpty changed)
+    | _ ->
+      false
+
   /// Builds the functions that turn up once every builder is done, or ends the
   /// recovery when none does, once the fragments are judged, as judgeFragments
   /// tells, and that leaves nothing to build either. Looking for more may give
@@ -1188,7 +1269,8 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
     | [||] when hasUnsettled () ->
       ()
     | [||] ->
-      if isIdentifying && stopIdentifying () then ()
+      if rejudgeCalls () then ()
+      elif isIdentifying && stopIdentifying () then ()
       elif not isIdentifying && resumeIdentifying () then ()
       elif judgeFragments () then ()
       else terminateWorkers ()
@@ -1580,6 +1662,19 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
         | Finished when not (mistakesPops callee pops caller) -> ()
         | _ -> restartBuilderIfNotInProgress caller
 
+  /// Checks if the function of the given builder has turned out to return less
+  /// than the recovery told its callers when it was last built: never, or only
+  /// for some arguments. A function does so once at most, so that functions
+  /// that call each other do not build each other again forever.
+  let isLowered (builder: ICFGBuildable<_, _>) =
+    let told = builder.CalleeInfo.Status
+    let status = builder.Context.NonReturningStatus
+    told <> UnknownNoRet
+    && told <> NoRet
+    && told <> status
+    && (status = NoRet || told = NotNoRet)
+    && loweredFunctions.Add builder.EntryPoint
+
   let reloadCallersAndFinalizeBuilder builder entryPoint =
     for callerAddr in dependenceMap.GetConfirmedCallers entryPoint do
       updateCallers builder builders[callerAddr]
@@ -1633,6 +1728,10 @@ type internal TaskScheduler<'FnCtx, 'GlCtx>
       builder.StartVerifying()
       if consumeDelayedRequests builder || analyzeGaps builder then
         ()
+      elif isLowered builder then
+        finalizeBuilder builder entryPoint
+        for caller in dependenceMap.GetConfirmedCallers entryPoint do
+          restartToLower builders[caller]
       else
         restartMistakenCallers builder
         finalizeBuilder builder entryPoint

@@ -332,6 +332,59 @@ type M68KBinaryBrewTests() =
         "4e75" (* 0x10: g: rts *) ]
     CollectionAssert.Contains(Seq.toArray (recoverCode code).Addresses, 0xeUL)
 
+  (* f stores the address of x in a variable and calls through the variable
+     later. The code of x clears a register first, as code in the middle of a
+     function does past a jump, so the address alone tells of no function. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A pointer that code calls through a variable is a function``() =
+    let codeWith call =
+      [ "6104" (* main: bsr.s f *)
+        "4e75" (* rts *)
+        "4e71" (* nop *)
+        "23fc0000002400005000" (* 0x6: f: move.l #x,0x5000.l *)
+        "610a" (* bsr.s g *)
+        "207900005000" (* movea.l 0x5000.l,a0 *)
+        call (* 0x18 *)
+        "4e75" (* rts *)
+        "4a80" (* 0x1c: g: tst.l d0 *)
+        "6702" (* beq.s 0x22 *)
+        "4e75" (* 0x20: rts *)
+        "60fc" (* 0x22: bra.s 0x20 *)
+        "4280" (* 0x24: x: clr.l d0 *)
+        "4e75" (* rts *) ]
+    let entriesWith call = Seq.toArray (recoverCode (codeWith call)).Addresses
+    CollectionAssert.Contains(entriesWith "4e90" (* jsr (a0) *), 0x24UL)
+    CollectionAssert.DoesNotContain(entriesWith "4e71" (* nop *), 0x24UL)
+
+  (* die ends with a call through a variable that set stores its argument in,
+     as set_die_routine of git does. If main passes set nothing but h, which
+     never returns, neither does die, which nothing else tells. It may return
+     once main passes r as well. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A call through a variable ends if all that it holds do``() =
+    let statusWith other =
+      let code =
+        [ "487a0022" (* main: pea h(pc) *)
+          "61000012" (* bsr.w set *)
+          "487a" + other (* 0x8: pea h(pc) or pea r(pc) *)
+          "6100000a" (* bsr.w set *)
+          "504f" (* addq.w #8,sp *)
+          "61000018" (* bsr.w die *)
+          "4e75" (* rts *)
+          "23ef000400005000" (* 0x18: set: move.l 4(sp),0x5000.l *)
+          "4e754e71" (* rts; nop *)
+          "60fe4e71" (* 0x24: h: bra.s h; nop *)
+          "4e754e71" (* 0x28: r: rts; nop *)
+          "207900005000" (* 0x2c: die: movea.l 0x5000.l,a0 *)
+          "4e90" (* jsr (a0) *)
+          "70014e75" (* 0x34: moveq #1,d0; rts *) ]
+      let fns = recoverCode code
+      fns[0x2cUL].NoRet
+    Assert.AreEqual<NonReturningStatus>(NoRet, statusWith "001a")
+    Assert.AreEqual<NonReturningStatus>(NotNoRet, statusWith "001e")
+
   (* frame_dummy pushes a number that names register_tm_clones this time, but
      the loader may place the library anywhere, so its code holds no address
      as an immediate. The code above runs into register_tm_clones. *)

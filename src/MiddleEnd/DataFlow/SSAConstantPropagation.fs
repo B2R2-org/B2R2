@@ -31,9 +31,22 @@ open B2R2.MiddleEnd.ControlFlowGraph
 open B2R2.MiddleEnd.DataFlow.SSASparseDataFlow
 
 /// Performs sparse conditional constant propagation over an SSA CFG.
-type SSAConstantPropagation(hdl: BinHandle, ?initialValueProvider) =
+/// The stack pointer holds a made-up constant on entry, which may lie amid the
+/// image, unless the last argument says that it is unknown.
+type SSAConstantPropagation(hdl: BinHandle,
+                            ?initialValueProvider,
+                            ?seedsStackPointer) =
   let initialValueProvider =
     defaultArg initialValueProvider (RegisterInitialValueProvider.create hdl)
+
+  /// Reads what the binary holds at the given address, if only the loader
+  /// writes there.
+  let readLoaderOnly rt addr =
+    LoaderOnlyMemory.tryReadGOT hdl addr rt
+    |> Option.orElseWith (fun () -> LoaderOnlyMemory.tryRead hdl addr rt)
+    |> Option.map ConstantDomain.Const
+    |> Option.defaultValue ConstantDomain.NotAConst
+
   let evalLoad (state: State<_>) m rt addr =
     match addr with
     | ConstantDomain.Const addr ->
@@ -93,21 +106,25 @@ type SSAConstantPropagation(hdl: BinHandle, ?initialValueProvider) =
     { new IScheme<ConstantDomain.Lattice> with
         member _.EvalDef(var, e) = evalDef state var e
         member _.IsPhiTarget var = isPhiTarget var
-        member _.ReadMemFromBinaryFile(_rt, _addr) =
-          ConstantDomain.NotAConst
+        member _.ReadMemFromBinaryFile(rt, addr) = readLoaderOnly rt addr
         member _.GetBaseCase var =
           match var.Kind with
           | RegVar(_, rid, _) ->
             match initialValueProvider.TryGetInitialValue rid with
             | Some bv -> ConstantDomain.Const bv
             | None -> ConstantDomain.NotAConst
+          | GlobalVar(rt, addr) ->
+            readLoaderOnly rt addr
           | _ ->
             ConstantDomain.NotAConst
         member _.EvalExpr e = evalExpr state e }
 
   and state =
     let state = State(hdl, lattice, scheme, refineWithPi = true)
-    state.SeedStackPointer(ConstantDomain.Const)
+    if defaultArg seedsStackPointer true then
+      state.SeedStackPointer(ConstantDomain.Const)
+    else
+      ()
     state
 
   /// Returns the underlying state of this analysis.

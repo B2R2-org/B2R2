@@ -217,6 +217,8 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
 
   let mutable foldsIndexOffsetIntoLoad = false
 
+  let mutable tracksGlobalPointers = false
+
   let mutable managerChannel: IManagerAccessible<'FnCtx, 'GlCtx> | null = null
 
   let mutable jumpTableChannel: IJumpTableChannel | null = null
@@ -401,6 +403,12 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   /// keeps them, as the load that tells may again come after the call.
   member internal _.CallsBeforeLiterals
     with get(): IReadOnlySet<Addr> = (notesSoFar ()).CallsBeforeLiterals
+
+  /// Addresses of the indirect calls through global variables that only ever
+  /// point to functions that never return, as every function that stores in the
+  /// variables tells. Finding one rebuilds the function, which keeps them.
+  member internal _.NeverReturningCalls
+    with get(): IReadOnlySet<Addr> = (notesSoFar ()).NeverReturningCalls
 
   /// Addresses of the indirect jumps that return to the caller, as they go
   /// back to the address that the caller left in its link register, which no
@@ -631,6 +639,23 @@ type CFGBuildingContext<'FnCtx, 'GlCtx>
   member internal _.FoldsIndexOffsetIntoLoad
     with get() = foldsIndexOffsetIntoLoad
      and set v = foldsIndexOffsetIntoLoad <- v
+
+  /// Tells whether the recovery notes what this function does to the global
+  /// variables that may hold pointers to code, once it is built. The rules of
+  /// the architecture decide.
+  member internal _.TracksGlobalPointers
+    with get() = tracksGlobalPointers
+     and set v = tracksGlobalPointers <- v
+
+  /// The indirect calls of this function, if the recovery tracks global
+  /// pointers.
+  member internal _.IndirectCalls
+    with get(): IReadOnlySet<CallSite> = (notesSoFar ()).IndirectCalls
+
+  /// What this function does to the global variables that may hold pointers to
+  /// code, if the recovery tracks that.
+  member internal _.GlobalPointerUses
+    with get(): GlobalPointerUse[] = (notesSoFar ()).GlobalPointerUses
 
   /// The user-defined per-function context.
   member _.UserContext with get(): 'FnCtx = userCtx

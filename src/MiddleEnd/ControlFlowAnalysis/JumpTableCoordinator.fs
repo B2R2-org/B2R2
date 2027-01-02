@@ -158,7 +158,7 @@ type internal JumpTableCoordinator<'FnCtx, 'GlCtx>
   /// within it. The functions recovering the old table start over if a walk of
   /// it has reached past its new end, as they hold entries it no longer has,
   /// however far their current walk has come.
-  let resolveOverlap fnAddr (jmptbl: JmpTableInfo) oldNote =
+  let rec resolveOverlap fnAddr (jmptbl: JmpTableInfo) oldNote =
     let oldTblAddr, newTblAddr = oldNote.StartingPoint, jmptbl.TableAddress
 #if CFGDEBUG
     let str = notes.GetNoteString oldNote.StartingPoint
@@ -169,7 +169,7 @@ type internal JumpTableCoordinator<'FnCtx, 'GlCtx>
 #if CFGDEBUG
       dbglog ManagerTid "JumpTable" $"overlap resolved and continue"
 #endif
-      notes.Register(fnAddr, jmptbl) |> proceedAfterRegistration fnAddr jmptbl
+      registerNote fnAddr jmptbl
     else
 #if CFGDEBUG
       dbglog ManagerTid "JumpTable rollback"
@@ -178,7 +178,7 @@ type internal JumpTableCoordinator<'FnCtx, 'GlCtx>
       restartRecoverers fnAddr [ oldNote ] |> ignore
       StopRecoveryButReload
 
-  let registerNote fnAddr jmptbl =
+  and registerNote fnAddr jmptbl =
     match notes.Register(fnAddr, jmptbl) with
     | RegistrationSucceeded
     | RegisteredOverPhantoms _ as result ->
@@ -202,19 +202,55 @@ type internal JumpTableCoordinator<'FnCtx, 'GlCtx>
 #endif
       StopRecoveryAndContinue
 
+  /// Registers the given table in place of the given ones, which do not start
+  /// where the recovery has inferred. Their jumps have to find another start as
+  /// their functions build again, the given function among them if it holds the
+  /// table of another jump.
+  let registerOver fnAddr (jmptbl: JmpTableInfo) refuted =
+    for note in refuted do
+      let hostAddr = note.HostFunctionAddr
+      for waitingFnAddr in notes.Unregister(note.StartingPoint, hostAddr) do
+        restartIfNotInProgress builders[waitingFnAddr]
+      if hostAddr <> fnAddr then restartIfNotInProgress builders[hostAddr]
+      else ()
+    let isMisplaced note =
+      note.HostFunctionAddr = fnAddr && note.InsAddr <> jmptbl.InsAddr
+    let decision = registerNote fnAddr jmptbl
+    if Array.exists isMisplaced refuted then StopRecoveryButReload
+    else decision
+
   /// Registers the given table, unless it starts within the entries that the
   /// range check of another table admits, in which case its function learns
-  /// where those entries end.
+  /// where those entries end. A table whose start the recovery has inferred
+  /// does not start before that of an earlier jump ends, either, so its start
+  /// is unknown if nothing tells where that one does, or if the code of another
+  /// jump computes its table to start there.
   let register fnAddr (jmptbl: JmpTableInfo) =
-    match notes.TryFindHeldEnd jmptbl with
-    | Some tableEnd ->
+    match notes.TryFindHolder jmptbl, notes.TryFindEarlierTable(fnAddr, jmptbl)
+      with
+    | Some(holder, tableEnd), _
+    | None, Some(holder, Some tableEnd) ->
 #if CFGDEBUG
       dbglog ManagerTid "JumpTable overlap"
       <| $"{jmptbl.InsAddr:x}:{jmptbl.TableAddress:x} lies before {tableEnd:x}"
 #endif
-      Overlapping tableEnd
-    | None ->
-      registerNote fnAddr jmptbl
+      let isOwn = holder.HostFunctionAddr = fnAddr
+      Overlapping(tableEnd, isOwn && holder.InsAddr < jmptbl.InsAddr)
+    | None, Some(_, None) ->
+      StartUnknown
+    | None, None when notes.IsStartTaken jmptbl ->
+      StartUnknown
+    | None, None ->
+      notes.FindRefutedTables(fnAddr, jmptbl) |> registerOver fnAddr jmptbl
+
+  /// Checks if the given function recovers the given table only as far as the
+  /// recovery has inferred that it starts there, while the code of another jump
+  /// has turned out to compute it. What the function finds there, before it
+  /// builds again, tells nothing of the table then.
+  let hasLostTable fnAddr tblAddr =
+    match builders[fnAddr].Context.JumpTables.TryGetValue tblAddr with
+    | true, jmptbl -> notes.IsStartTaken jmptbl
+    | false, _ -> false
 
   let markBogus fnAddr tblAddr idx =
     let currentIdx = notes.GetPotentialEndPointIndex tblAddr
@@ -344,26 +380,32 @@ type internal JumpTableCoordinator<'FnCtx, 'GlCtx>
     | NotifyRecovery(fnAddr, jmptbl, ch) ->
       ch.Reply <| register fnAddr jmptbl
     | NotifyBogusEntry(fnAddr, tblAddr, idx, ch) ->
-      ch.Reply(notes.HasNote tblAddr && markBogus fnAddr tblAddr idx)
+      let hasLost = hasLostTable fnAddr tblAddr
+      let hasNote = notes.HasNote tblAddr
+      ch.Reply(hasLost || hasNote && markBogus fnAddr tblAddr idx)
     | CancelRecovery(fnAddr, insAddr, tblAddr) ->
       cancel fnAddr insAddr tblAddr
     | ReportSuccess(fnAddr, tblAddr, idx, nextTarget, isFPTab, ch) ->
-      let hasNote = notes.HasNote tblAddr
+      let hasNote = notes.HasNote tblAddr && not (hasLostTable fnAddr tblAddr)
       ch.Reply(hasNote && confirm fnAddr tblAddr idx nextTarget isFPTab)
 
   /// Rolls back the jump table entry that the builder was recovering, if any,
   /// by shrinking the table to the entries before it, or by marking the table
   /// as a phantom if the entry was its first. A builder whose function no
   /// longer holds the indirect jump of the table gives the table up instead,
-  /// as its failure tells nothing of the table. Returns true if there was
-  /// such an entry.
+  /// as its failure tells nothing of the table, and so does one that fails at
+  /// the first entry of a table whose start the recovery has inferred, as
+  /// another may start there. Returns true if there was such an entry.
   member _.Rollback(builder: ICFGBuildable<'FnCtx, 'GlCtx>) =
     match List.tryHead builder.Context.JumpTableRecoveryStatus with
     | None ->
       false
     | Some(tblAddr, _) when not (notes.HasNote tblAddr) ->
       false
-    | Some(tblAddr, idx) when losesJump builder tblAddr ->
+    | Some(tblAddr, _) when hasLostTable builder.EntryPoint tblAddr ->
+      true
+    | Some(tblAddr, idx) when losesJump builder tblAddr
+                              || (idx = 0 && notes.IsStartInferred tblAddr) ->
 #if CFGDEBUG
       dbglog ManagerTid "Rollback for jump table"
       <| $"{tblAddr:x}[{idx}] @ {builder.EntryPoint:x} is given up"

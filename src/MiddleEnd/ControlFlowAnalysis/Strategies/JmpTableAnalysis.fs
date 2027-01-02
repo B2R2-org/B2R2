@@ -643,6 +643,7 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
           GuardBoundedEntryCount = None
           MaskedEntries = None
           EntriesBeforeData = None
+          IsStartInferred = false
           IsFunctionPointerTable = false }
       Ok(jmptbl, findIndexOrigin findDef jmptbl tblExpr)
     | _ ->
@@ -869,11 +870,43 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
     | PPC64 -> findTOCOrDef findDef
     | _ -> findDef
 
+  /// Checks if the given address may lie in a literal pool, which lies next to
+  /// the code that reads it. A table may lie anywhere else.
+  let mayBeInPool (hdl: BinHandle) addr =
+    match BinFileOps.tryFindSectionByAddr hdl.File addr with
+    | Ok _ -> LoaderOnlyMemory.isInCode hdl.File addr
+    | Error _ -> true
+
+  /// Shows each read of a global variable that never changes, outside of the
+  /// literal pools, as a load from its address, as an entry of a table that the
+  /// code reads at a constant index is one.
+  let rec showEntryLoads hdl e =
+    match e with
+    | Var { Kind = GlobalVar(rt, addr); Identifier = 0 }
+      when not (LoaderOnlyMemory.mayChange (hdl: BinHandle).File addr)
+           && not (mayBeInPool hdl addr) ->
+      let addrType = WordSize.toRegType hdl.File.ISA.WordSize
+      let mem = { Kind = MemVar; Identifier = 0 }
+      Load(mem, rt, Num(BitVector(addr, addrType)))
+    | BinOp(op, rt, e1, e2) ->
+      BinOp(op, rt, showEntryLoads hdl e1, showEntryLoads hdl e2)
+    | Cast(op, rt, e) ->
+      Cast(op, rt, showEntryLoads hdl e)
+    | _ ->
+      e
+
+  /// Finds the definition of the given variable as the given function finds
+  /// it, but shows what it reads from a table as showEntryLoads does.
+  let showingEntryLoads (ctx: CFGBuildingContext<_, _>) findDef v =
+    match findDef v with
+    | Some(Def(v, e)) -> Some(Def(v, showEntryLoads ctx.BinHandle e))
+    | def -> def
+
   /// Finds the jump table that the given target of the indirect jump at insAddr
   /// reads, expanding the target one step at a time until detect finds one in
   /// what fold makes of the step.
   let findSymbPattern expandPhi findConst findDef fold ctx insAddr exp =
-    let findDefOfStep = findDefToExpand ctx findDef
+    let findDefOfStep = findDefToExpand ctx findDef |> showingEntryLoads ctx
     let rec find depth exp =
 #if CFGDEBUG
       dbglog ManagerTid "JumpTable"
@@ -892,7 +925,7 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
           find (depth + 1) e
         else
           Error ErrorCase.ItemNotFound
-    find 0 exp
+    find 0 (showEntryLoads ctx.BinHandle exp)
 
   let findConstFromIRCFG (state: LowUIRSparseDataFlow.State<_>) v =
     state.TryGetAbsValueOfSSAVar v
@@ -1063,8 +1096,7 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
     match findConst v, v.Kind with
     | ConstantDomain.Const _ as c, _ ->
       c
-    | c, GlobalVar(_, addr) when v.Identifier = 0 ->
-      let rt = WordSize.toRegType (hdl: BinHandle).File.ISA.WordSize
+    | c, GlobalVar(rt, addr) when v.Identifier = 0 ->
       LoaderOnlyMemory.tryRead hdl addr rt
       |> Option.map ConstantDomain.Const
       |> Option.defaultValue c
@@ -1191,6 +1223,12 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
         Some(Def(v, Num bv))
       | _ ->
         def
+    | Some(Def(_, Var { Kind = GlobalVar(_, addr); Identifier = 0 })) as def ->
+      match findConst v with
+      | ConstantDomain.Const bv when LoaderOnlyMemory.isInGOT hdl.File addr ->
+        Some(Def(v, Num bv))
+      | _ ->
+        def
     | def ->
       def
 
@@ -1202,6 +1240,7 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
     | Var { Kind = GlobalVar(_, addr); Identifier = 0 }
     | Cast(_, _, Var { Kind = GlobalVar(_, addr); Identifier = 0 }) ->
       LoaderOnlyMemory.contains hdl.File addr
+      && mayBeInPool hdl addr
       && not (BinFileOps.isRelocationAddr hdl.File addr)
     | _ ->
       false
@@ -1209,8 +1248,7 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
   /// Finds the definition of the given variable as the given function finds
   /// it, except that a value that the code reads from a literal pool defines
   /// it as the constant that the data flow gives it, which the definition
-  /// leaves unknown, as memory in the data flow has no width to read the
-  /// binary by. What a literal pool holds is the same on every path.
+  /// leaves unknown. What a literal pool holds is the same on every path.
   let findDefOrLiteral hdl findConst findDef (v: Variable) =
     match findDef v with
     | Some(Def(_, e)) as def when readsLiteral hdl e ->

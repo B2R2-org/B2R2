@@ -269,6 +269,7 @@ type CFGRecovery<'FnCtx, 'GlCtx
       ctx.ForgetsWrittenSlots <- rules.ForgetsWrittenSlots ctx
       ctx.TracksPointerWrites <- rules.TracksPointerWrites ctx
       ctx.FoldsIndexOffsetIntoLoad <- rules.FoldsIndexOffsetIntoLoad ctx
+      ctx.TracksGlobalPointers <- rules.TracksGlobalPointers ctx
 
     member _.OnFinish ctx = onFinish ctx this (rulesOf ctx) postAnalysis
 
@@ -306,6 +307,15 @@ type CFGRecovery<'FnCtx, 'GlCtx
         |> Array.distinct
       | _ ->
         pastNewNext
+
+  interface ICFGRejudgingStrategy<'FnCtx, 'GlCtx> with
+    member _.FindNeverReturningCalls(built, neverReturns) =
+      match Array.tryHead built with
+      | Some b ->
+        let hdl = b.Context.BinHandle
+        PointedCalls.findNeverReturning hdl built neverReturns
+      | None ->
+        [||]
 
   interface ICFGSelectiveRevisingStrategy<'FnCtx, 'GlCtx> with
     member _.TryFindRevisionInputs builder =

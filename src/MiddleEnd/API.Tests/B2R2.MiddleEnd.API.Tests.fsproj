@@ -29,6 +29,8 @@
     <Compile Include="FunctionIdentificationTests.fs" />
     <Compile Include="TailCallEvidenceTests.fs" />
     <Compile Include="RevisionWatchersTests.fs" />
+    <Compile Include="CallTargetOriginTests.fs" />
+    <Compile Include="VariableWritersTests.fs" />
     <Compile Include="BinaryBrewTests.fs" />
     <Compile Include="CrossReferencesTests.fs" />
     <Compile Include="PEBinaryBrewTests.fs" />

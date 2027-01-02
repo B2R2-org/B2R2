@@ -305,6 +305,18 @@ type BinaryBrewTests() =
     patch 0x103c ("e9f5ffffff" + String.replicate 16 "90") (* clamp *)
     BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
 
+  /// Recovers the given code laid at the entry point of elf_x64_eh_frame,
+  /// 0x1100, once no frame tells of its code, and .bss takes 0x20 bytes from
+  /// 0x4020 on.
+  let recoverFramelessOnX64 (code: string list) =
+    let bytes = readZippedBinary "elf_x64_eh_frame"
+    Array.fill bytes 0x1100 0x1a6 0xccuy (* the whole of .text *)
+    (ByteArray.ofHexString (String.concat "" code)).CopyTo(bytes, 0x1100)
+    Array.fill bytes 0x2050 0xf4 0uy (* the whole of .eh_frame *)
+    bytes[0x180] <- 0xe0uy (* the size of the segment in memory *)
+    bytes[0x3fd8] <- 0x20uy (* the size of .bss *)
+    brewUncovered (BinHandle.LoadFileBytes(bytes, ISA "x64"))
+
   /// Wraps the default strategy, letting a test take over how it orders and
   /// handles each action and how it makes and resets its contexts.
   let wrapStrategyWith judge onAction (contexts: IContextProvidable<_, _>) =
@@ -498,6 +510,22 @@ type BinaryBrewTests() =
     let actual = jmptbl.NumEntries, jumpTargets fn jmptbl
     Assert.AreEqual<int * Addr list>(expected, actual)
 
+  (* LLD pads the functions of an image that has a section for each of them with
+     int3 rather than nops, so the dummy entries of pick point at int3 here. An
+     int3 that ud2 follows is a case instead, as Chrome crashes that way. *)
+  [<DataRow("cccccccccccccccccccccccccc", false)>]
+  [<DataRow("cc0f0bcccccccccccccccccccc", true)>]
+  [<TestMethod>]
+  member _.``A table entry to int3 before a function is a hole``(hex, isCase) =
+    let bytes = readZippedBinary "elf_x64_jmptbl"
+    (ByteArray.ofHexString hex).CopyTo(bytes, 0x333) (* from the end of pick *)
+    let brew = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64"))
+    let fn = brew.Functions[0x201300UL]
+    let cases = [ 0x201312UL; 0x201319UL; 0x201322UL; 0x20132aUL ]
+    let targets = if isCase then cases @ [ 0x201333UL ] else cases
+    let expected = [ 0x20025cUL, 6, targets ]
+    Assert.AreEqual<(Addr * int * Addr list) list>(expected, jumpTablesOf fn)
+
   /// Checks that a function lets go of the statements of its blocks once it
   /// is done, as a recovery of a big binary otherwise holds those of every
   /// function at once, and that its blocks give them back when asked.
@@ -515,6 +543,23 @@ type BinaryBrewTests() =
     for blk in blocks do
       Assert.AreNotEqual<int>(0, blk.Internals.LiftedInstructions.Length)
     Assert.AreEqual<bool>(true, blocks |> List.forall _.HoldsStatements)
+
+  /// GCC folds the index of a switch that it knows, as in the copy of a loop
+  /// that it peels, and still jumps through the entry of the table, which the
+  /// code then reaches from the PC alone.
+  [<TestMethod>]
+  member _.``A jump through one entry reached from the PC is a table``() =
+    let bytes = readZippedBinary "elf_x64_jmptbl"
+    let code =
+      [ "48630559efffff" (* movsxd rax, dword ptr [rip-0x10a7], 0x200260 *)
+        "488d154eefffff" (* lea rdx, [rip-0x10b2], 0x20025c *)
+        "4801d0" (* add rax, rdx *)
+        "ffe0" (* jmp rax *) ]
+    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x300)
+    let brew = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64"))
+    let tables = brew.Functions[0x201300UL].JumpTables
+    let found = tables |> Array.map (fun t -> t.TableAddress, t.NumEntries)
+    CollectionAssert.AreEqual([| 0x200260UL, 1 |], found)
 
   /// The recovery parses only what it reaches, so it sweeps no binary, which
   /// the collection of instructions does once someone asks for it.
@@ -1862,6 +1907,31 @@ type BinaryBrewTests() =
     let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
     let targets = [ 0x40102aUL; 0x401030UL; 0x401036UL ]
     let expected = [ 0x402008UL, 3, targets ]
+    let actual = jumpTablesOf fns[0x40100eUL]
+    Assert.AreEqual<(Addr * int * Addr list) list>(expected, actual)
+
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A jump table of a cold part starts with a case in the part``() =
+    (* The cold part of pick, at 0x401000, holds the whole switch here, and the
+       first two cases along with it. They lie out of the range of pick, yet
+       they are no cases of another function, which the table would start past.
+       The part takes the place of clamp.cold, whose FDE goes past the code. *)
+    let bytes = readZippedBinary "elf_x64_framelesscold"
+    let patch (offset: int) hex =
+      (ByteArray.ofHexString hex).CopyTo(bytes, offset)
+    patch 0x1000 "486304814801c8ffe0" (* movsxd; add rax,rcx; jmp rax *)
+    patch 0x1009 "c3c3c3" (* cases 1 and 2: ret, and one more *)
+    patch 0x1011 "488d0de80f0000" (* pick: lea rcx,[rip+0xfe8], the table *)
+    patch 0x1018 "85ff0f88e0ffffff" (* test edi,edi; js 0x401000 *)
+    patch 0x1020 (String.replicate 10 "90")
+    patch 0x103c "31c0c3" (* clamp: xor eax,eax; ret *)
+    patch 0x2000 "09f0ffff0af0ffff" (* cases 1 and 2: 0x401009 and 0x40100a *)
+    patch 0x2064 "0c000000000e1000" (* the FDE of pick.cold: 12 bytes, CFA 16 *)
+    patch 0x2088 "deefffff01000000" (* the FDE of clamp.cold: 0x401066 *)
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    let targets = [ 0x401009UL; 0x40100aUL; 0x401030UL; 0x401036UL ]
+    let expected = [ 0x402000UL, 4, targets ]
     let actual = jumpTablesOf fns[0x40100eUL]
     Assert.AreEqual<(Addr * int * Addr list) list>(expected, actual)
 
@@ -4104,3 +4174,73 @@ type BinaryBrewTests() =
       |> Array.collect cfg.GetPredEdges
       |> Array.map _.Label
     CollectionAssert.AreEqual([| ExceptionFallThroughEdge |], kinds)
+
+  (* f stores the address of x in the variable at 0x4030 and calls through the
+     variable later. Only that tells of x, as g runs on into it, as a function
+     does past a call that the recovery has yet to find never to return. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A pointer that x64 code calls through is a function``() =
+    let entriesWith call =
+      let fns =
+        recoverFramelessOnX64
+          [ "e830000000" (* main: call f *)
+            "e826000000" (* call g *)
+            "c3" (* ret *)
+            String.replicate 37 "90" (* nops *)
+            "31f6" (* 0x1130: g: xor esi, esi *)
+            "31c0" (* 0x1132: x: xor eax, eax *)
+            "c3" (* ret *)
+            "488d05f6ffffff" (* 0x1135: f: lea rax, [x] *)
+            "488905ed2e0000" (* mov [0x4030], rax *)
+            "31ff" (* xor edi, edi *)
+            call (* 0x1145 *)
+            "c3" (* ret *) ]
+      Seq.toArray fns.Addresses
+    let callSlot = "ff15e52e0000" (* call [0x4030] *)
+    let callUnlessNull = (* mov rax, [0x4030]; test rax, rax; je; call rax *)
+      "488b05e42e0000" + "4885c0" + "7402" + "ffd0"
+    let nop6 = "660f1f440000"
+    CollectionAssert.Contains(entriesWith callSlot, 0x1132UL)
+    CollectionAssert.Contains(entriesWith callUnlessNull, 0x1132UL)
+    CollectionAssert.DoesNotContain(entriesWith nop6, 0x1132UL)
+
+  (* die ends with a call through the variable at 0x4030, which only set stores
+     in: its argument, which is h, which never returns, so neither does die.
+     Nothing tells once init stores two words at once from 0x4028 on, or takes
+     the address of what lies at 0x4020, unless it shows that another variable
+     lies between, at 0x4028. *)
+  [<TestMethod>]
+  [<Timeout(10000)>]
+  member _.``A call through a variable ends unless others may set it``() =
+    let statusWith init =
+      let pads = 15 - String.length init / 2
+      let fns =
+        recoverFramelessOnX64
+          [ "488d3d39000000" (* main: lea rdi, [h] *)
+            "e824000000" (* call set *)
+            "e83f000000" (* call init *)
+            "e84a000000" (* call die *)
+            "c3" (* ret *)
+            String.replicate 25 "90" (* nops *)
+            "48893df92e0000" (* 0x1130: set: mov [0x4030], rdi *)
+            "c3" (* ret *)
+            "9090909090909090" (* nops *)
+            "ebfe" (* 0x1140: h: jmp h *)
+            "9090909090909090909090909090" (* nops *)
+            init (* 0x1150: init *)
+            "c3" (* ret *)
+            String.replicate pads "90" (* nops *)
+            "4883ec08" (* 0x1160: die: sub rsp, 8 *)
+            "ff15c62e0000" (* call [0x4030] *)
+            "4883c408" (* add rsp, 8 *)
+            "c3" (* ret *) ]
+      fns[0x1160UL].NoRet
+    let nop7 = "0f1f8000000000"
+    let movups = "0f1105d12e0000" (* movups [0x4028], xmm0 *)
+    Assert.AreEqual<NonReturningStatus>(NoRet, statusWith nop7)
+    let store = "488905d12e0000" (* mov [0x4028], rax *)
+    let take = "488d05c22e0000" (* lea rax, [0x4020] *)
+    Assert.AreEqual<NonReturningStatus>(NotNoRet, statusWith movups)
+    Assert.AreEqual<NonReturningStatus>(NotNoRet, statusWith (nop7 + take))
+    Assert.AreEqual<NonReturningStatus>(NoRet, statusWith (store + take))

@@ -77,5 +77,10 @@ and JumpTableRecoveryDecision =
   | StopRecoveryAndContinue
   /// Do not recover the table from where its code computes it to start, since
   /// that address lies within the entries of another table, which end at the
-  /// given address: the table may start there instead.
-  | Overlapping of tableEnd: Addr
+  /// given address: the table may start there instead. This also tells whether
+  /// a lower jump of the same function holds the other table.
+  | Overlapping of tableEnd: Addr * isHeldByLowerJump: bool
+  /// Do not recover the table for now, since nothing tells where it starts: it
+  /// lies past the table of an earlier jump of the function, whose end nothing
+  /// tells. The tables of other jumps may tell once they are recovered.
+  | StartUnknown

@@ -57,31 +57,34 @@ let initialValue (hdl: BinHandle) =
     let bias = BitVector(-(int64 hdl.Conventions.Stack.Bias), rt)
     Some(Regular rid, AddressDomain.StackAddr bias)
 
-/// Gets the kind of the variable that names the memory at the given address,
-/// if the address is a known one: a slot of the stack frame or a global
-/// variable.
-let tryGetMemoryVarKind = function
+/// Gets the kind of the variable that names what the code accesses as a value
+/// of the given type at the given address, if the address is a known one: a
+/// slot of the stack frame or a global variable.
+let tryGetMemoryVarKind rt = function
   | AddressDomain.OnStack off -> Some(StackLocal(toFrameOffset off))
-  | AddressDomain.Const addr -> Some(Global(addr.ToUInt64()))
+  | AddressDomain.Const addr -> Some(Global(rt, addr.ToUInt64()))
   | _ -> None
 
 /// Evaluates the given expression in the address domain at the given point,
-/// resolving every variable it reads through `evalVar`. The domain follows no
-/// value through memory, so what a load reads is unknown once its address is
-/// known.
-let rec evalExpr evalVar pt (e: Expr) =
+/// resolving every variable it reads through `evalVar`, and the PC through
+/// `pcAt`, which an instruction reaches a global variable from as x86-64 code
+/// does. The domain follows no value through memory, so what a load reads is
+/// unknown once its address is known.
+let rec evalExpr pcAt evalVar pt (e: Expr) =
   match e with
   | Num(Value = bv) ->
     AddressDomain.Const bv
+  | PCVar(Type = rt) ->
+    AddressDomain.Const(BitVector((pcAt pt: Addr), rt))
   | Var _ | TempVar _ ->
     evalVar (VarKind.ofIRExpr e) pt
   | Load(Addr = addr) ->
-    match evalExpr evalVar pt addr with
+    match evalExpr pcAt evalVar pt addr with
     | AddressDomain.Undef -> AddressDomain.Undef
     | _ -> AddressDomain.NotAConst
   | BinOp(Op = binOpType; Left = e1; Right = e2) ->
-    let v1 = evalExpr evalVar pt e1
-    let v2 = evalExpr evalVar pt e2
+    let v1 = evalExpr pcAt evalVar pt e1
+    let v2 = evalExpr pcAt evalVar pt e2
     match binOpType with
     | BinOpType.ADD -> AddressDomain.add v1 v2
     | BinOpType.SUB -> AddressDomain.sub v1 v2

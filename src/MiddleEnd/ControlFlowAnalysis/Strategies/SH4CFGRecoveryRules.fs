@@ -225,6 +225,8 @@ module private SH4CFGRecoveryRules =
 type internal SH4CFGRecoveryRules<'FnCtx, 'GlCtx>() =
   inherit CFGRecoveryRules<'FnCtx, 'GlCtx>()
 
+  override _.TracksGlobalPointers _ = true
+
   override _.RefutesCallee(_, callee) = callee % 2UL <> 0UL
 
   override _.TryResolveIndirectCallee(ctx, caller) =

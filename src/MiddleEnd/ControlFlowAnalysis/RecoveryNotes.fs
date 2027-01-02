@@ -52,6 +52,10 @@ type internal RecoveryNotes() =
   /// function loads, which never return.
   member val CallsBeforeLiterals = HashSet<Addr>()
 
+  /// Gets the addresses of the indirect calls through global variables that
+  /// only ever point to functions that never return.
+  member val NeverReturningCalls = HashSet<Addr>()
+
   /// Gets the addresses of the indirect jumps that return to the caller.
   member val LinkReturns = HashSet<Addr>()
 
@@ -77,6 +81,14 @@ type internal RecoveryNotes() =
   /// Gets the jump tables of the function by their addresses.
   member val JumpTables = Dictionary<Addr, JmpTableInfo>()
 
+  /// Gets the indirect calls of the function, if the recovery tracks global
+  /// pointers, which finish with the function that they go to through one.
+  member val IndirectCalls = HashSet<CallSite>()
+
+  /// Gets or sets what the function does to the global variables that may hold
+  /// pointers to code.
+  member val GlobalPointerUses: GlobalPointerUse[] = [||] with get, set
+
   /// Tells whether the function has ever had a jump table, even before it
   /// started over.
   member val HasHadJumpTable = false with get, set
@@ -90,3 +102,5 @@ type internal RecoveryNotes() =
     this.JumpReturns.Clear()
     this.BlocksPastBoundary.Clear()
     this.JumpTables.Clear()
+    this.IndirectCalls.Clear()
+    this.GlobalPointerUses <- [||]

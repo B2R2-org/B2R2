@@ -10,6 +10,8 @@
     <Compile Include="ISSAStackPointerObserver.fs" />
     <Compile Include="SSAForm.fs" />
     <Compile Include="SSALifterFactory.fs" />
+    <Compile Include="MemoryWrites.fs" />
+    <Compile Include="TakenSlots.fs" />
     <Compile Include="SSAPromoterFactory.fs" />
   </ItemGroup>
 

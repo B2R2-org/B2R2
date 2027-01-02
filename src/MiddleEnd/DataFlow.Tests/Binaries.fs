@@ -91,14 +91,23 @@ let private elfDir =
   AppDomain.CurrentDomain.BaseDirectory
   + "../../../../../FrontEnd/BinFile.Tests/ELF/"
 
-/// Loads the named big-endian MIPS32 fixture among the ELF fixtures, once the
-/// bytes at the given offset of the file become the given hex of words.
-let loadPatchedMIPS name (offset: int) (hex: string) =
+/// Reads the named one among the ELF fixtures.
+let private readELF name =
   use archive = ZipFile.OpenRead(elfDir + name + ".zip")
   use stream = archive.GetEntry(name).Open()
   use ms = new MemoryStream()
   stream.CopyTo ms
-  let bytes = ms.ToArray()
+  ms.ToArray()
+
+/// Loads the named PA-RISC fixture among the ELF fixtures.
+let loadPARISC name =
+  let isa = ISA(Architecture.PARISC, Endian.Big, WordSize.Bit32)
+  BinHandle.LoadFileBytes(readELF name, isa)
+
+/// Loads the named big-endian MIPS32 fixture among the ELF fixtures, once the
+/// bytes at the given offset of the file become the given hex of words.
+let loadPatchedMIPS name (offset: int) (hex: string) =
+  let bytes = readELF name
   (ByteArray.ofHexString hex).CopyTo(bytes, offset)
   BinHandle.LoadFileBytes(bytes, ISA "mips32")
 

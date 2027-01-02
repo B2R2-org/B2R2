@@ -92,14 +92,21 @@ type internal EntryValueTracker(hdl: BinHandle) =
     | _ ->
       ValueNone
 
+  /// Returns how far the stack pointer points past where it pointed as the
+  /// code was entered, if the way so far tells.
+  member _.StackPointerOffset with get() =
+    match stackPointer with
+    | Some rid ->
+      match registers.TryGetValue rid with
+      | true, value -> tryGetSlot value
+      | false, _ -> ValueSome 0L
+    | None ->
+      ValueNone
+
   /// Checks if the stack pointer points where it pointed as the code was
   /// entered.
-  member _.KeepsStackPointer with get() =
-    stackPointer
-    |> Option.exists (fun rid ->
-      match registers.TryGetValue rid with
-      | true, value -> value = ValueSome { Register = rid; Offset = 0L }
-      | false, _ -> true)
+  member this.KeepsStackPointer with get() =
+    this.StackPointerOffset = ValueSome 0L
 
   /// Evaluates the given expression in terms of what a register held as the
   /// code was entered, if the way so far tells. A value whose low part alone

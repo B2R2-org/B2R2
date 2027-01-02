@@ -387,7 +387,11 @@ type SH4FunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
 
     member _.IdentifyMore recovered =
       let internals = recovered |> Array.filter (fun fn -> not fn.IsExternal)
-      Array.append (findLoadedEntries internals) (findNextStarts internals)
+      Array.concat
+        [ findLoadedEntries internals
+          findNextStarts internals
+          (PointedCalls.findFunctions hdl internals).Entries
+          |> Array.filter isCodePointer ]
       |> Array.distinct
 
   /// Reads the literals that the code of a function loads and the data that it

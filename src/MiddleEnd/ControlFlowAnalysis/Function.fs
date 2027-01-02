@@ -151,6 +151,8 @@ type Function(entryPoint,
 
   let mutable isPresumed = false
 
+  let mutable globalPointerUses: GlobalPointerUse[] = [||]
+
   /// Creates a function without a CFG nor callees, as for an external
   /// function, which has no code to build one from, nor any reference.
   new(entryPoint, name, noret, callers, jmptbls, isExtern) =
@@ -216,6 +218,12 @@ type Function(entryPoint,
   member _.Fragments
     with get(): AddrRange[] = fragments
      and internal set v = fragments <- v
+
+  /// Returns what this function does to the global variables that may hold
+  /// pointers to code, if the recovery tracks that.
+  member internal _.GlobalPointerUses
+    with get(): GlobalPointerUse[] = globalPointerUses
+     and set v = globalPointerUses <- v
 
   /// Tells whether this is a fragment that the recovery builds on its own,
   /// which is no function: code that a function jumps to where no function
@@ -295,6 +303,7 @@ type Function(entryPoint,
       |> Function.Merge
     fn.IsFragment <- ctx.IsFragmentUnit
     fn.IsPresumed <- ctx.IsPresumed
+    fn.GlobalPointerUses <- ctx.GlobalPointerUses
     fn
 
   /// Creates a function of what the given context has built, joined with the
