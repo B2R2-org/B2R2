@@ -109,3 +109,22 @@ type TailCallEvidenceTests() =
       |> TailCallEvidence.leavesStackAsEntered ctx
     Assert.AreEqual<bool>(true, leavesAsEntered 0x10UL 0x17UL)
     Assert.AreEqual<bool>(false, leavesAsEntered 0x20UL 0x26UL)
+
+  /// Checks that code holds a frame as long as the stack pointer is known to
+  /// point below where it did on entry, and that nothing tells once the code
+  /// has aligned the stack.
+  [<TestMethod>]
+  [<DataRow("53eb00", true)>] (* push rbx; jmp *)
+  [<DataRow("4883ec0890eb00", true)>] (* sub rsp,8; nop; jmp *)
+  [<DataRow("535beb00", false)>] (* push rbx; pop rbx; jmp *)
+  [<DataRow("90eb00", false)>] (* nop; jmp *)
+  [<DataRow("4883c408eb00", false)>] (* add rsp,8; jmp *)
+  [<DataRow("534883e4f0eb00", false)>] (* push rbx; and rsp,-16; jmp *)
+  member _.``Code holds a frame until it frees it``(code: string, expected) =
+    let bytes = code + "c3" |> ByteArray.ofHexString
+    let brew = BinaryBrew(BinHandle.LoadRawImage(bytes, ISA "x64"))
+    let ctx = brew.Builders[0x0UL].Context
+    let v =
+      ctx.CFG.FindVertexBy(fun v ->
+        v.VData.Internals.PPoint = ProgramPoint(0x0UL, 0))
+    Assert.AreEqual<bool>(expected, TailCallEvidence.holdsFrame ctx v)

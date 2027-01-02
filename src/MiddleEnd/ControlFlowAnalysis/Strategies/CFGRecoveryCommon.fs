@@ -1622,22 +1622,33 @@ module internal CFGRecoveryCommon =
       | Ok sec -> int (sec.Address + sec.Size - tblAddr) / jmptbl.EntrySize
       | Error _ -> System.Int32.MaxValue
 
+  /// Checks if the jump of the given table is one of a switch for sure, even
+  /// if the address of the table holds what is no code, so that the table must
+  /// start past there. It is if the entries count from a base apart from the
+  /// table. Entries that are addresses of their own may be those of a table of
+  /// functions, which may hold null as well, unless the function of the given
+  /// context still holds its frame as it jumps, which it frees before it calls
+  /// another as its tail. Entries that count from the table itself leave
+  /// nothing to tell that its address is right: an entry read past the end of
+  /// another table may lead amid an instruction, where the bytes read as code
+  /// that changes the address, which then tells of no folded index.
+  let switchesForSure ctx (jmptbl: JmpTableInfo) =
+    if jmptbl.JumpBase = 0UL then
+      tryGetCallerVertex ctx (LeafCallSite jmptbl.InsAddr)
+      |> Option.exists (TailCallEvidence.holdsFrame ctx)
+    else
+      jmptbl.JumpBase <> jmptbl.TableAddress
+
   /// Finds the first entry of the given table that is a case of the function of
   /// the given context, as isFirstCase tells, skipping those that lead
   /// elsewhere. This returns its index, along with whether the entries skipped
   /// hold what no table of the function does: a case of another function, and
   /// what is no code at all, as other data than a table. The latter is skipped
-  /// only if the entries count from a base apart from the table. Entries that
-  /// are addresses of their own may be those of a table of functions, which may
-  /// hold null as well. Entries that count from the table itself leave nothing
-  /// to tell that its address is right: an entry read past the end of another
-  /// table may lead amid an instruction, where the bytes read as code that
-  /// changes the address, which then tells of no folded index.
+  /// only if the jump shows that it switches, as switchesForSure tells.
   let tryFindFirstCase ctx rules (jmptbl: JmpTableInfo) =
     let hdl = (ctx: CFGBuildingContext<_, _>).BinHandle
     let limit = countSkippable ctx jmptbl
-    let hasOwnBase =
-      jmptbl.JumpBase <> 0UL && jmptbl.JumpBase <> jmptbl.TableAddress
+    let isSwitch = lazy switchesForSure ctx jmptbl
     let rec skip hasCase hasData idx =
       match JmpTableInfo.tryReadTarget hdl jmptbl idx with
       | _ when idx >= limit ->
@@ -1645,7 +1656,7 @@ module internal CFGRecoveryCommon =
       | Some target when isFirstCase ctx rules jmptbl target ->
         Some(idx, hasCase, hasData)
       | Some target when not (isExecutableAddr ctx target) ->
-        if hasOwnBase then skip hasCase true (idx + 1) else None
+        if isSwitch.Value then skip hasCase true (idx + 1) else None
       | Some target when not (isInOwnFragment ctx jmptbl target) ->
         let hasCase = hasCase || isOthersCase ctx rules jmptbl target
         skip hasCase hasData (idx + 1)

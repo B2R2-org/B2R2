@@ -590,6 +590,36 @@ type TaskSchedulerTests() =
       |> Array.sort
     CollectionAssert.AreEqual([| 0x40UL, 2; 0x48UL, 2; 0x50UL, 2 |], tables)
 
+  (* f folds the smallest index, four, into the address of a table whose
+     entries are addresses of their own, so the address lies within a string
+     before the table. f jumps with its frame still up, so the jump is no call
+     of a function as its tail, and the table is no table of functions, which
+     may hold what is no code: it starts at the first case. Without a frame,
+     nothing tells the jump from such a call. *)
+  [<DataRow("53", "5b", 2)>] (* push rbx; pop rbx *)
+  [<DataRow("90", "90", 0)>] (* nop; nop *)
+  [<TestMethod>]
+  member _.``A frame tells a switch from a tail call``(enter, leave, count) =
+    let bytes = readZippedBinary "elf_x64_exec"
+    let code =
+      [ enter (* f: *)
+        "ff24fd60104000" (* jmp qword ptr [rdi*8 + 0x401060], the string *)
+        leave + "c3" (* 0x8: ret *)
+        leave + "c3" (* 0xa: ret *)
+        "0f1f4000" (* nop *)
+        "666f6c64656420696e746f2061646472" (* 0x10: "folded into addr" *)
+        "65737365732100000000000000000000" (* 0x20: "esses!" *)
+        "58104000000000005a10400000000000" (* 0x30: the table of f *)
+        "0000000000000000" ]
+    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x1050)
+    let hdl = BinHandle.LoadFileBytes(bytes, ISA "x64")
+    let tables =
+      recoverFrom ignore None [| 0x401050UL |] hdl
+      |> Array.collect _.JumpTables
+      |> Array.map (fun tbl -> tbl.TableAddress - 0x401050UL, tbl.NumEntries)
+    let expected = if count = 0 then [||] else [| 0x30UL, count |]
+    CollectionAssert.AreEqual(expected, tables)
+
   (* f and g jump through a table of functions that holds g itself. g finds its
      own entry there, which ends the table no more than those of the others do,
      neither for g nor for f, whichever of them builds first. *)

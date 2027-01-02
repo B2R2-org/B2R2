@@ -228,18 +228,34 @@ module internal TailCallEvidence =
         onStmt stmt
         tracker.Follow stmt)
 
+  /// Follows a way from the entry of the code of the given context through the
+  /// given vertex, and through the summaries of the callees on it, if any way
+  /// leads there.
+  let private tryFollowThrough (ctx: CFGBuildingContext<_, _>) v =
+    let tracker = EntryValueTracker ctx.BinHandle
+    tryFindWayTo ctx v
+    |> Option.map (fun way ->
+      List.iter (follow tracker ignore) way
+      tracker)
+
   /// Checks if the stack pointer points where it pointed as the code of the
   /// given context was entered, on exit from the given vertex, along a way
-  /// there through the summaries of the callees on it. Every way to a place
-  /// in compiled code leaves the stack pointer the same.
-  let leavesStackAsEntered (ctx: CFGBuildingContext<_, _>) v =
-    let tracker = EntryValueTracker ctx.BinHandle
-    match tryFindWayTo ctx v with
-    | Some way ->
-      List.iter (follow tracker ignore) way
-      tracker.KeepsStackPointer
-    | None ->
-      false
+  /// there, as tryFollowThrough follows one. Every way to a place in compiled
+  /// code leaves the stack pointer the same.
+  let leavesStackAsEntered ctx v =
+    tryFollowThrough ctx v
+    |> Option.exists _.KeepsStackPointer
+
+  /// Checks if the code of the given context holds a frame of its own on exit
+  /// from the given vertex, along a way there, as tryFollowThrough follows one:
+  /// the stack pointer is known to point below where it pointed as the code was
+  /// entered. Code frees its frame before it calls a function as its tail, so
+  /// a jump that ends the vertex is no such call. That the way does not tell
+  /// where the stack pointer points, as past an alignment, tells nothing.
+  let holdsFrame ctx v =
+    tryFollowThrough ctx v
+    |> Option.exists (fun tracker ->
+      tracker.StackPointerOffset |> ValueOption.exists (fun n -> n < 0L))
 
   /// Checks if the code of the given context has readied a frame and freed it
   /// by the end of the given vertex, along a way there as leavesStackAsEntered
