@@ -15,6 +15,7 @@
     <Compile Include="CompactBlockIndex.fs" />
     <Compile Include="LeaderSet.fs" />
     <Compile Include="FrameEvidence.fs" />
+    <Compile Include="RelocatedTarget.fs" />
     <Compile Include="BBLFactory.fs" />
     <Compile Include="IResettable.fs" />
     <Compile Include="IContextProvidable.fs" />

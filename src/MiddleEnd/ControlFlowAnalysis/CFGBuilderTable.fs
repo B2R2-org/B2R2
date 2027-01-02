@@ -143,9 +143,16 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
   /// later on.
   let provenEntries = HashSet<Addr>()
 
+  /// The operands of calls and jumps that stand for external functions, which
+  /// lie amid the code of a function, and so bound none around them.
+  let operands = HashSet<Addr>()
+
   /// Checks if the builder at the given address bounds the functions around
   /// it.
-  let isBounding addr = not (retired.Contains addr || fragments.Contains addr)
+  let isBounding addr =
+    not (retired.Contains addr
+         || fragments.Contains addr
+         || operands.Contains addr)
 
   /// Checks if a fragment that has not retired starts at the given address.
   let isLiveFragment addr =
@@ -317,7 +324,7 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
   let tagOwnSymbol reference symbol =
     match reference with
     | PLTTrampoline _ -> symbol + "@plt"
-    | RelocationSlot _ -> symbol + "@got"
+    | RelocationSlot _ | RelocatedOperand _ -> symbol + "@got"
 
   let getOrCreateExternalBuilder (reference: ExternalFunctionReference) name =
     match builders.TryGetValue reference.ReferenceAddress with
@@ -327,6 +334,9 @@ type CFGBuilderTable<'FnCtx, 'GlCtx>
       match reference with
       | RelocationSlot slot when isOwnFunctionSlot slot ->
         addExternalBuilder reference name (tagOwnSymbol reference name)
+      | RelocatedOperand operand ->
+        operands.Add operand |> ignore
+        addExternalBuilder reference name name
       | _ ->
         addExternalBuilder reference name name
 

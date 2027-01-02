@@ -547,6 +547,15 @@ type ELFBinFile(path, bytes: byte[], baseAddrOpt, rfOpt) =
            RelSymbol = Some({ SymName = name }) })
       when kind = uint64 RelocationX64.R_X86_64_GLOB_DATA ->
       Ok(BinRelocationValue.Bound name)
+    (* PC32 has the operand of a call or jump reach `name`: the loader writes
+       how far the symbol lies from the end of the operand, four bytes past its
+       start. If the linker has resolved the operand, and left its relocation
+       only for other tools to read, the operand holds another addend. *)
+    | Ok({ RelKind = RelocationKind(MachineType.EM_386, kind)
+           RelSymbol = Some({ SymName = name })
+           RelAddend = 0xfffffffcUL })
+      when kind = uint64 RelocationX86.R_386_PC32 && name <> "" ->
+      Ok(BinRelocationValue.Bound name)
     (* RELATIVE writes loadBase + addend without symbol lookup. IRELATIVE is
        intentionally excluded because its addend names a resolver, not the
        address ultimately written into the slot. *)

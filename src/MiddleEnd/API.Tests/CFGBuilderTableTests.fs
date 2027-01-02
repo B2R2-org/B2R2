@@ -85,6 +85,16 @@ type CFGBuilderTableTests() =
     CollectionAssert.AreEqual(Array.empty<Addr>, stops ())
 
   [<TestMethod>]
+  member _.``An operand that stands for an import bounds no function``() =
+    (* The operand at 0x11 lies amid the code of the function at 0x0, which
+       goes on past it, up to the function at 0x30. *)
+    let table = tableOf ()
+    table.TryGetOrCreateBuilder(null, 0x0UL) |> ignore
+    table.GetOrCreateExternalBuilder(RelocatedOperand 0x11UL, "f") |> ignore
+    table.TryGetOrCreateBuilder(null, 0x30UL) |> ignore
+    Assert.AreEqual(Some 0x30UL, table[0x0UL].NextFunctionAddress)
+
+  [<TestMethod>]
   member _.``A retired fragment that a call proves a function is back``() =
     (* The fragment at 0x20 retires, as nothing goes there any longer, and a
        call that comes to light later proves that a function starts there,
