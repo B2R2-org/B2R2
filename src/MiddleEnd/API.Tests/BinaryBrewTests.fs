@@ -4166,11 +4166,14 @@ type BinaryBrewTests() =
 
   (* die ends with a call through the variable at 0x4030, which only set stores
      in: its argument, which is h, which never returns, so neither does die.
-     Nothing tells once init stores two words at once from 0x4028 on. *)
+     Nothing tells once init stores two words at once from 0x4028 on, or takes
+     the address of what lies at 0x4020, unless it shows that another variable
+     lies between, at 0x4028. *)
   [<TestMethod>]
   [<Timeout(10000)>]
-  member _.``A call through a variable ends unless a wide store sets it``() =
+  member _.``A call through a variable ends unless others may set it``() =
     let statusWith init =
+      let pads = 15 - String.length init / 2
       let fns =
         recoverFramelessOnX64
           [ "488d3d39000000" (* main: lea rdi, [h] *)
@@ -4186,7 +4189,7 @@ type BinaryBrewTests() =
             "9090909090909090909090909090" (* nops *)
             init (* 0x1150: init *)
             "c3" (* ret *)
-            "9090909090909090" (* nops *)
+            String.replicate pads "90" (* nops *)
             "4883ec08" (* 0x1160: die: sub rsp, 8 *)
             "ff15c62e0000" (* call [0x4030] *)
             "4883c408" (* add rsp, 8 *)
@@ -4195,4 +4198,8 @@ type BinaryBrewTests() =
     let nop7 = "0f1f8000000000"
     let movups = "0f1105d12e0000" (* movups [0x4028], xmm0 *)
     Assert.AreEqual<NonReturningStatus>(NoRet, statusWith nop7)
+    let store = "488905d12e0000" (* mov [0x4028], rax *)
+    let take = "488d05c22e0000" (* lea rax, [0x4020] *)
     Assert.AreEqual<NonReturningStatus>(NotNoRet, statusWith movups)
+    Assert.AreEqual<NonReturningStatus>(NotNoRet, statusWith (nop7 + take))
+    Assert.AreEqual<NonReturningStatus>(NoRet, statusWith (store + take))

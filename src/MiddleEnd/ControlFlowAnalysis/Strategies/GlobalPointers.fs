@@ -112,9 +112,9 @@ let tryCountFromGOT (hdl: BinHandle) expr =
   match expr with
   | BinOp(Op = BinOpType.ADD; Left = Var _; Right = Num(Value = disp))
     when hdl.ISA.Arch = Architecture.Intel && disp.Length = 32<rt> ->
-    AddressMentions.gotBasesOf hdl.File
-    |> Array.map (fun got -> (got + disp.ToUInt64()) &&& 0xffffffffUL)
-    |> Array.tryFind hdl.File.IsValidAddr
+    AddressMentions.tryFindGOT hdl.File
+    |> Option.map (fun got -> (got + disp.ToUInt64()) &&& 0xffffffffUL)
+    |> Option.filter hdl.File.IsValidAddr
   | _ ->
     None
 
@@ -156,17 +156,21 @@ let private mayHoldStore hdl wordType (v: IVertex<LowUIRBasicBlock>) =
     if not found && mayStore hdl wordType stmt then found <- true else ())
   found
 
+/// Finds the argument of the function that the given expression gives, if what
+/// the analysis of untouched values finds tells that it is one.
+let tryFindArgument (untouched: Lazy<UntouchedValueAnalysis>) pp src =
+  match untouched.Value.State.Scheme.EvalExpr(pp, src) with
+  | UntouchedValueDomain.Untouched(UntouchedValueDomain.RegisterTag kind) ->
+    Some kind
+  | _ ->
+    None
+
 /// Collects what the blocks of the given CFG store in global variables that may
-/// change, given what the constant propagation and the analysis of untouched
-/// values find in it, which both run only once something asks for them.
-let collectStores hdl constants (untouched: Lazy<UntouchedValueAnalysis>) cfg =
+/// change, given what the constant propagation finds in it, which runs only
+/// once something asks for it, and what finds the argument that a value stored
+/// in a given variable is.
+let collectStores hdl constants tryFindArgument cfg =
   let wordType = WordSize.toRegType (hdl: BinHandle).ISA.WordSize
-  let tryFindArgument pp src =
-    match untouched.Value.State.Scheme.EvalExpr(pp, src) with
-    | UntouchedValueDomain.Untouched(UntouchedValueDomain.RegisterTag kind) ->
-      Some kind
-    | _ ->
-      None
   let width = uint64 (WordSize.toByteWidth hdl.ISA.WordSize)
   let collectFrom (stmt, pp: ProgramPoint) =
     match stmt with
@@ -174,7 +178,7 @@ let collectStores hdl constants (untouched: Lazy<UntouchedValueAnalysis>) cfg =
       match tryFindAddress hdl constants pp dst with
       | Some struct (addr, isAssumed)
         when LoaderOnlyMemory.mayChange hdl.File addr ->
-        findKinds hdl constants tryFindArgument pp src
+        findKinds hdl constants (tryFindArgument addr) pp src
         |> Array.mapi (fun i kind ->
           kind
           |> Option.map (fun kind ->
@@ -222,4 +226,6 @@ let collect (ctx: CFGBuildingContext<_, _>) =
     calls
   else
     let untouched = computeLater (fun () -> ctx.UVA) ctx.CFG
-    Array.append calls (collectStores hdl constants untouched ctx.CFG)
+    let tryFindArgument _ = tryFindArgument untouched
+    collectStores hdl constants tryFindArgument ctx.CFG
+    |> Array.append calls

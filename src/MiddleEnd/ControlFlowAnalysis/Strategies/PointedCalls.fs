@@ -126,32 +126,38 @@ let private propagateConstants hdl entry (cfg: LowUIRCFG) =
   cp.State
 
 /// Reads what the function of the given CFG, which starts at the given entry,
-/// stores in global variables.
-let private readStores hdl entry (cfg: LowUIRCFG) =
+/// stores in global variables, telling whether that is an argument only of the
+/// given variables, as it takes another analysis.
+let private readStores hdl entry (called: HashSet<Addr>) (cfg: LowUIRCFG) =
   let untouched =
     lazy
       let uva = UntouchedValueAnalysis(hdl, cfg.Vertices, entry)
       (uva :> IDataFlowComputable<_, _, _>).Compute cfg |> ignore
       uva
   let constants = lazy propagateConstants hdl entry cfg
-  let stores = GlobalPointers.collectStores hdl constants untouched cfg
+  let tryFindArgument slot pp src =
+    if called.Contains slot then
+      GlobalPointers.tryFindArgument untouched pp src
+    else
+      None
+  let stores = GlobalPointers.collectStores hdl constants tryFindArgument cfg
   for v in cfg.Vertices do v.VData.ReleaseStatements()
   stores
 
-/// What each function stores in global variables, by its CFG, with the counts
-/// of its vertices and edges, as reading it takes a constant propagation over
-/// the whole function, while most functions stay the same from round to round.
-let private storesByCFG = ConditionalWeakTable<LowUIRCFG, _>()
-
-/// The widest store of Intel code: one of a ZMM register.
-[<Literal>]
-let private MaxStoreWidth = 64UL
+/// What each function stores in global variables, by its CFG, along with the
+/// variables that it was read for, with the counts of its vertices and edges,
+/// as reading it takes a constant propagation over the whole function, while
+/// most functions stay the same from round to round.
+let private storesByCFG =
+  ConditionalWeakTable<LowUIRCFG,
+                       int * int * (GlobalPointerUse[] * HashSet<Addr>)>()
 
 /// Lists the addresses that a store in the given variable may name, which
 /// names the first of the variables that it writes.
 let private findStoreAddresses (hdl: BinHandle) slot =
   let width = uint64 (WordSize.toByteWidth hdl.ISA.WordSize)
-  [| for offset in 0UL .. width .. MaxStoreWidth - width -> slot - offset |]
+  let last = VariableWriters.MaxStoreWidth - width
+  [| for offset in 0UL .. width .. last -> slot - offset |]
 
 /// Finds where Intel code may name a variable that it calls through, or None if
 /// its bytes do not tell.
@@ -162,20 +168,48 @@ let private findPlaces hdl facts =
   |> Seq.toArray
   |> AddressMentions.tryFindAny hdl
 
-/// Notes what Intel code stores in the variables that it calls through, which
-/// the functions whose bytes may name one of them tell. The other architectures
-/// note it as the recovery builds each function.
-let private noteStores hdl facts =
-  let holdsPlace =
-    match findPlaces hdl facts with
-    | Some places -> holdsAnyOf places
-    | None -> fun _ -> true
+/// Gives what readStores reads, reading it anew only once the function has
+/// changed, or once the code turns out to call through a variable in which it
+/// stores what may be an argument.
+let private readStoresOnce hdl facts entry cfg =
+  let called = facts.Called
+  let read cfg = readStores hdl entry called cfg, called
+  let stores, asked = readCFGOnce storesByCFG read cfg
+  let isOpen (store: GlobalPointerUse) =
+    store.Kind.IsStoreUnknown
+    && called.Contains store.Slot
+    && not (asked.Contains store.Slot)
+  if Array.exists isOpen stores then
+    storesByCFG.Remove cfg |> ignore
+    readCFGOnce storesByCFG read cfg |> fst
+  else
+    stores
+
+/// Reads what each function that may store in one of the given variables, which
+/// are in order, stores in global variables, given the places in the code that
+/// may name one of them, or None if its bytes do not tell.
+let private readStoresIn hdl facts slots places =
+  let mayStore cfg =
+    match places with
+    | Some places ->
+      holdsAnyOf places cfg
+      && VariableWriters.mayWriteAny hdl slots places cfg
+    | None ->
+      true
   facts.Functions
-  |> Array.filter (fun struct (_, cfg) -> holdsPlace cfg)
-  |> ParallelArray.map (fun struct (entry, cfg) ->
-    struct (entry, readCFGOnce storesByCFG (readStores hdl entry) cfg))
-  |> Array.iter (fun struct (entry, stores) ->
-    for store in stores do noteUse facts entry store)
+  |> ParallelArray.choose (fun struct (entry, cfg) ->
+    if mayStore cfg then
+      ValueSome(struct (entry, readStoresOnce hdl facts entry cfg))
+    else
+      ValueNone)
+
+/// Notes what Intel code stores in the variables that it calls through, which
+/// only the functions that may store in one of them tell. The other
+/// architectures note it as the recovery builds each function.
+let private noteStores hdl facts =
+  let slots = facts.Called |> Seq.toArray |> Array.sort
+  for entry, stores in readStoresIn hdl facts slots (findPlaces hdl facts) do
+    for store in stores do noteUse facts entry store
 
 /// Gathers what the given functions do to the global variables that may hold
 /// pointers to code.
@@ -231,10 +265,25 @@ let private isHeld hdl facts lo hi =
   (dataPointersOf hdl).GetViewBetween(lo, hi).Count > 0
   || TakenAddresses.isAnyWithin hdl facts.Functions lo hi
 
+/// Notes the variables right below the given one that Intel code stores in, as
+/// it may name one that it does not call through.
+let private noteNeighbors hdl facts slot =
+  let width = uint64 (WordSize.toByteWidth (hdl: BinHandle).ISA.WordSize)
+  let low = slot - VariableWriters.MaxStoreWidth
+  match AddressMentions.tryFindWithin hdl low (slot - 1UL) with
+  | Some _ as places ->
+    let neighbors = [| low .. width .. slot - width |]
+    for _, stores in readStoresIn hdl facts neighbors places do
+      for store in stores do
+        if store.IsAssumed then () else facts.Named.Add store.Slot |> ignore
+  | None ->
+    ()
+
 /// Finds the lowest address at which an object that holds the given variable
 /// may start: past the variable that the code names right below it, or else
 /// where the section starts.
 let private findLowestStart (hdl: BinHandle) facts slot =
+  noteNeighbors hdl facts slot
   let below = facts.Named.GetViewBetween(0UL, slot - 1UL)
   let start =
     match BinFileOps.tryFindSectionByAddr hdl.File slot with

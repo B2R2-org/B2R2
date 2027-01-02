@@ -41,33 +41,35 @@ open B2R2.MiddleEnd.DataFlow
 [<Literal>]
 let private MaxImmediate = 4UL
 
-let private readGOTBases (file: IBinFile) =
-  let sections =
-    [| ".got.plt"; ".got" |]
-    |> Array.choose (fun name ->
-      BinFileOps.tryFindSectionByName file name |> Result.toOption)
-    |> Array.filter (fun s -> s.Size > 0UL)
-    |> Array.map _.Address
-  let pltgot =
+/// Finds where the GOT lies as the code sees it, which is where the dynamic
+/// section says, or else where the part that the linkage table reads starts.
+let private readGOT (file: IBinFile) =
+  let tryFindSection name =
+    BinFileOps.tryFindSectionByName file name
+    |> Result.toOption
+    |> Option.filter (fun section -> section.Size > 0UL)
+    |> Option.map _.Address
+  let fromDynamicSection =
     match file with
-    | :? ELFBinFile as elf -> Option.toArray elf.PLTGOTAddress
-    | _ -> [||]
-  Array.append pltgot sections |> Array.distinct
+    | :? ELFBinFile as elf -> elf.PLTGOTAddress
+    | _ -> None
+  fromDynamicSection
+  |> Option.orElseWith (fun () -> tryFindSection ".got.plt")
+  |> Option.orElseWith (fun () -> tryFindSection ".got")
 
 /// Where the GOT of each binary lies, which every store in its code asks for.
-let private basesByFile = ConditionalWeakTable<IBinFile, Lazy<Addr[]>>()
+let private gotByFile = ConditionalWeakTable<IBinFile, Lazy<Addr option>>()
 
-/// Gets the addresses that 32-bit PIC of the given binary may count from to
-/// name an address: where the GOT lies as the code sees it.
-let gotBasesOf file =
-  basesByFile.GetValue(file, fun f -> lazy readGOTBases f).Value
+/// Finds the address that 32-bit PIC of the given binary counts from to name an
+/// address: where its GOT lies, if it has one.
+let tryFindGOT file = gotByFile.GetValue(file, fun f -> lazy readGOT f).Value
 
 /// Represents a search for where code names an address.
 type private Search =
   { /// Tells whether the code is that of x64.
     Is64: bool
-    /// The addresses that 32-bit PIC may count from.
-    GOTBases: Addr[]
+    /// The address that 32-bit PIC counts from, if the code is such.
+    GOTBase: Addr option
     /// The lowest address to look for.
     Low: Addr
     /// The highest address to look for.
@@ -89,8 +91,9 @@ let inline private iterNamed search place (value: uint32) act =
     else
       ()
   else
-    for got in search.GOTBases do
-      handOn ((got + uint64 value) &&& 0xffffffffUL)
+    match search.GOTBase with
+    | Some got -> handOn ((got + uint64 value) &&& 0xffffffffUL)
+    | None -> ()
 
 /// The most bytes that isOnlyRead looks at before a place.
 [<Literal>]
@@ -160,7 +163,7 @@ let private scan (hdl: BinHandle) lo hi act =
   let is64 = hdl.ISA.WordSize = WordSize.Bit64
   let search =
     { Is64 = is64
-      GOTBases = if is64 then [||] else gotBasesOf hdl.File
+      GOTBase = if is64 then None else tryFindGOT hdl.File
       Low = lo
       High = hi
       OnFound = act }
@@ -228,7 +231,7 @@ let private canTell (hdl: BinHandle) lo hi =
   let isNear got = lo <= got + 0x80UL && got <= hi + 0x80UL
   match hdl.ISA.Arch, hdl.ISA.WordSize with
   | Architecture.Intel, WordSize.Bit64 -> true
-  | Architecture.Intel, _ -> not (Array.exists isNear (gotBasesOf hdl.File))
+  | Architecture.Intel, _ -> not (Option.exists isNear (tryFindGOT hdl.File))
   | _ -> false
 
 /// Finds the places in the code of the given binary that may name an address

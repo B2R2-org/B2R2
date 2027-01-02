@@ -88,6 +88,7 @@
     <Compile Include="Strategies\ARM32EntryEvidence.fs" />
     <Compile Include="Strategies\FunctionIdentificationCommon.fs" />
     <Compile Include="Strategies\TakenAddresses.fs" />
+    <Compile Include="Strategies\VariableWriters.fs" />
     <Compile Include="Strategies\PointedCalls.fs" />
     <Compile Include="Strategies\ARM32FunctionIdentification.fs" />
     <Compile Include="Strategies\MIPSFunctionIdentification.fs" />

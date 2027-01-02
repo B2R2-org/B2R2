@@ -264,14 +264,17 @@ module internal FunctionIdentificationCommon =
   /// covers, merged, reading the function anew only once it has changed.
   let coverRangesOf (fn: Function) = coverRangesOfCFG fn.CFG
 
+  /// Tells whether the given range holds any of the given places, which are in
+  /// order.
+  let holdsPlaceIn (places: Addr[]) (range: AddrRange) =
+    let idx = System.Array.BinarySearch(places, range.Min)
+    let idx = if idx < 0 then ~~~idx else idx
+    idx < places.Length && places[idx] <= range.Max
+
   /// Tells whether the code of the given CFG holds any of the given places,
   /// which are in order.
-  let holdsAnyOf (places: Addr[]) cfg =
-    coverRangesOfCFG cfg
-    |> Array.exists (fun range ->
-      let idx = System.Array.BinarySearch(places, range.Min)
-      let idx = if idx < 0 then ~~~idx else idx
-      idx < places.Length && places[idx] <= range.Max)
+  let holdsAnyOf places cfg =
+    coverRangesOfCFG cfg |> Array.exists (holdsPlaceIn places)
 
   /// Returns what the code that the recovery has built for the functions
   /// covers, reading the functions in parallel, as reading one reads only its
