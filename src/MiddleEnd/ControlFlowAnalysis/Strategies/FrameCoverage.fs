@@ -43,6 +43,12 @@ module internal FrameCoverage =
   /// images of GCC and clang.
   let [<Literal>] private MaxUncoveredRuns = 4
 
+  /// How many times the size of the code outside every frame the code sections
+  /// of a binary have at least if its frames cover its code. However much code
+  /// lies outside, it makes a single run if nothing with a frame lies amid it,
+  /// as the code of an object built without unwind tables does.
+  let [<Literal>] private MinCodePerUncovered = 10UL
+
   /// Lists the ranges of the given code ranges that no frame covers.
   let private findUncovered (codeRanges: AddrRange[]) (frames: AddrRange[]) =
     [ for code in codeRanges do
@@ -56,22 +62,34 @@ module internal FrameCoverage =
             ()
         if cur <= code.Max then yield AddrRange.create cur code.Max else () ]
 
-  /// Tells whether the given range holds code rather than padding: an
-  /// instruction that is no padding, or bytes that do not parse, unless they
-  /// are all zero.
-  let private holdsCode (hdl: BinHandle) lu (range: AddrRange) =
-    let rec check (addr: Addr) =
-      if addr > range.Max then
-        false
+  /// Counts the bytes of code rather than padding that the given range holds,
+  /// those of instructions that are no padding and those that do not parse, up
+  /// to where they outnumber the given limit.
+  let private countCode hdl (lu: LiftingUnit) limit (range: AddrRange) =
+    let rec count size (addr: Addr) =
+      if addr > range.Max || size > limit then
+        size
       else
-        match (lu: LiftingUnit).TryParseInstruction addr with
+        match lu.TryParseInstruction addr with
         | Ok ins when IntelCode.isPadding ins ->
-          check (addr + uint64 ins.Length)
-        | _ ->
-          true
+          count size (addr + uint64 ins.Length)
+        | Ok ins ->
+          match IntelCode.tryFindPaddingEnd hdl lu ins with
+          | Some next ->
+            count size next
+          | None ->
+            count (size + uint64 ins.Length) (addr + uint64 ins.Length)
+        | Error _ ->
+          count (size + 1UL) (addr + 1UL)
+    count 0UL range.Min
+
+  /// Tells whether the given range holds code, as countCode counts it, unless
+  /// its bytes are all zero.
+  let private holdsCode (hdl: BinHandle) lu (range: AddrRange) =
     let isZero (addr: Addr) =
       hdl.TryReadUInt(addr, 1) |> Result.exists ((=) 0UL)
-    check range.Min && not (Seq.forall isZero (seq { range.Min .. range.Max }))
+    countCode hdl lu 0UL range > 0UL
+    && not (Seq.forall isZero (seq { range.Min .. range.Max }))
 
   /// Computes whether the frames of the given binary cover its code, as
   /// coversCode tells.
@@ -86,18 +104,22 @@ module internal FrameCoverage =
       false
     else
       let lu = hdl.NewLiftingUnit()
+      let codeRanges = findCodeRanges hdl.File
       let runs =
-        findUncovered (findCodeRanges hdl.File) frames
+        findUncovered codeRanges frames
         |> List.filter (holdsCode hdl lu)
-        |> List.length
-      runs <= max MaxUncoveredRuns (frames.Length / 100)
+      let codeSize = codeRanges |> Array.sumBy (fun r -> r.Count)
+      let limit = codeSize / MinCodePerUncovered
+      runs.Length <= max MaxUncoveredRuns (frames.Length / 100)
+      && List.sumBy (countCode hdl lu limit) runs <= limit
 
   /// Whether the frames of each binary cover its code, computed once for each,
   /// as every function of the binary may ask.
   let private coverageByBinary = ConditionalWeakTable<BinHandle, Lazy<bool>>()
 
   /// Checks if the frames that the exception table of the given binary tells
-  /// of cover its code, leaving out only a few runs of it.
+  /// of cover its code, leaving out only a few runs of it, which hold little
+  /// of it.
   let coversCode hdl =
     let coverage =
       coverageByBinary.GetValue(hdl, fun hdl -> lazy (computeCoverage hdl))

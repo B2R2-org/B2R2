@@ -3462,11 +3462,28 @@ type BinaryBrewTests() =
     let found = Array.toList sinceLast, Array.toList all
     Assert.AreEqual<Addr list * Addr list>(([ 0x20UL ], [ 0x20UL ]), found)
 
+  (* No frame covers .init and .fini, nor the C runtime right past _start: three
+     runs, which make a fourth of the code of this small binary. Once the frame
+     of _start covers the C runtime as well, two runs are left, which hold next
+     to nothing. *)
   [<TestMethod>]
-  member _.``An ELF image whose frames cover its code keeps its own``() =
-    let hdl = BinHandle.LoadFileBytes(readZippedBinary "elf_x64_exec",
-                                      ISA "x64")
-    Assert.AreEqual<bool>(false, IntelFunctionIdentification.IsNeededFor hdl)
+  [<DataRow(0x26uy, true)>]
+  [<DataRow(0xe9uy, false)>]
+  member _.``Frames cover code unless much of it lies outside``(size, isBare) =
+    let bytes = readZippedBinary "elf_x64_eh_frame"
+    bytes[0x2074] <- size (* the size of _start, as its FDE tells *)
+    let hdl = BinHandle.LoadFileBytes(bytes, ISA "x64")
+    Assert.AreEqual<bool>(isBare, IntelFunctionIdentification.IsNeededFor hdl)
+
+  (* Nothing leads to the function at 0x401170 once its FDE names main instead.
+     It lies in one of the three runs of code that no frame covers, past the C
+     runtime, while the frames cover less than half of the code. *)
+  [<TestMethod>]
+  member _.``A function in a long run of code without frames is found``() =
+    let bytes = readZippedBinary "elf_x64_stripped"
+    (ByteArray.ofHexString "80efffff").CopyTo(bytes, 0x20d0)
+    let fns = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64")).Functions
+    Assert.AreEqual<bool>(true, Seq.contains 0x401170UL fns.Addresses)
 
   [<TestMethod>]
   member _.``BinaryBrew goes on past _chkstk``() =
