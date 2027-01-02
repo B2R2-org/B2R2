@@ -95,6 +95,22 @@ module private IntelCFGRecoveryRules =
       | Error _ ->
         false
 
+  /// Checks if the given target lies past the code of the function, where int3
+  /// alone lies up to the next function, as LLD pads the sections of functions
+  /// with int3. One that crashes on purpose has other code past it, as Chrome
+  /// follows it with ud2.
+  let endsInPadding (ctx: CFGBuildingContext<_, _>) target =
+    let fnAddr = ctx.FunctionAddress
+    match ctx.BBLFactory.PeekInstruction target with
+    | Ok ins when (ins :?> Instruction).Opcode = Opcode.INT3 ->
+      match ctx.ManagerChannel.GetNextFunctionAddress fnAddr with
+      | Some next when fnAddr < target && target < next ->
+        padsUpTo ctx target next
+      | _ ->
+        false
+    | _ ->
+      false
+
   /// Checks if the code right before the given address is int3, which MSVC
   /// pads code with, or a ret, so that no code runs on into the address.
   let followsFlowEnd (ctx: CFGBuildingContext<_, _>) addr =
@@ -331,6 +347,10 @@ type internal IntelCFGRecoveryRules<'FnCtx, 'GlCtx>() =
   override _.NeverReturns ctx =
     let fnAddr = ctx.FunctionAddress
     IntelCode.isFailFastRoutine ctx.BinHandle ctx.ScanningUnit fnAddr
+
+  /// Takes the int3 that pads the function at its end for a hole, as clang
+  /// points the entries of the cases that never come there.
+  override _.IsJumpTableHole(ctx, target) = endsInPadding ctx target
 
   override _.RefutesGap(ctx, gapAddr) = startsWithPaddingOrData ctx gapAddr
 

@@ -510,6 +510,22 @@ type BinaryBrewTests() =
     let actual = jmptbl.NumEntries, jumpTargets fn jmptbl
     Assert.AreEqual<int * Addr list>(expected, actual)
 
+  (* LLD pads the functions of an image that has a section for each of them with
+     int3 rather than nops, so the dummy entries of pick point at int3 here. An
+     int3 that ud2 follows is a case instead, as Chrome crashes that way. *)
+  [<DataRow("cccccccccccccccccccccccccc", false)>]
+  [<DataRow("cc0f0bcccccccccccccccccccc", true)>]
+  [<TestMethod>]
+  member _.``A table entry to int3 before a function is a hole``(hex, isCase) =
+    let bytes = readZippedBinary "elf_x64_jmptbl"
+    (ByteArray.ofHexString hex).CopyTo(bytes, 0x333) (* from the end of pick *)
+    let brew = BinaryBrew(BinHandle.LoadFileBytes(bytes, ISA "x64"))
+    let fn = brew.Functions[0x201300UL]
+    let cases = [ 0x201312UL; 0x201319UL; 0x201322UL; 0x20132aUL ]
+    let targets = if isCase then cases @ [ 0x201333UL ] else cases
+    let expected = [ 0x20025cUL, 6, targets ]
+    Assert.AreEqual<(Addr * int * Addr list) list>(expected, jumpTablesOf fn)
+
   /// Checks that a function lets go of the statements of its blocks once it
   /// is done, as a recovery of a big binary otherwise holds those of every
   /// function at once, and that its blocks give them back when asked.
