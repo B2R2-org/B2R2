@@ -51,7 +51,8 @@ type internal ExternalFnCFGBuilder
 
   /// Returns the location in this binary that refers to the external function.
   /// An import trampoline is executable code, whereas a relocation slot is
-  /// non-executable data containing the loader's resolved function address.
+  /// non-executable data containing the loader's resolved function address. A
+  /// relocated operand is a part of an instruction.
   member _.ExternalReference = reference
 
   interface IFunctionBuilder with

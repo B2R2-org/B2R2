@@ -298,11 +298,19 @@ type BBLFactory internal(source: BlockSource, entryPoint: Addr) =
     | _ ->
       false
 
+  /// Checks if a jump leads to the given address only as the file holds no
+  /// target for it, as RelocatedTarget tells. The CFG recovery finds where the
+  /// jump goes, and needs no block there.
+  let isRelocatedOperand addr =
+    RelocatedTarget.isOperand source.BinHandle addr
+
   /// Parses from the given address and returns reachable addresses. If there
   /// exists a BBL at the given address, then this simply returns an empty
   /// array. When parsing fails, this function can return an error result.
   let tryParse blocks addr =
-    if (getLeaders ()).Contains addr || isUnbackedImport addr then
+    if (getLeaders ()).Contains addr
+       || isUnbackedImport addr
+       || isRelocatedOperand addr then
       Ok [||]
     else
       let limit =

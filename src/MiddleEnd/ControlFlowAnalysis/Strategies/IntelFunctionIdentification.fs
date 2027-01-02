@@ -169,7 +169,8 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
 
   /// Skips the int3, and the nops if the compiler pads functions with them,
   /// that pad code from the given address on, up to the given next entry,
-  /// returning where the padding ends and how long it runs.
+  /// along with the jumps over such nops, returning where the padding ends and
+  /// how long it runs.
   let rec skipPadding next (addr: Addr) count =
     if addr >= next then
       addr, count
@@ -181,7 +182,13 @@ type IntelFunctionIdentification(hdl: BinHandle, exnInfo: ExceptionInfo) =
         match lu.Value.TryParseInstruction addr with
         | Ok ins when IntelCode.isAligningNop hdl ins ->
           skipPadding next (addr + uint64 ins.Length) (count + int ins.Length)
-        | _ ->
+        | Ok ins ->
+          match IntelCode.tryFindPaddingEnd hdl lu.Value ins with
+          | Some past when past <= next ->
+            skipPadding next past (count + int (past - addr))
+          | _ ->
+            addr, count
+        | Error _ ->
           addr, count
       | _ ->
         addr, count

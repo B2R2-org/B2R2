@@ -2155,6 +2155,24 @@ type ELFTests() =
     Assert.AreEqual(Some 0x7b4UL, file.EntryPoint)
 
   [<TestMethod>]
+  member _.``[ELF] x86 resolved relocation value of an operand test``() =
+    (* The relocation of .rel.dyn names the operand of the call of write here.
+       The loader resolves the operand only if the linker has not. *)
+    let resolveOperand (operand: string) =
+      let bytes = ZIPReader.readBytes ELFBinary "elf_x86.zip" "elf_x86"
+      let patch offset hex =
+        (ByteArray.ofHexString hex).CopyTo(bytes, int offset)
+      patch 0x1079 operand
+      patch 0x2ec "79900408" (* the address of the operand *)
+      patch 0x2f0 "02030000" (* PC32 against write *)
+      let file = ELFBinFile("elf_x86", bytes, None, None) :> IBinFile
+      file.Relocations.Value.TryResolveRelocationValue 0x8049079UL
+    assertRelocationValue (Ok(BinRelocationValue.Bound "write"))
+                          (resolveOperand "fcffffff")
+    assertRelocationValue (Error ErrorCase.ItemNotFound)
+                          (resolveOperand "c3ffffff")
+
+  [<TestMethod>]
   member _.``[ELF] PowerPC resolved relocation value test``() =
     (* .got2 of ppc32 and the RELATIVE slots of ppc64 lie in the range that
        GNU_RELRO protects, but a variable in .data can be overwritten. *)

@@ -522,34 +522,57 @@ module internal CFGRecoveryCommon =
       | EntersFunction ->
         FailStop ErrorCase.FailedToRecoverCFG
 
+  /// Calls the external function of the given name, which the given reference
+  /// stands for, where the given block ends, which is a real one.
+  let callExternal ctx cfgRec srcVertex isTailCall reference name =
+    let srcBBL: ILowUIRBasicBlock = (srcVertex: IVertex<_>).VData
+    let callsite = LeafCallSite srcBBL.LastInstruction.Address
+    let addr = (reference: ExternalFunctionReference).ReferenceAddress
+    let ch = (ctx: CFGBuildingContext<_, _>).ManagerChannel
+    match ch.GetExternalCalleeStatus(reference, name) with
+    | Built calleeInfo ->
+      let action =
+        if isTailCall then MakeTlCall(callsite, addr, calleeInfo)
+        else MakeCall(callsite, addr, calleeInfo)
+      handleResolvedCall ctx cfgRec srcBBL.PPoint callsite addr action
+    | _ ->
+      Terminator.impossible ()
+
+  /// Calls the code at the given address, where the given block ends, which is
+  /// a real one.
+  let callTarget ctx cfgRec rules srcVertex isTailCall target =
+    let srcBBL: ILowUIRBasicBlock = (srcVertex: IVertex<_>).VData
+    let callsite = LeafCallSite srcBBL.LastInstruction.Address
+    let action =
+      if isTailCall then MakeTlCall(callsite, target, CalleeInfo.Unknown)
+      else MakeCall(callsite, target, CalleeInfo.Unknown)
+    handleCall ctx cfgRec rules srcVertex callsite target action
+
   /// Resolves the call that ends the given block, which is a real one, whose
   /// target is loaded from the given relocation slot.
   let tryHandleSlotCall ctx cfgRec rules srcVertex isTailCall slot =
-    let srcBBL: ILowUIRBasicBlock = (srcVertex: IVertex<_>).VData
-    let ppoint = srcBBL.PPoint
-    let callsite = LeafCallSite srcBBL.LastInstruction.Address
     let file = (ctx: CFGBuildingContext<_, _>).BinHandle.File
     match BinFileOps.tryResolveRelocationValue file slot with
     | Ok(BinFile.BinRelocationValue.Bound name) ->
-      let ch = ctx.ManagerChannel
       let reference = RelocationSlot slot
-      match ch.GetExternalCalleeStatus(reference, name) with
-      | Built calleeInfo ->
-        let action =
-          if isTailCall then MakeTlCall(callsite, slot, calleeInfo)
-          else MakeCall(callsite, slot, calleeInfo)
-        action
-        |> handleResolvedCall ctx cfgRec ppoint callsite slot
-        |> Some
-      | _ ->
-        Terminator.impossible ()
+      Some(callExternal ctx cfgRec srcVertex isTailCall reference name)
     | Ok(BinFile.BinRelocationValue.Rebased target) ->
-      let action =
-        if isTailCall then MakeTlCall(callsite, target, CalleeInfo.Unknown)
-        else MakeCall(callsite, target, CalleeInfo.Unknown)
-      Some(handleCall ctx cfgRec rules srcVertex callsite target action)
+      Some(callTarget ctx cfgRec rules srcVertex isTailCall target)
     | Error _ ->
       None
+
+  /// Calls what the direct call or jump that ends the given block reaches, as
+  /// the loader relocates its operand. Such a jump calls a function as its
+  /// tail, as the linker resolves any jump within a function.
+  let handleRelocatedCall ctx cfgRec rules srcVertex target =
+    let srcBBL: ILowUIRBasicBlock = (srcVertex: IVertex<_>).VData
+    let isTailCall = not srcBBL.LastInstruction.IsCall
+    match target with
+    | RelocatedTarget.InBinary addr ->
+      callTarget ctx cfgRec rules srcVertex isTailCall addr
+    | RelocatedTarget.Import(operand, name) ->
+      let reference = RelocatedOperand operand
+      callExternal ctx cfgRec srcVertex isTailCall reference name
 
   /// Checks if the loader binds the slot at the given address to an import.
   let isImportSlot (ctx: CFGBuildingContext<_, _>) slot =
@@ -828,6 +851,18 @@ module internal CFGRecoveryCommon =
     | ARM32Mode.ARM when kind = InterJmpKind.SwitchToARM -> ValueSome()
     | _ -> ValueNone
 
+  /// Matches the direct call or jump that ends the given block, telling what it
+  /// reaches, if the loader relocates its operand.
+  [<return: Struct>]
+  let (|RelocatedCall|_|) ctx (bbl: ILowUIRBasicBlock) stmt =
+    match stmt with
+    | InterJmp(Target = Num _; Kind = InterJmpKind.Base)
+    | InterJmp(Target = Num _; Kind = InterJmpKind.IsCall) ->
+      let hdl = (ctx: CFGBuildingContext<_, _>).BinHandle
+      RelocatedTarget.tryFind hdl bbl.LastInstruction
+    | _ ->
+      ValueNone
+
   /// Resolves the indirect call that ends the given vertex, which calls the
   /// target that e computes: from the relocation slot that e loads, from what
   /// the rules of the architecture find, or from the slot that they find the
@@ -949,6 +984,8 @@ module internal CFGRecoveryCommon =
                    Kind = InterJmpKind.Base) ->
           let target = srcData.LastInstruction.Address + n.ToUInt64()
           jmpToDstAddr ctx cfgRec queue srcVertex target InterJmpEdge
+        | RelocatedCall ctx srcData target ->
+          result <- handleRelocatedCall ctx cfgRec rules srcVertex target
         | InterJmp(Target = Num(Value = n); Kind = InterJmpKind.Base) ->
           let target = n.ToUInt64()
           let lastInsAddr = srcData.LastInstruction.Address

@@ -34,5 +34,6 @@ type BinRelocationValue =
   /// determines.
   | Rebased of Addr
   /// The loader binds the slot to the address of this symbol, which only the
-  /// symbol lookup at load time determines.
+  /// symbol lookup at load time determines. If the slot is the operand of a
+  /// PC-relative call or jump, the loader has the operand reach the symbol.
   | Bound of symbol: string

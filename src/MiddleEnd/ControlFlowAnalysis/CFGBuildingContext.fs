@@ -1092,12 +1092,17 @@ and ExternalFunctionReference =
   /// A non-executable relocation slot. The loader fills this slot with the
   /// external function's address, and an indirect call reads it from the slot.
   | RelocationSlot of slotAddress: Addr
+  /// The operand of a direct call or jump, which lies amid code. The loader
+  /// has the operand reach the external function, which the binary refers to by
+  /// no trampoline.
+  | RelocatedOperand of operandAddress: Addr
 with
   /// Address in this binary at which the external function is referenced.
   member this.ReferenceAddress =
     match this with
     | PLTTrampoline addr
-    | RelocationSlot addr -> addr
+    | RelocationSlot addr
+    | RelocatedOperand addr -> addr
 
 /// Represents the interface for accessing the state of the TaskManager.
 and IManagerAccessible<'FnCtx, 'GlCtx> =
