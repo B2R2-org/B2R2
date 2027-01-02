@@ -87,6 +87,13 @@ type JmpTableInfo =
     /// or None if the code computes no such address. A table runs into no
     /// other data, though it may end well before.
     EntriesBeforeData: int option
+    /// Indicates whether the table starts past the address that the code
+    /// computes, as far as what lies there tells rather than the code: the code
+    /// has folded the smallest index into the address. Of two tables that one
+    /// function starts at the same place, the one of the lower jump does start
+    /// there then, as GCC lays out the tables of a function in the order of
+    /// their jumps, each right past the one before it.
+    IsStartInferred: bool
     /// Indicates whether the jump table is accessed via a function pointer
     /// table.
     mutable IsFunctionPointerTable: bool }

@@ -487,6 +487,45 @@ type TaskSchedulerTests() =
       |> Array.map (fun tbl -> tbl.TableAddress - 0x401050UL, tbl.NumEntries)
     CollectionAssert.AreEqual([| 0x30UL, 2 |], tables)
 
+  (* The code of f switches twice. The second switch folds its smallest index,
+     one, into the address of its table, and checks no range, so the address
+     lies within the first table. GCC lays out the two tables in the order of
+     their jumps, so the second one starts right where the first one ends, as
+     the range check of the first one tells. *)
+  [<TestMethod>]
+  member _.``A folded table starts where that of the last jump ends``() =
+    let bytes = readZippedBinary "elf_x64_exec"
+    let code =
+      [ "83ff02" (* f: cmp edi, 2 *)
+        "7714" (* ja 0x19 *)
+        "89ff" (* mov edi, edi *)
+        "488d1526000000" (* lea rdx, [rip + 0x26], the first table *)
+        "486304ba" (* movsxd rax, dword ptr [rdx + rdi*4] *)
+        "4801d0" (* add rax, rdx *)
+        "ffe0" (* jmp rax *)
+        "c3" (* 0x17: ret *)
+        "c3" (* 0x18: ret *)
+        "488d1518000000" (* 0x19: lea rdx, [rip + 0x18], 0x38 *)
+        "486304b2" (* movsxd rax, dword ptr [rdx + rsi*4] *)
+        "4801d0" (* add rax, rdx *)
+        "ffe0" (* jmp rax *)
+        "c3" (* 0x29: ret *)
+        "c3" (* 0x2a: ret *)
+        "0f1f440000" (* nop *)
+        "0f1f00" (* 0x30: nop *)
+        "90" (* nop *)
+        "e3ffffffe4ffffffe5ffffff" (* 0x34: the first table *)
+        "f1fffffff2ffffff" (* 0x40: the second table, counted from 0x38 *)
+        "00000000" ]
+    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x1050)
+    let hdl = BinHandle.LoadFileBytes(bytes, ISA "x64")
+    let tables =
+      recoverFrom ignore None [| 0x401050UL |] hdl
+      |> Array.collect _.JumpTables
+      |> Array.map (fun tbl -> tbl.TableAddress - 0x401050UL, tbl.NumEntries)
+      |> Array.sort
+    CollectionAssert.AreEqual([| 0x34UL, 3; 0x40UL, 2 |], tables)
+
   (* f jumps through a table of functions, whose first two slots hold null, and
      code of f happens to follow in the third. The slots hold addresses, so they
      do not tell that the table starts past them, as they would for a switch. *)
@@ -507,6 +546,49 @@ type TaskSchedulerTests() =
       recoverFrom ignore None [| 0x401050UL |] hdl
       |> Array.collect _.JumpTables
     Assert.AreEqual<int>(0, tables.Length)
+
+  (* The code of f switches three times, and the first and the last switch fold
+     their smallest index into where they read their tables, a string before all
+     three. Only the range check of the second switch tells where the last table
+     starts, whichever of the two the recovery comes to first. *)
+  [<DataRow("741f7f0c")>] (* je 0x2a, the last switch; jg 0x19 *)
+  [<DataRow("740e7f1d")>] (* je 0x19, the second switch; jg 0x2a *)
+  [<TestMethod>]
+  member _.``A folded table waits for the tables before it``(branches) =
+    let bytes = readZippedBinary "elf_x64_exec"
+    let code =
+      [ "488d1551000000" (* f: lea rdx, [rip + 0x51], 0x58 *)
+        "85f6" (* test esi, esi *)
+        branches
+        "486344bae0" (* 0xd: movsxd rax, dword ptr [rdx + rdi*4 - 32] *)
+        "4801d0" (* add rax, rdx *)
+        "ffe0" (* jmp rax *)
+        "c3c3" (* 0x17: ret; ret *)
+        "83ff01" (* 0x19: cmp edi, 1 *)
+        "7718" (* ja 0x36 *)
+        "486344baf0" (* movsxd rax, dword ptr [rdx + rdi*4 - 16] *)
+        "4801d0" (* add rax, rdx *)
+        "ffe0" (* jmp rax *)
+        "c3c3" (* 0x28: ret; ret *)
+        "486344bae0" (* 0x2a: movsxd rax, dword ptr [rdx + rdi*4 - 32] *)
+        "4801d0" (* add rax, rdx *)
+        "ffe0" (* jmp rax *)
+        "c3c3" (* 0x34: ret; ret *)
+        "c3" (* 0x36: ret *)
+        "90" (* nop *)
+        "666f6c6465642100" (* 0x38: "folded!" *)
+        "bfffffffc0ffffff" (* 0x40: the first table, counted from 0x58 *)
+        "d0ffffffd1ffffff" (* 0x48: the second table *)
+        "dcffffffddffffff" (* 0x50: the last table *)
+        "7f7f7f7f" ] (* 0x58 *)
+    (ByteArray.ofHexString(String.concat "" code)).CopyTo(bytes, 0x1050)
+    let hdl = BinHandle.LoadFileBytes(bytes, ISA "x64")
+    let tables =
+      recoverFrom ignore None [| 0x401050UL |] hdl
+      |> Array.collect _.JumpTables
+      |> Array.map (fun tbl -> tbl.TableAddress - 0x401050UL, tbl.NumEntries)
+      |> Array.sort
+    CollectionAssert.AreEqual([| 0x40UL, 2; 0x48UL, 2; 0x50UL, 2 |], tables)
 
   (* f and g jump through a table of functions that holds g itself. g finds its
      own entry there, which ends the table no more than those of the others do,

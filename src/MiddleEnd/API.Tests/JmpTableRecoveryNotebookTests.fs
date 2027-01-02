@@ -50,7 +50,12 @@ type JmpTableRecoveryNotebookTests() =
       GuardBoundedEntryCount = guardBoundedCount
       MaskedEntries = None
       EntriesBeforeData = None
+      IsStartInferred = false
       IsFunctionPointerTable = false }
+
+  /// Finds where the table that holds the start of the given one ends.
+  let heldEndOf (notes: JmpTableRecoveryNotebook) jmptbl =
+    notes.TryFindHolder jmptbl |> Option.map snd
 
   (* Eight entries, the last four of which are where the folded table is
      computed to start, four entries before it really does. *)
@@ -81,7 +86,7 @@ type JmpTableRecoveryNotebookTests() =
   member _.``Notebook moves a table that starts within a registered one``() =
     let notes = JmpTableRecoveryNotebook()
     notes.Register(0x1000UL, holder) |> ignore
-    Assert.AreEqual<Addr option>(Some 0x400138UL, notes.TryFindHeldEnd folded)
+    Assert.AreEqual<Addr option>(Some 0x400138UL, heldEndOf notes folded)
 
   [<TestMethod>]
   member _.``Notebook caps the end index of an unbounded table``() =
@@ -95,7 +100,7 @@ type JmpTableRecoveryNotebookTests() =
     let notes = JmpTableRecoveryNotebook()
     notes.Register(0x1000UL, holder) |> ignore
     let next = table 0x2010UL 0x400138UL None
-    Assert.AreEqual<Addr option>(None, notes.TryFindHeldEnd next)
+    Assert.AreEqual<Addr option>(None, heldEndOf notes next)
 
   [<TestMethod>]
   member _.``Notebook keeps a table that checks its own range``() =
@@ -105,7 +110,7 @@ type JmpTableRecoveryNotebookTests() =
       { folded with
           AdmittedEntryCount = Some 6
           GuardBoundedEntryCount = Some 6 }
-    Assert.AreEqual<Addr option>(None, notes.TryFindHeldEnd checking)
+    Assert.AreEqual<Addr option>(None, heldEndOf notes checking)
 
   [<TestMethod>]
   member _.``Notebook marks a table registered before its holder``() =
@@ -118,7 +123,75 @@ type JmpTableRecoveryNotebookTests() =
       Assert.Fail $"{result}"
     Assert.AreEqual<bool>(false, notes.IsExpandable(folded.TableAddress, 1))
     Assert.AreEqual<bool>(true, notes.IsExpandable(holder.TableAddress, 7))
-    Assert.AreEqual<Addr option>(Some 0x400138UL, notes.TryFindHeldEnd folded)
+    Assert.AreEqual<Addr option>(Some 0x400138UL, heldEndOf notes folded)
+
+  (* The second jump of a function is inferred to start its table where the
+     first one does, which comes first, as its table does. *)
+  [<TestMethod>]
+  member _.``Notebook keeps an inferred table past one of a lower jump``() =
+    let first = table 0x1010UL 0x400100UL (Some 3)
+    let second = table 0x1020UL 0x400100UL None
+    let inferred = { second with IsStartInferred = true }
+    let endsBefore (notes: JmpTableRecoveryNotebook) fnAddr =
+      notes.TryFindEarlierTable(fnAddr, inferred) |> Option.map snd
+    let notes = JmpTableRecoveryNotebook()
+    notes.Register(0x1000UL, first) |> ignore
+    Assert.AreEqual<Addr option option>(Some(Some 0x40010cUL),
+                                        endsBefore notes 0x1000UL)
+    Assert.AreEqual<Addr option option>(None, endsBefore notes 0x2000UL)
+    let notes = JmpTableRecoveryNotebook()
+    notes.Register(0x1000UL, inferred) |> ignore
+    let refutedBy jmptbl =
+      notes.FindRefutedTables(0x1000UL, jmptbl) |> Array.map _.StartingPoint
+    CollectionAssert.AreEqual([| 0x400100UL |], refutedBy first)
+    let later = { first with InsAddr = 0x1030UL; TableAddress = 0x400200UL }
+    CollectionAssert.AreEqual([||], refutedBy later)
+
+  (* A start that the recovery has inferred may be wrong, while the end of a
+     table never moves back up, so it ends a table of its own function alone,
+     whichever of the two is registered first. *)
+  [<DataRow(0x1000UL, 4)>]
+  [<DataRow(0x2000UL, System.Int32.MaxValue)>]
+  [<TestMethod>]
+  member _.``An inferred table ends none of another function``(host, lastIdx) =
+    let holder = table 0x1010UL 0x400100UL None
+    let inferred =
+      { table 0x2010UL 0x400114UL None with IsStartInferred = true }
+    let notes = JmpTableRecoveryNotebook()
+    notes.Register(host, inferred) |> ignore
+    notes.Register(0x1000UL, holder) |> ignore
+    let idx = notes.GetPotentialEndPointIndex holder.TableAddress
+    Assert.AreEqual<int>(lastIdx, idx)
+    let notes = JmpTableRecoveryNotebook()
+    notes.Register(0x1000UL, holder) |> ignore
+    match notes.Register(host, inferred) with
+    | OverlappingNote note ->
+      Assert.AreEqual<Addr>(0x1000UL, host)
+      Assert.AreEqual<Addr>(holder.TableAddress, note.StartingPoint)
+    | result ->
+      Assert.AreEqual<Addr>(0x2000UL, host)
+      Assert.AreEqual<JmpTableRegistrationResult>(RegistrationSucceeded, result)
+      let idx = notes.GetPotentialEndPointIndex holder.TableAddress
+      Assert.AreEqual<int>(lastIdx, idx)
+
+  (* A function takes a table of another for its own, as it has inferred, and
+     the code of the other one computes the address of the table. *)
+  [<TestMethod>]
+  member _.``Notebook prefers a computed start to an inferred one``() =
+    let computed = table 0x2010UL 0x400100UL None
+    let inferred =
+      { table 0x1010UL 0x400100UL None with IsStartInferred = true }
+    let notes = JmpTableRecoveryNotebook()
+    notes.Register(0x1000UL, inferred) |> ignore
+    Assert.AreEqual<bool>(false, notes.IsStartTaken inferred)
+    let refuted = notes.FindRefutedTables(0x2000UL, computed)
+    let hosts = refuted |> Array.map _.HostFunctionAddr
+    CollectionAssert.AreEqual([| 0x1000UL |], hosts)
+    notes.Unregister(0x400100UL, 0x1000UL) |> ignore
+    notes.Register(0x2000UL, computed) |> ignore
+    Assert.AreEqual<bool>(true, notes.IsStartTaken inferred)
+    let refuted = notes.FindRefutedTables(0x1000UL, inferred)
+    Assert.AreEqual<int>(0, refuted.Length)
 
   (* GCC on ARM may lay a table of halfwords right after a table of bytes, so
      the table before ends at its own last byte, one byte before the next

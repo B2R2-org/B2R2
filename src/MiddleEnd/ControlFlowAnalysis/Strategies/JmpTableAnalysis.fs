@@ -643,6 +643,7 @@ type JmpTableAnalysis<'FnCtx, 'GlCtx>
           GuardBoundedEntryCount = None
           MaskedEntries = None
           EntriesBeforeData = None
+          IsStartInferred = false
           IsFunctionPointerTable = false }
       Ok(jmptbl, findIndexOrigin findDef jmptbl tblExpr)
     | _ ->

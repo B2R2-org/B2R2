@@ -1659,7 +1659,8 @@ module internal CFGRecoveryCommon =
   /// and may know more of the other half, too.
   let inferStart idx (jmptbl: JmpTableInfo) =
     { JmpTableInfo.startPast idx jmptbl with
-        GuardBoundedEntryCount = None }
+        GuardBoundedEntryCount = None
+        IsStartInferred = true }
 
   /// Moves the start of the given table to its first entry that leads into the
   /// function of the given context, if those before it all lead elsewhere, as
@@ -1694,11 +1695,28 @@ module internal CFGRecoveryCommon =
     | Some admitted when leadsToCase 0 -> Some(count admitted 1)
     | admitted -> admitted
 
+  /// Moves the start of the given table to the given address, where the table
+  /// of a lower jump of the function ends, if the entry there leads into the
+  /// function. GCC lays out the tables of a function in the order of their
+  /// jumps, each right past the one before it.
+  let tryStartAt ctx rules (jmptbl: JmpTableInfo) tableEnd =
+    let skipped = int (tableEnd - jmptbl.TableAddress)
+    let idx = skipped / jmptbl.EntrySize
+    let hdl = (ctx: CFGBuildingContext<_, _>).BinHandle
+    match JmpTableInfo.tryReadTarget hdl jmptbl idx with
+    | Some target when skipped % jmptbl.EntrySize = 0
+                       && isFirstCase ctx rules jmptbl target ->
+      Some(inferStart idx jmptbl)
+    | _ ->
+      None
+
   /// Notifies the manager of the given jump table, and follows its decision.
   /// When the table starts within the entries of another, its code may have
   /// folded the smallest index into its address, so it may start right after
   /// those entries instead. We move it there once, if the conditional jumps on
-  /// every path to its indirect branch say so, and ignore the branch if not.
+  /// every path to its indirect branch say so, or if a lower jump of the
+  /// function holds those entries, as tryStartAt tells, and ignore the branch
+  /// if not.
   let rec notifyRecovery ctx rules jmptblAnalysis queue jmptbl canMove =
     let fnAddr = (ctx: CFGBuildingContext<_, _>).FunctionAddress
     match ctx.JumpTableChannel.NotifyRecovery(fnAddr, jmptbl) with
@@ -1708,7 +1726,10 @@ module internal CFGRecoveryCommon =
       StopAndReload
     | StopRecoveryAndContinue ->
       MoveOn
-    | Overlapping tableEnd when canMove ->
+    | StartUnknown ->
+      pushAction ctx <| RetryIndEdges(jmptbl.InsAddr, ctx.CFG.EdgeCount)
+      MoveOn (* We ignore this indirect branch for now. *)
+    | Overlapping(tableEnd, isHeldByLowerJump) when canMove ->
       let analysis: IJmpTableAnalyzable<_, _> = jmptblAnalysis
       if analysis.ConfirmStart(ctx, jmptbl, tableEnd) then
 #if CFGDEBUG
@@ -1717,6 +1738,12 @@ module internal CFGRecoveryCommon =
 #endif
         let jmptbl = { jmptbl with TableAddress = tableEnd }
         notifyRecovery ctx rules jmptblAnalysis queue jmptbl false
+      elif isHeldByLowerJump then
+        match tryStartAt ctx rules jmptbl tableEnd with
+        | Some moved ->
+          notifyRecovery ctx rules jmptblAnalysis queue moved true
+        | None ->
+          MoveOn (* We ignore this indirect branch. *)
       else
         MoveOn (* We ignore this indirect branch. *)
     | Overlapping _ ->

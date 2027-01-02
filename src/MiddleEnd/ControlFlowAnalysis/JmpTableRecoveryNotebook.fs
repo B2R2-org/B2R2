@@ -51,10 +51,22 @@ type internal JmpTableRecoveryNotebook() =
   /// table from then on, but another function may own it.
   let givenUp = HashSet<struct (Addr * Addr)>()
 
-  let findOverlap addr =
+  /// Checks if a table of the given function that starts amid the one of the
+  /// given note, where its code computes it to or where the recovery has only
+  /// inferred, as the given flag tells, ends that one. An inferred start may
+  /// turn out wrong, while the end of a table never moves back up, so it ends
+  /// no table of another function, which ends by itself where its entries lead
+  /// out of that function.
+  let mayEnd fnAddr isStartInferred note =
+    not isStartInferred || note.HostFunctionAddr = fnAddr
+
+  let findOverlap fnAddr (jmptbl: JmpTableInfo) =
+    let addr = jmptbl.TableAddress
     notes.Values
     |> Seq.tryFind (fun note ->
-      note.StartingPoint <= addr && addr <= note.PotentialEndPoint)
+      note.StartingPoint <= addr
+      && addr <= note.PotentialEndPoint
+      && mayEnd fnAddr jmptbl.IsStartInferred note)
 
   let updatePotentialEndPoint note newPoint =
     if note.PotentialEndPoint > newPoint then note.PotentialEndPoint <- newPoint
@@ -107,14 +119,35 @@ type internal JmpTableRecoveryNotebook() =
     | Some key when phantoms.Contains key -> tryFindNextLiveKey key
     | key -> key
 
-  let syncAfterRegistration tblAddr note =
-    match tryFindPreviousLiveKey tblAddr with
-    | Some lb ->
-      let prev = notes[lb]
-      updatePotentialEndPoint prev (lastEntryBefore prev note.StartingPoint)
+  /// Ends the last table before the given address, where that of the given note
+  /// starts, as well as those before it that it does not end itself, as its
+  /// start is inferred.
+  let rec endTablesBefore note addr =
+    match tryFindPreviousLiveKey addr with
+    | Some key ->
+      let prev = notes[key]
+      if mayEnd note.HostFunctionAddr note.IsStartInferred prev then
+        updatePotentialEndPoint prev (lastEntryBefore prev note.StartingPoint)
+      else
+        ()
+      if prev.IsStartInferred then endTablesBefore note key else ()
     | None ->
       ()
-    match tryFindNextLiveKey tblAddr with
+
+  /// Finds where the first table past the given address starts that ends the
+  /// one of the given note.
+  let rec tryFindEnd note addr =
+    match tryFindNextLiveKey addr with
+    | Some key ->
+      let next = notes[key]
+      if mayEnd next.HostFunctionAddr next.IsStartInferred note then Some key
+      else tryFindEnd note key
+    | None ->
+      None
+
+  let syncAfterRegistration tblAddr note =
+    endTablesBefore note tblAddr
+    match tryFindEnd note tblAddr with
     | Some ub -> updatePotentialEndPoint note (lastEntryBefore note ub)
     | None -> ()
 
@@ -132,6 +165,7 @@ type internal JmpTableRecoveryNotebook() =
         ReachedEndPoint = tblAddr
         PotentialEndPoint = potentialEndPoint
         GuardBoundedEntryCount = jmptbl.GuardBoundedEntryCount
+        IsStartInferred = jmptbl.IsStartInferred
         WaitingFunctions = HashSet() }
     notes[tblAddr] <- note
     match tablesByHost.TryGetValue fnAddr with
@@ -144,6 +178,25 @@ type internal JmpTableRecoveryNotebook() =
     syncAfterRegistration tblAddr note
     if List.isEmpty phantomNotes then RegistrationSucceeded
     else RegisteredOverPhantoms phantomNotes
+
+  /// Returns the notes of the tables of the given function but the phantoms.
+  let notesOf (fnAddr: Addr) =
+    match tablesByHost.TryGetValue fnAddr with
+    | true, tables ->
+      tables
+      |> Seq.filter (phantoms.Contains >> not)
+      |> Seq.map (fun tblAddr -> notes[tblAddr])
+    | false, _ ->
+      Seq.empty
+
+  /// Checks if the table of the first of the given jumps of the given function
+  /// lies before that of the second, as the compiler lays out the code below
+  /// the entry of a function, a part split off it, after the rest.
+  let isLaidBefore (fnAddr: Addr) (insAddr: Addr) (otherInsAddr: Addr) =
+    match insAddr < fnAddr, otherInsAddr < fnAddr with
+    | false, true -> true
+    | true, false -> false
+    | _ -> insAddr < otherInsAddr
 
   /// Creates a new note for a newly found jump table, and returns it. When we
   /// detect overlapping jump tables, we return the problematic jump table note,
@@ -170,7 +223,7 @@ type internal JmpTableRecoveryNotebook() =
         note.WaitingFunctions.Add fnAddr |> ignore
         RegistrationSucceeded
     else
-      match findOverlap tblAddr with
+      match findOverlap fnAddr jmptbl with
       | Some note ->
         OverlappingNote note (* Return the overlapping note. *)
       | None ->
@@ -182,19 +235,75 @@ type internal JmpTableRecoveryNotebook() =
     let tblAddr = jmptbl.TableAddress
     notes[tblAddr] <- { notes[tblAddr] with InsAddr = jmptbl.InsAddr }
 
-  /// Finds where the entries that the range check of the table before the
-  /// given one admits end, if the given table starts within them, past the
-  /// first, without a range check of its own. Such a table does not start
-  /// where its code computes it to: the computation has folded the smallest
-  /// index into the address of the table.
-  member _.TryFindHeldEnd(jmptbl: JmpTableInfo) =
+  /// Finds the table before the given one that holds its start, along with
+  /// where the entries that the range check of that table admits end, if the
+  /// given table starts within them, past the first, without a range check of
+  /// its own. Such a table does not start where its code computes it to: the
+  /// computation has folded the smallest index into the address of the table.
+  member _.TryFindHolder(jmptbl: JmpTableInfo) =
     let tblAddr = jmptbl.TableAddress
     match jmptbl.GuardBoundedEntryCount, tryFindPreviousLiveKey tblAddr with
     | None, Some key ->
       tryGetHeldEnd notes[key]
       |> Option.filter (fun heldEnd -> tblAddr < heldEnd)
+      |> Option.map (fun heldEnd -> notes[key], heldEnd)
     | _ ->
       None
+
+  /// Finds the last table among those of the given function whose jumps come
+  /// before that of the given one, if the recovery has inferred the given table
+  /// to start no later than that one does, which it never does then. This also
+  /// returns where the entries that the range check of the found table admits
+  /// end, if it has one.
+  member _.TryFindEarlierTable(fnAddr, jmptbl: JmpTableInfo) =
+    if jmptbl.IsStartInferred then
+      notesOf fnAddr
+      |> Seq.filter (fun note ->
+        note.StartingPoint >= jmptbl.TableAddress
+        && isLaidBefore fnAddr note.InsAddr jmptbl.InsAddr)
+      |> Seq.sortByDescending _.StartingPoint
+      |> Seq.tryHead
+      |> Option.map (fun note -> note, tryGetHeldEnd note)
+    else
+      None
+
+  /// Checks if the recovery has only inferred where the given table starts.
+  member _.IsStartInferred tblAddr = notes[tblAddr].IsStartInferred
+
+  /// Checks if the recovery has only inferred the given table to start where
+  /// the code of another jump computes a table to.
+  member _.IsStartTaken(jmptbl: JmpTableInfo) =
+    match notes.TryGetValue jmptbl.TableAddress with
+    | true, note ->
+      jmptbl.IsStartInferred
+      && not note.IsStartInferred
+      && note.InsAddr <> jmptbl.InsAddr
+    | false, _ ->
+      false
+
+  /// Finds the tables that do not start where the recovery has inferred, as the
+  /// given table of the given function shows: that of another jump at the same
+  /// address, if the code of the given one computes that address, those of
+  /// later jumps of the function that start no later, and that of the same
+  /// jump, if it started elsewhere before.
+  member _.FindRefutedTables(fnAddr, jmptbl: JmpTableInfo) =
+    let tblAddr = jmptbl.TableAddress
+    let isRefuted note =
+      if note.InsAddr = jmptbl.InsAddr then
+        note.StartingPoint <> tblAddr
+      else
+        note.StartingPoint <= tblAddr
+        && isLaidBefore fnAddr jmptbl.InsAddr note.InsAddr
+    let own = notesOf fnAddr |> Seq.filter isRefuted
+    let atStart =
+      match notes.TryGetValue tblAddr with
+      | true, note when not jmptbl.IsStartInferred
+                        && note.InsAddr <> jmptbl.InsAddr -> [ note ]
+      | _ -> []
+    Seq.append own atStart
+    |> Seq.filter _.IsStartInferred
+    |> Seq.distinctBy _.StartingPoint
+    |> Seq.toArray
 
   /// Marks the given jump table as a phantom, since its first entry has turned
   /// out not to be one.
@@ -368,5 +477,7 @@ and internal JmpTableRecoveryNote =
     mutable PotentialEndPoint: Addr
     /// The number of entries held for overlap checks, if known.
     GuardBoundedEntryCount: int option
+    /// Indicates whether the recovery has inferred where the table starts.
+    IsStartInferred: bool
     /// Functions that recover this table while another function owns its note.
     WaitingFunctions: HashSet<Addr> }
